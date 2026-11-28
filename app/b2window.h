@@ -46,7 +46,7 @@ class B2Window final : public QMainWindow {
     void openEmpty();
     void setPageContext(const QString &pageContext);
     void setAgentSession(bool active, const QString &outputPath = {},
-                         const FeedbackExportOptions &options = {});
+                         const FeedbackExportOptions &options = {}, const QString &reason = {});
     void setPreferences(const AppSettings &settings);
     using SettingsApplyHandler = std::function<QString(const AppSettings &)>;
     void setSettingsApplyHandler(SettingsApplyHandler handler) { settingsApplyHandler_ = std::move(handler); }
@@ -90,6 +90,7 @@ class B2Window final : public QMainWindow {
                        const QString &error = {});
     void pushEvent(const QString &eventName, const QJsonObject &data);
     void pushSessionState();
+    void pushAgentSessionState(const QString &reason = {});
     void resetWorkspace();
     void appendCapturedDocument(Document doc);
     QString uniquePageName(const QString &baseName) const;

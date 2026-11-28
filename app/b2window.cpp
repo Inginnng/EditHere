@@ -306,20 +306,31 @@ void B2Window::showEvent(QShowEvent *event) {
 }
 
 void B2Window::closeEvent(QCloseEvent *event) {
+    event->ignore();
+    if (checkingReplacement_ || savingProject_)
+        return;
+
     if (agentSession_) {
+        const QScopedValueRollback guard(checkingReplacement_, true);
         const auto choice = QMessageBox::question(
             this, tr("结束标注会话"),
             tr("当前正在等待提交批注返回给 AI。\n确定要取消本次会话并返回吗？"),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-        if (choice != QMessageBox::Yes) {
-            event->ignore();
+        if (choice != QMessageBox::Yes)
             return;
+        if (agentSession_) {
+            setAgentSession(false, {}, {}, "cancelled");
+            emit agentSessionCancelled();
         }
-        emit agentSessionCancelled();
+    }
+    if (!allowReplace())
+        return;
+    if (hasDocument() || dirty_) {
+        resetWorkspace();
+        pushSessionState();
     }
     // Hide cleanly to system tray so global shortcuts and agent server stay active.
     hide();
-    event->ignore();
 }
 
 void B2Window::resetWorkspace() {
@@ -434,6 +445,7 @@ QString B2Window::uniquePageName(const QString &baseName) const {
 }
 
 void B2Window::appendCapturedDocument(Document doc) {
+    const bool hadPages = !pages_.isEmpty();
     const QString pageId = doc.id.isEmpty() ? uniqueId() : doc.id;
     B2Page page;
     page.id = pageId;
@@ -455,7 +467,13 @@ void B2Window::appendCapturedDocument(Document doc) {
 
     pages_.append(std::move(page));
     activePageId_ = pageId;
-    markWorkspaceDirty();
+    if (hadPages) {
+        markWorkspaceDirty();
+    } else {
+        dirty_ = false;
+        workspaceSnapshot_ = {};
+        ++workspaceGeneration_;
+    }
 
     pushSessionState();
     show();
@@ -550,11 +568,11 @@ void B2Window::setPageContext(const QString &pageContext) {
 }
 
 void B2Window::setAgentSession(bool active, const QString &outputPath,
-                               const FeedbackExportOptions &options) {
+                                const FeedbackExportOptions &options, const QString &reason) {
     agentSession_ = active;
     agentOutput_ = outputPath;
     agentExportOptions_ = options;
-    pushSessionState();
+    pushAgentSessionState(reason);
 }
 
 void B2Window::setPreferences(const AppSettings &settings) {
@@ -611,6 +629,11 @@ void B2Window::pushEvent(const QString &eventName, const QJsonObject &data) {
 void B2Window::pushSessionState() {
     if (!jsReady_) return;
     pushEvent("session.state", buildSessionStateJson());
+}
+
+void B2Window::pushAgentSessionState(const QString &reason) {
+    if (!jsReady_) return;
+    pushEvent("agent.state", {{"active", agentSession_}, {"agentMode", agentSession_}, {"reason", reason}});
 }
 
 void B2Window::resetBlockDetectionQueue() {
@@ -915,6 +938,7 @@ QJsonObject B2Window::buildSessionStateJson() const {
         {"skillVersion", EDITHERE_SKILL_VERSION},
         {"runtimeVersion", webview_->runtimeVersion()},
         {"agentMode", agentSession_},
+        {"agentSessionActive", agentSession_},
         {"hasDesktopPages", !pages_.isEmpty()},
         {"workspaceGeneration", workspaceGeneration_},
         {"update", updateResultJson()},
@@ -1350,9 +1374,10 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
     }
 
     if (method == "agent.cancel") {
-        agentSession_ = false;
-        agentOutput_.clear();
-        emit agentSessionCancelled();
+        const bool wasActive = agentSession_;
+        setAgentSession(false, {}, {}, "cancelled");
+        if (wasActive)
+            emit agentSessionCancelled();
         sendRpcResult(id, true, QJsonObject{{"cancelled", true}});
         return;
     }
@@ -1402,6 +1427,7 @@ void B2Window::handleOpenFilesDialog(const QJsonValue &rpcId) {
                 return;
             }
         } else {
+            const bool hadPages = !pages_.isEmpty();
             QList<B2Page> addedPages;
             QSet<QString> pageIds;
             for (const auto &page : pages_) pageIds.insert(page.id);
@@ -1433,7 +1459,13 @@ void B2Window::handleOpenFilesDialog(const QJsonValue &rpcId) {
             }
             if (!addedPages.isEmpty()) {
                 if (pages_.size() > 1) isImageSetProject_ = true;
-                markWorkspaceDirty();
+                if (hadPages) {
+                    markWorkspaceDirty();
+                } else {
+                    dirty_ = false;
+                    workspaceSnapshot_ = {};
+                    ++workspaceGeneration_;
+                }
                 pushSessionState();
             }
             if (!addedNeedingDetect.isEmpty()) {
@@ -1892,6 +1924,7 @@ void B2Window::handleCopyFeedbackBundle(const QJsonValue &rpcId, const QJsonObje
 
 void B2Window::handleAgentComplete(const QJsonValue &rpcId, const QJsonObject &params) {
     if (!agentSession_ || agentOutput_.isEmpty()) {
+        setAgentSession(false, {}, {}, "inactive");
         sendRpcResult(rpcId, false, {}, tr("当前没有等待返回的 AI 会话。"));
         return;
     }
@@ -1908,8 +1941,7 @@ void B2Window::handleAgentComplete(const QJsonValue &rpcId, const QJsonObject &p
         writeNewFeedbackBundle(completedOutput, bundle);
         dirty_ = false;
         trackWorkspaceChanges();
-        agentSession_ = false;
-        agentOutput_.clear();
+        setAgentSession(false, {}, {}, "completed");
 
         diagnostics::write(diagnostics::Level::Info, "b2.agent_feedback_written",
                            "B2 desktop feedback committed",

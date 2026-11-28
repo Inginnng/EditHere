@@ -175,6 +175,7 @@ interface WorkspaceViewProps {
     Awaited<ReturnType<typeof attachRedactedPagesToPayload>> & { generation: number; changedSinceSnapshot: boolean }
   >;
   onUpdatePages: (updater: (prev: GalleryPage[]) => GalleryPage[]) => void;
+  onHydratePageBlocks?: (pageId: string, blocks: ExplodeBlock[]) => void;
   onUpdateGroupNotes: (updater: (prev: GroupNote[]) => GroupNote[]) => void;
   onOpenFiles: () => void;
   onPasteImage: () => void;
@@ -223,6 +224,7 @@ export default function WorkspaceView({
   onRemovePage,
   prepareWorkspaceSnapshot,
   onUpdatePages,
+  onHydratePageBlocks,
   onUpdateGroupNotes,
   onOpenFiles,
   onPasteImage,
@@ -327,6 +329,8 @@ export default function WorkspaceView({
   const panDragRef = useRef<{ startClientX: number; startClientY: number; origX: number; origY: number } | null>(null);
   const updatePagesRef = useRef(onUpdatePages);
   updatePagesRef.current = onUpdatePages;
+  const hydratePageBlocksRef = useRef(onHydratePageBlocks);
+  hydratePageBlocksRef.current = onHydratePageBlocks;
   const requestedDetectKeysRef = useRef<Set<string>>(new Set());
 
   // Video timeline preview shell
@@ -379,6 +383,10 @@ export default function WorkspaceView({
       .then((res) => {
         const blocks = Array.isArray(res?.blocks) ? res.blocks : [];
         if (blocks.length === 0) return;
+        if (hydratePageBlocksRef.current) {
+          hydratePageBlocksRef.current(activePageIdForDetect, blocks);
+          return;
+        }
         updatePagesRef.current((prev) =>
           prev.map((p) =>
             p.id === activePageIdForDetect && p.blocks.length === 0 ? { ...p, blocks } : p

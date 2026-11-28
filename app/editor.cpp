@@ -352,6 +352,8 @@ Editor::Editor(QWidget *parent) : QWidget(parent) {
     agentCancel->setObjectName("agentCancel");
     auto agentFinish = textButton({}, true, agentBanner_);
     agentFinish->setObjectName("agentFinish");
+    agentCancel->setEnabled(false);
+    agentFinish->setEnabled(false);
     agentRow->addWidget(agentCancel);
     agentRow->addWidget(agentFinish);
     connect(agentCancel, &QPushButton::clicked, this, &Editor::agentCancelRequested);
@@ -2565,6 +2567,8 @@ bool Editor::saveProject() {
 }
 void Editor::setAgentSession(bool active) {
     agentSession_ = active;
+    agentBanner_->findChild<QPushButton *>("agentFinish")->setEnabled(active);
+    agentBanner_->findChild<QPushButton *>("agentCancel")->setEnabled(active);
     agentBanner_->setVisible(active);
 }
 bool Editor::hasUnsavedChanges() {

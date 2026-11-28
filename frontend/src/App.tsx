@@ -59,6 +59,7 @@ const VIEW_TITLES = {
 } as const;
 
 export default function App() {
+  const isDesktop = isDesktopWebView();
   const [browserLocale, setBrowserLocale] = useState(() => navigator.language);
   const [preferences, setPreferences] = useState<GeneralPreferences>(() =>
     initialPreferences(createTranslator(resolveLocale('system', undefined, browserLocale)))
@@ -74,7 +75,10 @@ export default function App() {
   const previewDefaults = useMemo(() => initialPreferences(t), [t]);
   const [view, setView] = useState<ViewId>('workspace');
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('general');
-  const [agentMode, setAgentMode] = useState(true);
+  const [agentSessionActive, setAgentSessionActive] = useState(() => !isDesktop);
+  const activeAgentSession = useRef(agentSessionActive);
+  const [submittingAgent, setSubmittingAgent] = useState(false);
+  const agentSubmission = useRef<symbol | null>(null);
   const [toast, setToast] = useState('');
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -104,6 +108,11 @@ export default function App() {
   };
   const setPages = (update: (current: GalleryPage[]) => GalleryPage[]) =>
     updateWorkspace((current) => ({ ...current, pages: update(current.pages) }));
+  const hydratePageBlocks = (pageId: string, blocks: ExplodeBlock[]) => {
+    setPages((prev) =>
+      prev.map((page) => (page.id === pageId && page.blocks.length === 0 ? { ...page, blocks } : page))
+    );
+  };
   const setGroupNotes = (update: (current: GroupNote[]) => GroupNote[]) =>
     updateWorkspace((current) => ({ ...current, groupNotes: update(current.groupNotes) }));
 
@@ -288,10 +297,22 @@ export default function App() {
       }
     };
 
-    const applyDesktopState = (state: Record<string, unknown>) => {
-      if (typeof state.agentMode === 'boolean') {
-        setAgentMode(state.agentMode);
+    const applyAgentSession = (active: unknown, reason?: unknown) => {
+      if (typeof active !== 'boolean') return;
+      const wasActive = activeAgentSession.current;
+      activeAgentSession.current = active;
+      setAgentSessionActive(active);
+      if (!active) {
+        agentSubmission.current = null;
+        setSubmittingAgent(false);
+        const { t } = localizeRef.current;
+        if (wasActive && reason === 'disconnected') notify(t("app.aiSessionDisconnected"));
+        if (wasActive && reason === 'timeout') notify(t("app.aiSessionTimedOut"));
       }
+    };
+
+    const applyDesktopState = (state: Record<string, unknown>) => {
+      applyAgentSession(state.agentSessionActive ?? state.agentMode);
       if (state.doctor && typeof state.doctor === 'object') {
         setDoctor(state.doctor as DoctorSnapshot);
       }
@@ -339,13 +360,13 @@ export default function App() {
     const unsub = subscribeDesktopEvents((eventName, data) => {
       if (eventName === 'session.state') {
         applyDesktopState(data);
+      } else if (eventName === 'agent.state') {
+        applyAgentSession(data.active, data.reason);
       } else if (eventName === 'page.blocksUpdated') {
         const targetId = typeof data.pageId === 'string' ? data.pageId : '';
         const nextBlocks = Array.isArray(data.blocks) ? (data.blocks as ExplodeBlock[]) : [];
         if (targetId && nextBlocks.length > 0) {
-          setPages((prev) =>
-            prev.map((p) => (p.id === targetId && p.blocks.length === 0 ? { ...p, blocks: nextBlocks } : p))
-          );
+          hydratePageBlocks(targetId, nextBlocks);
         }
       } else if (eventName === 'ai.state') {
         applyAiState(data);
@@ -684,27 +705,38 @@ export default function App() {
   }, [preferences.shortcuts, workspaceIsEmpty, workspaceIsOpen]);
 
   const handleCompleteAgent = async () => {
-    if (isDesktopWebView()) {
-      try {
+    if (!agentSessionActive || submittingAgent || agentSubmission.current) return;
+    const submission = Symbol();
+    agentSubmission.current = submission;
+    setSubmittingAgent(true);
+    try {
+      if (isDesktop) {
         const redactedPayload = await attachRedactedPagesToPayload(pages, groupNotes);
+        if (agentSubmission.current !== submission) return;
         const res = await desktopRpc<{ annotations?: number }>(
           'agent.complete',
           { payload: redactedPayload },
           0
         );
         notify(t("app.returnedAnnotationsToTheAi", { count: res.annotations ?? totalNotesCount }));
-      } catch (err) {
-        notify(err instanceof Error ? err.message : t("app.couldNotReturnTheAnnotations"));
+        return;
       }
-      return;
+      const payload = buildFeedbackPayload(pages, groupNotes);
+      const receipt = await previewShellBridge(t).submitAgentSession(payload);
+      notify(t("app.annotatedPagesGroupNotes", {
+        message: receipt.message,
+        pages: 'pages' in payload ? payload.pages.length : Number(payload.objects.length > 0),
+        notes: 'groupNotes' in payload ? payload.groupNotes.length : 0,
+      }));
+    } catch (err) {
+      if (agentSubmission.current === submission)
+        notify(err instanceof Error ? err.message : t("app.couldNotReturnTheAnnotations"));
+    } finally {
+      if (agentSubmission.current === submission) {
+        agentSubmission.current = null;
+        setSubmittingAgent(false);
+      }
     }
-    const payload = buildFeedbackPayload(pages, groupNotes);
-    const receipt = await previewShellBridge(t).submitAgentSession(payload);
-    notify(t("app.annotatedPagesGroupNotes", {
-      message: receipt.message,
-      pages: 'pages' in payload ? payload.pages.length : Number(payload.objects.length > 0),
-      notes: 'groupNotes' in payload ? payload.groupNotes.length : 0,
-    }));
   };
 
   const handleCancelAgent = async () => {
@@ -849,20 +881,29 @@ export default function App() {
             <button className="button secondary sm" onClick={() => void handleCaptureStart()} title={t("app.captureTheScreen")}>
               <CaptureIcon size={14} />{t("app.screenshot")}</button>
 
-            <div className="segmented-control" aria-label={t("app.workMode")}>
-              <button className={agentMode ? 'selected' : ''} onClick={() => setAgentMode(true)}>{t("app.agentSession")}</button>
-              <button className={!agentMode ? 'selected' : ''} onClick={() => setAgentMode(false)}>{t("app.standalone")}</button>
-            </div>
+            {!isDesktop && (
+              <div className="segmented-control" aria-label={t("app.workMode")}>
+                <button className={agentSessionActive ? 'selected' : ''} onClick={() => setAgentSessionActive(true)}>{t("app.agentSession")}</button>
+                <button className={!agentSessionActive ? 'selected' : ''} onClick={() => setAgentSessionActive(false)}>{t("app.standalone")}</button>
+              </div>
+            )}
 
-            {agentMode && (
+            {agentSessionActive && (
               <>
                 <span className="session-pill">
                   <span className="session-dot" />{t("app.aiIsWaitingForYourAnnotations")}</span>
-                <button className="button secondary sm" onClick={handleCancelAgent}>{t("app.cancel")}</button>
-                <button className="button primary sm" onClick={handleCompleteAgent}>
-                  <SendIcon size={14} />{t("app.finishAndReturnToAi")}</button>
+                <button className="button secondary sm" onClick={handleCancelAgent} disabled={submittingAgent}>{t("app.cancel")}</button>
               </>
             )}
+            <button
+              className="button primary sm"
+              onClick={handleCompleteAgent}
+              disabled={!agentSessionActive || submittingAgent}
+              title={t(submittingAgent ? "app.submittingAnnotationsToAi" :
+                agentSessionActive ? "app.finishAndReturnToAiTooltip" : "app.noWaitingAiSessionTooltip")}
+            >
+              <SendIcon size={14} />{t("app.finishAndReturnToAi")}
+            </button>
 
             <span className="topbar-divider" />
 
@@ -888,7 +929,7 @@ export default function App() {
 
         {/* Main Content Area */}
         <main className={`app-main ${view === 'workspace' ? 'is-workspace' : 'is-page-view'}`}>
-          {!agentMode && !skillBannerDismissed && skillsState.sourceAvailable && actionableSkillHosts.length > 0 && (
+          {!agentSessionActive && !skillBannerDismissed && skillsState.sourceAvailable && actionableSkillHosts.length > 0 && (
             <div className="skill-update-banner" role="region" aria-label={t("app.skillSyncReminder")}>
               <div className="skill-update-banner-main">
                 <ShieldOkIcon size={15} style={{ color: 'var(--warning)' }} />
@@ -949,6 +990,7 @@ export default function App() {
               onClose={closeWorkspace}
               onSelectPage={selectPage}
               onRemovePage={removePage}
+              onHydratePageBlocks={hydratePageBlocks}
               onUpdatePages={(update) => {
                 reportWorkspaceChange();
                 setPages(update);

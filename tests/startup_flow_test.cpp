@@ -1,8 +1,11 @@
 #include "controller.h"
+#include "agentprotocol.h"
+#include "agentserver.h"
 #include "autostart.h"
 #include "b2window.h"
 #include "overlay.h"
 #include "guide.h"
+#include "localauth.h"
 #include "settingsdialog.h"
 #include "ui.h"
 #include "webview2host.h"
@@ -23,6 +26,7 @@
 #include <QFontDatabase>
 #include <QKeySequenceEdit>
 #include <QLabel>
+#include <QLocalSocket>
 #include <QMenu>
 #include <QMessageBox>
 #include <QNetworkAccessManager>
@@ -1148,9 +1152,99 @@ class StartupFlowTests : public QObject {
         QCOMPARE(reads, 3);
         QVERIFY(!StartupFlowTestAccess::overlay(controller));
         QVERIFY(workbench->isVisible() && workbench->hasDocument());
+
+        QVERIFY(!workbench->hasUnsavedChanges());
+        workbench->close();
+        QVERIFY(!workbench->isVisible());
+        const auto closedStatus = controller.handleAgentRequest({{"command", "status"}});
+        QVERIFY(!closedStatus.value("hasDocument").toBool());
+        QVERIFY(!closedStatus.value("dirty").toBool());
+
+        const auto input = fixture.filePath("review.png");
+        QVERIFY(painted.save(input));
+        QVERIFY(controller.handleAgentRequest({{"command", "open"}, {"input", input}}).value("ok").toBool());
+        QVERIFY(workbench->hasDocument() && !workbench->hasUnsavedChanges());
+        QJsonObject annotate{{"protocol", 1}, {"command", "annotate"}, {"input", input},
+                             {"output", fixture.filePath("feedback.json")}, {"timeout", 1}};
+        QSignalSpy finished(&controller, &Controller::agentSessionFinished);
+        QVERIFY(controller.handleAgentRequest(annotate).value("pending").toBool());
+        QVERIFY(workbench->isAgentSessionActive());
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 2500);
+        QCOMPARE(agentExitCode(finished[0][1].toJsonObject()), 7);
+        QVERIFY(workbench->hasDocument() && !workbench->isAgentSessionActive());
+
+        const auto token = randomIpcToken();
+        AgentServer server(controller, token);
+        const auto socketName = "eh-" + uniqueId();
+        QVERIFY(server.listen(socketName));
+        QLocalSocket client;
+        client.connectToServer(socketName);
+        QVERIFY(client.waitForConnected(1000));
+        annotate["token"] = QString::fromLatin1(token);
+        annotate["timeout"] = 60;
+        client.write(encodeAgentMessage(annotate));
+        client.flush();
+        QTRY_VERIFY(workbench->isAgentSessionActive());
+        client.abort();
+        QTRY_COMPARE(finished.size(), 2);
+        QCOMPARE(agentExitCode(finished[1][1].toJsonObject()), 6);
+        QVERIFY(workbench->hasDocument() && !workbench->isAgentSessionActive());
 #else
         QSKIP("Requires the native Windows platform and WebView2 Runtime");
 #endif
+    }
+    void workbenchCloseRespectsDiscardDecision() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        auto settings = quietSettings();
+        settings.confirmBeforeDiscard = true;
+        B2Window workbench(settings, directory.filePath("settings.ini"));
+        workbench.setAttribute(Qt::WA_DontShowOnScreen);
+        QImage image(120, 80, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        const auto input = directory.filePath("clean.png");
+        QVERIFY(image.save(input));
+
+        QTimer dialogTimer;
+        bool picked = false;
+        connect(&dialogTimer, &QTimer::timeout, &workbench, [&] {
+            if (auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget())) {
+                picked = true;
+                dialog->selectFile(input);
+                QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
+            }
+        });
+        dialogTimer.start(10);
+        workbench.triggerOpenDialog();
+        dialogTimer.stop();
+        QVERIFY(picked);
+        QVERIFY(workbench.hasDocument() && !workbench.hasUnsavedChanges());
+        workbench.close();
+        QVERIFY(!workbench.hasDocument() && !workbench.isVisible());
+
+        workbench.openCapturedDocument(fromImage(image, "screen", "First capture"));
+        QVERIFY(workbench.hasDocument() && !workbench.hasUnsavedChanges());
+        workbench.openCapturedDocument(fromImage(image, "screen", "Second capture"));
+        QVERIFY(workbench.hasUnsavedChanges());
+
+        for (const auto choice : {QMessageBox::Cancel, QMessageBox::Discard}) {
+            bool prompted = false;
+            QTimer::singleShot(0, &workbench, [&] {
+                if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                    auto *button = dialog->button(choice);
+                    prompted = button && dialog->button(QMessageBox::Save) &&
+                               dialog->button(QMessageBox::Discard) && dialog->button(QMessageBox::Cancel);
+                    if (button) button->click();
+                    else dialog->reject();
+                }
+            });
+            workbench.close();
+            QVERIFY(prompted);
+            const bool kept = choice == QMessageBox::Cancel;
+            QCOMPARE(workbench.hasDocument(), kept);
+            QCOMPARE(workbench.hasUnsavedChanges(), kept);
+            QCOMPARE(workbench.isVisible(), kept);
+        }
     }
     void annotationShortcutRespectsDiscardDecision_data() {
         QTest::addColumn<bool>("discard");
