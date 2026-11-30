@@ -1,9 +1,11 @@
 #include "canvas.h"
 #include "explosion.h"
+#include "imagearea.h"
 #include "ui.h"
 #include <QApplication>
 #include <QDir>
 #include <QFontDatabase>
+#include <QLabel>
 #include <QFocusEvent>
 #include <QMouseEvent>
 #include <QPainter>
@@ -204,6 +206,39 @@ class CanvasFeedbackTests : public QObject {
         const QPointF probe = (centre + QPointF(2, 2)) * canvas.devicePixelRatioF();
         QCOMPARE(deviceRendered(canvas).pixelColor(probe.toPoint()),
                  doc.image.pixelColor(canvas.toImage(pointer)));
+    }
+    void loupeUsesViewportMarginAndStaysClearAtEveryEdge() {
+        auto doc = fromImage(fineDetail({240, 180}), "test", "small artboard");
+        ImageArea area;
+        area.resize(680, 500);
+        auto *canvas = new Canvas;
+        canvas->setDocument(&doc);
+        area.setCanvas(canvas);
+        area.show();
+        area.centerImage();
+        const QPoint pointer = canvas->rect().center();
+        move(*canvas, pointer);
+        QTRY_VERIFY(area.viewport()->findChild<QLabel *>("canvasMagnifier"));
+        auto *loupe = area.viewport()->findChild<QLabel *>("canvasMagnifier");
+        QVERIFY(loupe->isVisible());
+        QVERIFY(!loupe->geometry().intersects(canvas->geometry()));
+        QVERIFY(loupe->testAttribute(Qt::WA_TransparentForMouseEvents));
+        QCOMPARE(area.viewport()->childAt(loupe->geometry().center()), nullptr);
+        QVERIFY(area.viewport()->rect().contains(loupe->geometry()));
+
+        canvas->setZoom(4);
+        area.centerImage();
+        const QRect visible = canvas->geometry().intersected(area.viewport()->rect()).adjusted(1, 1, -1, -1);
+        for (const auto &aim : {visible.topLeft(), visible.topRight(), visible.center(),
+                                visible.bottomLeft(), visible.bottomRight()}) {
+            move(*canvas, canvas->mapFromParent(aim));
+            QCoreApplication::processEvents();
+            QVERIFY(loupe->isVisible());
+            QVERIFY(area.viewport()->rect().contains(loupe->geometry()));
+            QVERIFY(!loupe->geometry().adjusted(-20, -20, 20, 20).contains(aim));
+        }
+        canvas->hide();
+        QVERIFY(!loupe->isVisible());
     }
     void middleDragPansWithoutEditing_data() {
         QTest::addColumn<bool>("exploded");

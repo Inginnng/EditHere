@@ -26,7 +26,10 @@ void AiCredentials::load(const QString &providerId) {
         QTimer::singleShot(0, this, [this] { emit failed(tr("无法读取密钥：API 提供商标识无效。")); });
         return;
     }
-    auto *job = jobFor<QKeychain::ReadPasswordJob>(providerId, this);
+    // Let the OS keyring read finish even if its calling UI is destroyed before
+    // completion (prevents qtkeychain's Linux D-Bus/libsecret callback from
+    // firing after a transient window is destroyed).
+    auto *job = jobFor<QKeychain::ReadPasswordJob>(providerId, QCoreApplication::instance());
     connect(job, &QKeychain::Job::finished, this, [this, job, providerId] {
         if (job->error() == QKeychain::NoError)
             emit loaded(providerId, job->textData());

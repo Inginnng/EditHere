@@ -2968,16 +2968,6 @@
         <translation>僅允許開啟 HTTPS 連結。</translation>
     </message>
     <message>
-        <location filename="../b2window.cpp" line="1391"/>
-        <source>打开截图或 EditHere 项目</source>
-        <translation>開啟截圖或 EditHere 專案</translation>
-    </message>
-    <message>
-        <location filename="../b2window.cpp" line="1392"/>
-        <source>图片与项目 (*.png *.jpg *.jpeg *.webp *.bmp *.json *.edithere);;所有文件 (*.*)</source>
-        <translation>圖片與專案 (*.png *.jpg *.jpeg *.webp *.bmp *.json *.edithere);;所有檔案 (*.*)</translation>
-    </message>
-    <message>
         <location filename="../b2window.cpp" line="1472"/>
         <source>导出文本文件</source>
         <translation>匯出文字檔案</translation>

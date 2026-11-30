@@ -833,8 +833,11 @@ class AgentCliTests : public QObject {
             // Keep the existing manual replacement behavior; only Agent requests
             // must not silently discard a capture that has no saved project.
             QVERIFY(editor->allowReplace());
+            editor->hide();
+            QVERIFY(!editor->isVisible());
             const auto response = controller.handleAgentRequest({{"command", "open"}, {"input", input}});
             QCOMPARE(agentExitCode(response), 4);
+            QVERIFY(editor->isVisible());
             QCOMPARE(editor->document().id, current.id);
             const auto saved = directory.filePath(source + ".edithere");
             saveBytes(saved, serializeDocument(current, true));
@@ -848,6 +851,10 @@ class AgentCliTests : public QObject {
         auto output = directory.filePath("feedback.json");
         Controller controller(nullptr, quietSettings(), directory.filePath("settings.ini"));
         auto editor = editorOf(controller);
+        auto finish = editor->findChild<QPushButton *>("agentFinish");
+        auto cancel = editor->findChild<QPushButton *>("agentCancel");
+        QVERIFY(finish && cancel);
+        QVERIFY(!finish->isEnabled() && !cancel->isEnabled());
         QSignalSpy finished(&controller, &Controller::agentSessionFinished);
         const auto pending = controller.handleAgentRequest(request(inputProject(directory), output));
         QVERIFY(pending["pending"].toBool());
@@ -856,7 +863,8 @@ class AgentCliTests : public QObject {
         QTest::qWait(100);
         QDir().mkpath("../artifacts");
         QVERIFY(editor->grab().save("../artifacts/agent-cli-session.png"));
-        editor->findChild<QPushButton *>("agentFinish")->click();
+        QVERIFY(finish->isEnabled() && cancel->isEnabled());
+        finish->click();
         QCOMPARE(finished.size(), 1);
         const auto reply = finished[0][1].toJsonObject();
         QVERIFY(reply["ok"].toBool());
@@ -875,6 +883,7 @@ class AgentCliTests : public QObject {
         QVERIFY(QFileInfo::exists(reply["imageFile"].toString()));
         QVERIFY(reply["previewFile"].isNull());
         QVERIFY(!editor->findChild<QWidget *>("agentSessionBanner")->isVisible());
+        QVERIFY(!finish->isEnabled() && !cancel->isEnabled());
         QVERIFY(editor->hasDocument());
         editor->hide();
     }
@@ -952,16 +961,23 @@ class AgentCliTests : public QObject {
         const auto input = inputProject(directory);
         Controller controller(nullptr, quietSettings(), directory.filePath("settings.ini"));
         auto editor = editorOf(controller);
+        auto finish = editor->findChild<QPushButton *>("agentFinish");
+        auto cancel = editor->findChild<QPushButton *>("agentCancel");
+        QVERIFY(finish && cancel);
         QSignalSpy finished(&controller, &Controller::agentSessionFinished);
         controller.handleAgentRequest(request(input, directory.filePath("cancelled.json")));
         const auto id = editor->document().id;
-        editor->findChild<QPushButton *>("agentCancel")->click();
+        QVERIFY(finish->isEnabled() && cancel->isEnabled());
+        cancel->click();
         QCOMPARE(agentExitCode(finished[0][1].toJsonObject()), 6);
+        QVERIFY(!finish->isEnabled() && !cancel->isEnabled());
         QCOMPARE(editor->document().id, id);
         QVERIFY(!QFileInfo::exists(directory.filePath("cancelled.json")));
         controller.handleAgentRequest(request(input, directory.filePath("timeout.json"), 1));
+        QVERIFY(finish->isEnabled() && cancel->isEnabled());
         QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 2, 2500);
         QCOMPARE(agentExitCode(finished[1][1].toJsonObject()), 7);
+        QVERIFY(!finish->isEnabled() && !cancel->isEnabled());
         QVERIFY(editor->hasDocument());
         QVERIFY(!QFileInfo::exists(directory.filePath("timeout.json")));
         editor->hide();
@@ -996,13 +1012,19 @@ class AgentCliTests : public QObject {
         QVERIFY(!controller.handleAgentRequest({{"command", "status"}})["agentSession"].toBool());
         socket.write(frame.mid(3)); socket.flush();
         QTRY_VERIFY(controller.handleAgentRequest({{"command", "status"}})["agentSession"].toBool());
+        auto editor = editorOf(controller);
+        auto finish = editor->findChild<QPushButton *>("agentFinish");
+        auto cancel = editor->findChild<QPushButton *>("agentCancel");
+        QVERIFY(finish && cancel);
+        QVERIFY(finish->isEnabled() && cancel->isEnabled());
         QSignalSpy finished(&controller, &Controller::agentSessionFinished);
         socket.abort();
         QTRY_COMPARE(finished.size(), 1);
         QCOMPARE(agentExitCode(finished[0][1].toJsonObject()), 6);
-        QVERIFY(editorOf(controller)->hasDocument());
+        QVERIFY(!finish->isEnabled() && !cancel->isEnabled());
+        QVERIFY(editor->hasDocument());
         QVERIFY(!QFileInfo::exists(directory.filePath("result.json")));
-        editorOf(controller)->hide();
+        editor->hide();
     }
     void consoleExportReportsJsonAndNonzeroOnConflict() {
         QTemporaryDir directory;

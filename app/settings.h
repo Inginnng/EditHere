@@ -32,6 +32,7 @@ struct AppSettings {
     bool embedOriginal = true; // Legacy preference, retained for settings compatibility.
     ImageExportMode imageExportMode = ImageExportMode::File;
     bool copyJsonTextWithImage = false;
+    QString workspaceExportAction = "annotated";
     bool includeFeedbackPreview = false;
     bool includeWindowTitle = true;
     bool includeRecognizedText = true;

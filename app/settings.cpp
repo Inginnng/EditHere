@@ -299,6 +299,9 @@ AppSettings loadSettings(const QString &filePath) {
     result.imageExportMode = imageMode == "embedded" ? ImageExportMode::Embedded : imageMode == "none" ? ImageExportMode::None : ImageExportMode::File;
     result.includeFeedbackPreview = boolean("defaults/includeFeedbackPreview", false);
     result.copyJsonTextWithImage = boolean("defaults/copyJsonTextWithImage", false);
+    const auto exportAction = source.value("defaults/workspaceExportAction").toString();
+    if (exportAction == "original" || exportAction == "text" || exportAction == "project")
+        result.workspaceExportAction = exportAction;
     result.includeRecognizedText = boolean("defaults/includeRecognizedText", true);
     result.regionOcrEnabled = boolean("defaults/regionOcrEnabled", true);
     result.includeWindowTitle = boolean("defaults/includeWindowTitle", true);
@@ -428,6 +431,7 @@ bool saveSettings(const AppSettings &settings, QString *error, const QString &fi
     target.setValue("defaults/imageMode", settings.imageExportMode == ImageExportMode::File ? "file" : settings.imageExportMode == ImageExportMode::Embedded ? "embedded" : "none");
     target.setValue("defaults/includeFeedbackPreview", settings.includeFeedbackPreview);
     target.setValue("defaults/copyJsonTextWithImage", settings.copyJsonTextWithImage);
+    target.setValue("defaults/workspaceExportAction", settings.workspaceExportAction);
     target.setValue("defaults/includeRecognizedText", settings.includeRecognizedText);
     target.setValue("defaults/regionOcrEnabled", settings.regionOcrEnabled);
     target.setValue("defaults/includeWindowTitle", settings.includeWindowTitle);

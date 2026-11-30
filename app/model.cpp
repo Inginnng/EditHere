@@ -1846,21 +1846,24 @@ Document loadFeedbackFile(const QJsonObject &feedback, const QString &jsonPath, 
     document.imageFile = QFileInfo(filename).completeBaseName() + ".png";
     return document;
 }
+QImage readImage(QIODevice &device) {
+    if (device.size() > MaxImageFileBytes)
+        fail(tr("图片文件不能超过 48 MB"));
+    QImageReader reader(&device);
+    reader.setAutoTransform(true);
+    const QSize size = reader.size();
+    if (!size.isValid() || size.width() > 32767 || size.height() > 32767 ||
+        qint64(size.width()) * size.height() > MaxPixels)
+        fail(tr("图片尺寸超出限制"));
+    return reader.read();
+}
 Document loadDocument(const QString &path) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         fail(tr("无法打开文件"));
     if (!path.endsWith(".json", Qt::CaseInsensitive) &&
         !path.endsWith(".edithere", Qt::CaseInsensitive)) {
-        if (file.size() > MaxImageFileBytes)
-            fail(tr("图片文件不能超过 48 MB"));
-        QImageReader reader(&file);
-        reader.setAutoTransform(true);
-        QSize size = reader.size();
-        if (!size.isValid() || size.width() > 32767 || size.height() > 32767 ||
-            qint64(size.width()) * size.height() > MaxPixels)
-            fail(tr("图片尺寸超出限制"));
-        return fromImage(reader.read(), "file", QFileInfo(path).fileName());
+        return fromImage(readImage(file), "file", QFileInfo(path).fileName());
     }
     if (file.size() > MaxProjectFileBytes)
         fail(tr("项目文件不能超过 96 MB"));

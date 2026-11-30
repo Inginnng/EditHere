@@ -1,6 +1,8 @@
 #pragma once
 #include "model.h"
+#include <QPointer>
 #include <QWidget>
+class QLabel;
 class QTimer;
 class QPainter;
 namespace h2d {
@@ -9,6 +11,7 @@ class Canvas final : public QWidget {
   public:
     enum Mode { Smart, Point, Rectangle, Adjust };
     explicit Canvas(QWidget *parent = nullptr);
+    ~Canvas() override;
     void setDocument(Document *doc);
     void setPreviewSize(QSize size);
     QSize imageSize() const { return doc_ ? doc_->image.size() : previewSize_; }
@@ -59,10 +62,13 @@ class Canvas final : public QWidget {
     void keyPressEvent(QKeyEvent *) override;
     void keyReleaseEvent(QKeyEvent *) override;
     void leaveEvent(QEvent *) override;
+    void hideEvent(QHideEvent *) override;
     void focusOutEvent(QFocusEvent *) override;
 
   private:
     void paintScene(QPainter &p, QRect exposed, bool magnified = false);
+    void paintMagnifier(QPainter &p, QPointF at);
+    QPointer<QLabel> magnifier_;
     bool magnifierEnabled_=true, pointerInside_=false;
     QPointF pointer_;
     int hit(QPointF screen, bool rectangles) const;

@@ -1,7 +1,7 @@
 {
   "name": "edithere-frontend",
   "private": true,
-  "version": "0.14.8",
+  "version": "0.14.10",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 4314 --strictPort",
@@ -21,6 +21,7 @@
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^5.0.4",
+    "playwright-core": "^1.65.1",
     "typescript": "^5.9.3",
     "vite": "^7.1.12"
   }

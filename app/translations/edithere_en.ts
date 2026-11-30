@@ -2968,16 +2968,6 @@ Cancel this session and return?</translation>
         <translation>Only HTTPS links are allowed.</translation>
     </message>
     <message>
-        <location filename="../b2window.cpp" line="1391"/>
-        <source>打开截图或 EditHere 项目</source>
-        <translation>Open Screenshot or EditHere Project</translation>
-    </message>
-    <message>
-        <location filename="../b2window.cpp" line="1392"/>
-        <source>图片与项目 (*.png *.jpg *.jpeg *.webp *.bmp *.json *.edithere);;所有文件 (*.*)</source>
-        <translation>Images &amp; Projects (*.png *.jpg *.jpeg *.webp *.bmp *.json *.edithere);;All Files (*.*)</translation>
-    </message>
-    <message>
         <location filename="../b2window.cpp" line="1472"/>
         <source>导出文本文件</source>
         <translation>Export Text File</translation>

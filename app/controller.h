@@ -32,7 +32,8 @@ class Controller final : public QObject {
     void quit();
     void openSettings(bool updates = false, bool toolbar = false);
     QJsonObject handleAgentRequest(const QJsonObject &request);
-    void cancelAgentSession(const QString &id, const QString &code, const QString &message);
+    void cancelAgentSession(const QString &id, const QString &code, const QString &message,
+                            const QString &uiReason = {});
   signals:
     void agentSessionFinished(const QString &id, const QJsonObject &result);
 
@@ -69,6 +70,7 @@ class Controller final : public QObject {
     void cancelCapture();
     void raiseEditor();
     bool hasAnyUnsavedChanges();
+    void revealUnsavedWindow();
     bool confirmUpdateExit();
     bool canExitForUpdate(const QWidget *updateDialog = nullptr) const;
     void exitForUpdate();

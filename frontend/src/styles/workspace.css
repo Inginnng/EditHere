@@ -375,8 +375,10 @@
 
 /* Pixel Magnifier Loupe */
 .pixel-loupe {
-  position: absolute;
+  position: fixed;
+  box-sizing: border-box;
   width: 132px;
+  height: 150px;
   padding: 5px;
   border-radius: var(--r-card);
   border: 1px solid var(--border-float);
@@ -507,6 +509,27 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
+.box-annotation-rect.resizable {
+  z-index: 11;
+}
+
+.annotation-resize-handles {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 100%;
+  height: 100%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.annotation-resize-handles .explode-handle {
+  width: 10px;
+  height: 10px;
+  pointer-events: auto;
+  touch-action: none;
+}
+
 .box-annotation-rect.has-popover,
 .explode-block.has-popover,
 .inline-note-anchor.has-popover {
@@ -576,6 +599,13 @@
 .workspace-root.inspector-collapsed .corner-badge.explode {
   left: 18px;
   top: -15px;
+}
+
+.workspace-root.inspector-collapsed .corner-badge.outside-small-box {
+  left: 0;
+  top: 0;
+  translate: -100% -100%;
+  transform-origin: bottom right;
 }
 
 .workspace-root.inspector-collapsed .point-pin {
@@ -984,6 +1014,26 @@
   color: #ffffff;
 }
 
+.workspace-export {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 2px;
+}
+
+.workspace-export-label {
+  padding: 4px 10px;
+  font-size: 11px;
+  color: var(--secondary);
+}
+
+.workspace-export-more {
+  transform: rotate(90deg);
+}
+
+.workspace-export .button.icon-only {
+  padding-inline: 5px;
+}
+
 .dock-tool.copy-cta {
   background: var(--accent-soft);
   color: var(--accent);
@@ -1068,7 +1118,7 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 0 29px 0 9px;
+  padding: 0 51px 0 9px;
   border-radius: var(--r-control);
   border: 1px solid var(--line);
   background: var(--surface);
@@ -1130,6 +1180,30 @@
 .gallery-remove-btn:focus-visible {
   background: color-mix(in srgb, var(--danger) 12%, var(--surface));
   color: var(--danger);
+}
+
+.note-parent-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.note-parent-choice > span {
+  flex-basis: 100%;
+  color: var(--secondary);
+  font-size: 11px;
+}
+
+.gallery-page-menu {
+  right: 23px;
+}
+
+.gallery-page-menu:hover,
+.gallery-page-menu:focus-visible {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .gallery-dialog {

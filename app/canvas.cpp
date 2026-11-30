@@ -2,9 +2,11 @@
 #include "i18n.h"
 #include "ui.h"
 #include "fonts.h"
+#include <QScrollArea>
 #include <QFocusEvent>
 #include <QHash>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
@@ -15,6 +17,30 @@
 #include <exception>
 namespace h2d {
 namespace {
+constexpr QSize magnifierSize(210, 162);
+
+QRectF magnifierPlacement(const QRectF &viewport, const QRectF &image, QPointF cursor) {
+    constexpr double gap = 24;
+    if (viewport.width() < magnifierSize.width() || viewport.height() < magnifierSize.height())
+        return {};
+    const double x = std::clamp(cursor.x() + gap, viewport.left(), viewport.right() - magnifierSize.width());
+    const double y = std::clamp(cursor.y() + gap, viewport.top(), viewport.bottom() - magnifierSize.height());
+    const QRectF pointerArea(cursor - QPointF(gap, gap), QSizeF(2 * gap, 2 * gap));
+    const QRectF point(cursor, QSizeF(0, 0));
+    for (const QRectF &anchor : {image.intersected(viewport), point}) {
+        const double spacing = anchor.isNull() ? gap : 6;
+        const QPointF positions[] = {
+            {anchor.right() + spacing, y}, {anchor.left() - spacing - magnifierSize.width(), y},
+            {x, anchor.bottom() + spacing}, {x, anchor.top() - spacing - magnifierSize.height()},
+        };
+        for (const auto &position : positions) {
+            const QRectF panel(position, magnifierSize);
+            if (viewport.contains(panel) && !panel.intersects(pointerArea)) return panel;
+        }
+    }
+    return {};
+}
+
 bool backgroundBounds(QRectF bounds, QSize canvas) {
     const double fraction = bounds.width() * bounds.height() /
                             std::max(1.0, double(canvas.width()) * canvas.height());
@@ -74,7 +100,13 @@ Canvas::Canvas(QWidget *parent) : QWidget(parent) {
         update();
     });
 }
+Canvas::~Canvas() {
+    delete magnifier_.data();
+}
+
 void Canvas::setDocument(Document *doc) {
+    if (magnifier_) magnifier_->hide();
+    pointerInside_ = false;
     doc_ = doc;
     if (doc) previewSize_ = {};
     layoutPreview_ = false;
@@ -253,39 +285,65 @@ void Canvas::updateAnnotationHover(QPointF screen) {
     }
 }
 void Canvas::paintEvent(QPaintEvent *event) {
-    if (!doc_)
-        return;
+    const auto *scroll = parentWidget() ? qobject_cast<QScrollArea *>(parentWidget()->parentWidget()) : nullptr;
+    QWidget *viewport = scroll && scroll->viewport() == parentWidget() ? parentWidget() : nullptr;
+    if (magnifier_ && magnifier_->parentWidget() != viewport)
+        delete magnifier_.data();
+
+    if (!doc_) return;
     QPainter p(this);
-    paintScene(p,event->rect());
-    if(magnifierEnabled_ && pointerInside_ && !middlePanning_ && !panning_ && mode_!=Point) {
-        const QRect visible=visibleRegion().boundingRect();
-        if(visible.width()<220 || visible.height()<170) return;
-        QPointF at=pointer_+QPointF(24,24);
-        if(at.x()+210>visible.right()) at.setX(pointer_.x()-234);
-        if(at.y()+162>visible.bottom()) at.setY(pointer_.y()-186);
-        at.setX(std::clamp(at.x(),double(visible.left()),double(visible.right()-210)));
-        at.setY(std::clamp(at.y(),double(visible.top()),double(visible.bottom()-162)));
-        QRectF panel(at,QSizeF(210,162)), area(at+QPointF(6,6),QSizeF(198,126));
-        p.setPen(Qt::NoPen); p.setBrush(QColor(25,28,34)); p.drawRoundedRect(panel,9,9);
-        p.save(); p.setClipRect(area); p.fillRect(area,QColor(45,48,55));
-        const QPoint pixel=toImage(pointer_);
-        const QPointF sample=(QPointF(pixel)+QPointF(.5,.5))*zoom_;
-        p.translate(area.center()); p.scale(10/zoom_,10/zoom_); p.translate(-sample);
-        paintScene(p,rect(),true);
-        p.restore();
-        p.save(); p.setClipRect(area); p.setRenderHint(QPainter::Antialiasing,false);
-        p.setPen(QPen(QColor(255,255,255,70),0));
-        for(int offset=-100;offset<=100;offset+=10) {
-            double x=area.center().x()+offset-5,y=area.center().y()+offset-5;
-            p.drawLine(QPointF(x,area.top()),QPointF(x,area.bottom()));
-            p.drawLine(QPointF(area.left(),y),QPointF(area.right(),y));
+    paintScene(p, event->rect());
+    const QRect bounds = viewport ? viewport->rect() : rect();
+    const QPoint offset = viewport ? pos() : QPoint();
+    const QPointF cursor = pointer_ + offset;
+    const QRectF panel = magnifierEnabled_ && pointerInside_ && !middlePanning_ && !panning_ &&
+        mode_ != Point && QRectF(bounds).contains(cursor) && QRectF(rect()).contains(pointer_)
+        ? magnifierPlacement(bounds, rect().translated(offset), cursor) : QRectF();
+    if (panel.isEmpty()) {
+        if (magnifier_) magnifier_->hide();
+    } else if (!viewport) {
+        paintMagnifier(p, panel.topLeft());
+    } else {
+        if (!magnifier_) {
+            magnifier_ = new QLabel(viewport);
+            magnifier_->setObjectName("canvasMagnifier");
+            magnifier_->setAttribute(Qt::WA_TransparentForMouseEvents);
+            magnifier_->setFixedSize(magnifierSize);
         }
-        p.setPen(QPen(Qt::white,0)); p.setBrush(Qt::NoBrush);
-        p.drawRect(QRectF(area.center()-QPointF(5,5),QSizeF(10,10))); p.restore();
-        p.setPen(Qt::white); p.setFont(font());
-        p.drawText(QRectF(at+QPointF(6,134),QSizeF(198,22)),Qt::AlignCenter,
-                   tr("像素 %1, %2 · 1格=1px").arg(pixel.x()).arg(pixel.y()));
+        QPixmap pixmap(magnifierSize * devicePixelRatioF());
+        pixmap.setDevicePixelRatio(devicePixelRatioF());
+        pixmap.fill(Qt::transparent);
+        {
+            QPainter painter(&pixmap);
+            paintMagnifier(painter, {});
+        }
+        magnifier_->setPixmap(pixmap);
+        magnifier_->move(panel.topLeft().toPoint());
+        magnifier_->show();
+        magnifier_->raise();
     }
+}
+void Canvas::paintMagnifier(QPainter &p, QPointF at) {
+    const QRectF panel(at, magnifierSize), area(at + QPointF(6, 6), QSizeF(198, 126));
+    p.setPen(Qt::NoPen); p.setBrush(QColor(25,28,34)); p.drawRoundedRect(panel,9,9);
+    p.save(); p.setClipRect(area); p.fillRect(area,QColor(45,48,55));
+    const QPoint pixel=toImage(pointer_);
+    const QPointF sample=(QPointF(pixel)+QPointF(.5,.5))*zoom_;
+    p.translate(area.center()); p.scale(10/zoom_,10/zoom_); p.translate(-sample);
+    paintScene(p,rect(),true);
+    p.restore();
+    p.save(); p.setClipRect(area); p.setRenderHint(QPainter::Antialiasing,false);
+    p.setPen(QPen(QColor(255,255,255,70),0));
+    for(int offset=-100;offset<=100;offset+=10) {
+        double x=area.center().x()+offset-5,y=area.center().y()+offset-5;
+        p.drawLine(QPointF(x,area.top()),QPointF(x,area.bottom()));
+        p.drawLine(QPointF(area.left(),y),QPointF(area.right(),y));
+    }
+    p.setPen(QPen(Qt::white,0)); p.setBrush(Qt::NoBrush);
+    p.drawRect(QRectF(area.center()-QPointF(5,5),QSizeF(10,10))); p.restore();
+    p.setPen(Qt::white); p.setFont(font());
+    p.drawText(QRectF(at+QPointF(6,134),QSizeF(198,22)),Qt::AlignCenter,
+               tr("像素 %1, %2 · 1格=1px").arg(pixel.x()).arg(pixel.y()));
 }
 void Canvas::paintScene(QPainter &p, QRect exposed, bool magnified) {
     p.setRenderHint(QPainter::Antialiasing);
@@ -684,7 +742,13 @@ void Canvas::keyReleaseEvent(QKeyEvent *e) {
     } else
         QWidget::keyReleaseEvent(e);
 }
+void Canvas::hideEvent(QHideEvent *event) {
+    pointerInside_ = false;
+    if (magnifier_) magnifier_->hide();
+    QWidget::hideEvent(event);
+}
 void Canvas::leaveEvent(QEvent *) {
+    if (magnifier_) magnifier_->hide();
     pointerInside_=false; update();
     hoveredNote_.clear();
     hoveredMovement_ = -1;

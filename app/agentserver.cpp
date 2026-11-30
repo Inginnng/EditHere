@@ -3,8 +3,10 @@
 #include "controller.h"
 #include "localauth.h"
 #include <QLocalSocket>
+#include <QPointer>
 #include <QTimer>
 #include <memory>
+#include <utility>
 namespace h2d {
 AgentServer::AgentServer(Controller &controller, const QByteArray &token, QObject *parent) : QLocalServer(parent), token_(token) {
     setSocketOptions(QLocalServer::UserAccessOption);
@@ -22,11 +24,16 @@ AgentServer::AgentServer(Controller &controller, const QByteArray &token, QObjec
                 socket->disconnectFromServer();
             };
             connect(deadline, &QTimer::timeout, socket, [reply] { reply(agentError("timeout", "IPC request was not completed within 5 seconds.")); });
-            connect(socket, &QLocalSocket::disconnected, socket, [socket, state, &controller] {
-                if (!state->session.isEmpty()) controller.cancelAgentSession(state->session, "cancelled", "Agent disconnected. Your edits remain in EditHere.");
+            auto cancelDisconnected = [state, &controller] {
+                const auto session = std::exchange(state->session, {});
+                if (!session.isEmpty())
+                    controller.cancelAgentSession(session, "cancelled", "Agent disconnected. Your edits remain in EditHere.", "disconnected");
+            };
+            connect(socket, &QLocalSocket::disconnected, socket, [socket, cancelDisconnected] {
+                cancelDisconnected();
                 socket->deleteLater();
             });
-            connect(socket, &QLocalSocket::readyRead, socket, [this, socket, state, deadline, reply, &controller] {
+            connect(socket, &QLocalSocket::readyRead, socket, [this, socket, state, deadline, reply, cancelDisconnected, &controller] {
                 if (state->received) { socket->readAll(); return; }
                 state->bytes += socket->readAll();
                 QJsonObject request;
@@ -47,9 +54,17 @@ AgentServer::AgentServer(Controller &controller, const QByteArray &token, QObjec
                     reply(agentError("authentication_required", "A valid IPC credential for this desktop session is required."));
                     return;
                 }
+                const QPointer<QLocalSocket> connection(socket);
                 const auto response = controller.handleAgentRequest(request);
-                if (!response["pending"].toBool()) { reply(response); return; }
+                if (!response["pending"].toBool()) {
+                    if (connection && connection->state() == QLocalSocket::ConnectedState) reply(response);
+                    return;
+                }
                 state->session = response["session"].toString();
+                if (!connection || connection->state() != QLocalSocket::ConnectedState) {
+                    cancelDisconnected();
+                    return;
+                }
                 connect(&controller, &Controller::agentSessionFinished, socket, [state, reply](const QString &id, const QJsonObject &result) {
                     if (id != state->session) return;
                     state->session.clear();

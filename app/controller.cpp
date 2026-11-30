@@ -202,6 +202,8 @@ B2Window *Controller::ensureB2Window() {
             scheduleStartupUpdate();
             beginCapture(false, append);
         });
+        connect(b2Window_.get(), &B2Window::openVideoRequested, this,
+                [this](const QString &path) { editor_.openFile(path); });
         connect(b2Window_.get(), &B2Window::pinImageRequested, this, [this](const QImage &img) {
             pinImage(img);
         });
@@ -2055,6 +2057,18 @@ void Controller::quit() {
 bool Controller::hasAnyUnsavedChanges() {
     return editor_.hasUnsavedChanges() || (b2Window_ && b2Window_->hasUnsavedChanges());
 }
+void Controller::revealUnsavedWindow() {
+    QWidget *window = nullptr;
+    if (b2Window_ && b2Window_->hasUnsavedChanges())
+        window = b2Window_.get();
+    else if (editor_.hasUnsavedChanges())
+        window = &editor_;
+    if (!window) return;
+    window->setWindowState(window->windowState() & ~Qt::WindowMinimized);
+    window->show();
+    window->raise();
+    window->activateWindow();
+}
 QJsonObject Controller::handleAgentRequest(const QJsonObject &request) {
     const auto command = request["command"].toString();
     const bool annotateRequested = command == "capture" && request.value("annotate").toBool();
@@ -2077,8 +2091,8 @@ QJsonObject Controller::handleAgentRequest(const QJsonObject &request) {
     if (command == "status") {
         QString startupError;
         const bool startupRegistered = launchAtLoginEnabled(&startupError);
-        const bool hasDoc = (useB2Ui_ && b2Window_) ? b2Window_->hasDocument() : editor_.hasDocument();
-        const bool dirty = (useB2Ui_ && b2Window_) ? b2Window_->hasUnsavedChanges() : editor_.hasUnsavedChanges();
+        const bool hasDoc = (b2Window_ && b2Window_->hasDocument()) || editor_.hasDocument();
+        const bool dirty = hasAnyUnsavedChanges();
         return {{"ok", true}, {"running", true}, {"version", EDITHERE_VERSION},
                 {"ui", useB2Ui_ ? "b2-webview2" : "legacy-widgets"},
                 {"executable", QCoreApplication::applicationFilePath()},
@@ -2156,8 +2170,10 @@ QJsonObject Controller::handleAgentRequest(const QJsonObject &request) {
         if (!hasOutput) {
             if (!agentSessionId_.isEmpty() || capturing_ || QApplication::activeModalWidget())
                 return agentError("busy", "EditHere is busy with another request, capture or dialog.");
-            if (hasAnyUnsavedChanges())
+            if (hasAnyUnsavedChanges()) {
+                revealUnsavedWindow();
                 return agentError("busy", "The current document has unsaved changes. Save or close it in EditHere, then retry.");
+            }
             guidePending_ = false;
             // An Agent capture is not the user's first interactive desktop launch.
             beginCapture(false);
@@ -2205,8 +2221,10 @@ QJsonObject Controller::handleAgentRequest(const QJsonObject &request) {
         // capture --annotate path: validate all args & busy state first.
         if (!agentSessionId_.isEmpty() || capturing_ || QApplication::activeModalWidget())
             return agentError("busy", "EditHere is busy with another request, capture or dialog.");
-        if (hasAnyUnsavedChanges())
+        if (hasAnyUnsavedChanges()) {
+            revealUnsavedWindow();
             return agentError("busy", "The current document has unsaved changes. Save or close it in EditHere, then retry.");
+        }
         if (const auto err = validateNewFeedbackPath(output); !err.isEmpty())
             return agentError("io_error", err);
         const int timeout = request["timeout"].toInt(1800);
@@ -2296,8 +2314,10 @@ QJsonObject Controller::handleAgentRequest(const QJsonObject &request) {
 
     if (!agentSessionId_.isEmpty() || capturing_ || QApplication::activeModalWidget())
         return agentError("busy", "EditHere is busy with another request, capture or dialog.");
-    if (hasAnyUnsavedChanges())
+    if (hasAnyUnsavedChanges()) {
+        revealUnsavedWindow();
         return agentError("busy", "The current document has unsaved changes. Save or close it in EditHere, then retry.");
+    }
     const auto input = request["input"].toString();
     if (!QFileInfo(input).isAbsolute()) return agentError("invalid_arguments", "Input path must be absolute.");
     QString output;
@@ -2353,7 +2373,8 @@ QJsonObject Controller::handleAgentRequest(const QJsonObject &request) {
     });
     return {{"ok", true}, {"pending", true}, {"session", id}};
 }
-void Controller::cancelAgentSession(const QString &id, const QString &code, const QString &message) {
+void Controller::cancelAgentSession(const QString &id, const QString &code, const QString &message,
+                                    const QString &uiReason) {
     if (id.isEmpty() || id != agentSessionId_) return;
     diagnostics::write(code == "io_error" ? diagnostics::Level::Error : diagnostics::Level::Info,
                        "agent.session_end", message, {{"session", id}, {"code", code}});
@@ -2368,7 +2389,9 @@ void Controller::cancelAgentSession(const QString &id, const QString &code, cons
         clearOverlays();
         restoreAfterCapture();
     }
-    if (b2Window_) b2Window_->setAgentSession(false);
+    const QString reason = !uiReason.isEmpty() ? uiReason :
+                           code == "timeout" ? "timeout" : code == "io_error" ? "error" : "cancelled";
+    if (b2Window_) b2Window_->setAgentSession(false, {}, {}, reason);
     editor_.setAgentSession(false);
     emit agentSessionFinished(finishedId, agentError(code, message));
 }
