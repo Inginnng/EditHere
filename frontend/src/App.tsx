@@ -1,9 +1,8 @@
 import { createTranslator, I18nProvider, LANGUAGE_LABEL_KEYS, resolveLocale } from './i18n';
-import { canHandleShortcut, createShortcutMatcher } from './utils/shortcuts';
+import { canHandleShortcut, createShortcutMatcher, TEXT_INPUT_SELECTOR } from './utils/shortcuts';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   CaptureIcon,
-  CheckIcon,
   CloseIcon,
   MoonIcon,
   OpenFolderIcon,
@@ -85,9 +84,9 @@ export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(() => {
     try {
       const saved = localStorage.getItem('edithere-b2-theme');
-      return saved === 'light' || saved === 'dark' || saved === 'system' ? saved : 'light';
+      return saved === 'light' || saved === 'dark' || saved === 'system' ? saved : 'system';
     } catch {
-      return 'light';
+      return 'system';
     }
   });
   const [systemDark, setSystemDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches);
@@ -144,6 +143,7 @@ export default function App() {
 
   const [providers, setProviders] = useState<ProviderConfig[]>(() => createInitialProviders(t));
   const [defaultProviderId, setDefaultProviderId] = useState('openai');
+  const [backToAnalysis, setBackToAnalysis] = useState(false);
   const previewLanguage = useRef(t);
 
   useLayoutEffect(() => {
@@ -181,8 +181,11 @@ export default function App() {
     return () => media.removeEventListener('change', onChange);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
+  }, [isDark]);
+
+  useEffect(() => {
     try {
       localStorage.setItem('edithere-b2-theme', theme);
     } catch {
@@ -240,6 +243,9 @@ export default function App() {
         p.exportMode === 'embedded' || p.exportMode === 'none' || p.exportMode === 'file'
           ? p.exportMode
           : prev.exportMode,
+      workspaceExportAction: p.workspaceExportAction === 'annotated' || p.workspaceExportAction === 'original' ||
+        p.workspaceExportAction === 'text' || p.workspaceExportAction === 'project'
+        ? p.workspaceExportAction : prev.workspaceExportAction,
       copyJsonTextWithImage:
         typeof p.copyJsonTextWithImage === 'boolean'
           ? p.copyJsonTextWithImage
@@ -342,7 +348,7 @@ export default function App() {
           const previous = new Map(current.map((page) => [page.id, page]));
           return nextPages.map((page) => {
             const edited = previous.get(page.id);
-            return edited ? { ...page, ...edited, routeHint: page.routeHint,
+            return edited ? { ...page, ...edited, name: page.name, routeHint: page.routeHint,
               blocks: edited.blocks.length > 0 ? edited.blocks : page.blocks } : page;
           });
         });
@@ -628,6 +634,29 @@ export default function App() {
     return true;
   };
 
+  const changePage = async (pageId: string, change: { name: string } | { offset: -1 | 1 }) => {
+    if (isDesktopWebView()) {
+      try {
+        await desktopRpc('name' in change ? 'page.rename' : 'page.move', { pageId, ...change });
+      } catch (err) {
+        notify(err instanceof Error ? err.message : t("workspace.couldNotUpdateThePage"));
+      }
+      return;
+    }
+    updateWorkspace((state) => {
+      const index = state.pages.findIndex((page) => page.id === pageId);
+      if (index < 0) return state;
+      const pages = [...state.pages];
+      if ('name' in change) {
+        pages[index] = { ...pages[index], name: change.name };
+      } else if (pages[index + change.offset]) {
+        const [page] = pages.splice(index, 1);
+        pages.splice(index + change.offset, 0, page);
+      }
+      return { ...state, pages };
+    });
+  };
+
   const handleRequestOpenFiles = async (): Promise<boolean> => {
     if (!isDesktopWebView()) return false;
     try {
@@ -644,6 +673,31 @@ export default function App() {
   const openFiles = async () => {
     if (!await handleRequestOpenFiles()) previewFileInput.current?.click();
   };
+
+  const importImageFiles = async (files: File[]) => {
+    for (const file of files) {
+      if (!isDesktopWebView()) {
+        handleImportImage(file);
+        continue;
+      }
+      try {
+        if (file.size > 48 * 1024 * 1024) throw new Error(t("app.imageFileTooLarge"));
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(file);
+        });
+        await desktopRpc('image.import', { name: file.name, base64: dataUrl.split(',')[1] });
+        setView('workspace');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : t("app.couldNotOpenTheFile"));
+      }
+    }
+  };
+
+  const importImageFilesRef = useRef(importImageFiles);
+  importImageFilesRef.current = importImageFiles;
 
   const pasteImage = async () => {
     try {
@@ -666,6 +720,47 @@ export default function App() {
       notify(err instanceof Error ? err.message : t("app.couldNotPasteTheClipboardImage"));
     }
   };
+
+  const pasteImageRef = useRef(pasteImage);
+  pasteImageRef.current = pasteImage;
+  useEffect(() => {
+    const handleFullscreen = (event: KeyboardEvent) => {
+      if (!isDesktopWebView() || event.key !== 'F11' || event.repeat) return;
+      event.preventDefault();
+      void desktopRpc('window.fullscreen').catch(() => {});
+    };
+    window.addEventListener('keydown', handleFullscreen, true);
+    const handleDragOver = (event: DragEvent) => {
+      if (event.dataTransfer?.types.includes('Files')) event.preventDefault();
+    };
+    const handleDrop = (event: DragEvent) => {
+      const files = Array.from(event.dataTransfer?.files ?? []);
+      if (!files.length) return;
+      event.preventDefault();
+      void importImageFilesRef.current(files);
+    };
+    const handlePaste = (event: ClipboardEvent) => {
+      if (event.defaultPrevented ||
+          (event.target instanceof Element && event.target.closest(TEXT_INPUT_SELECTOR))) return;
+      const files = Array.from(event.clipboardData?.files ?? []).filter((file) => file.type.startsWith('image/'));
+      if (files.length) {
+        event.preventDefault();
+        void importImageFilesRef.current(files);
+      } else if (isDesktopWebView()) {
+        event.preventDefault();
+        void pasteImageRef.current();
+      }
+    };
+    window.addEventListener('dragover', handleDragOver);
+    window.addEventListener('drop', handleDrop);
+    window.addEventListener('paste', handlePaste);
+    return () => {
+      window.removeEventListener('keydown', handleFullscreen, true);
+      window.removeEventListener('dragover', handleDragOver);
+      window.removeEventListener('drop', handleDrop);
+      window.removeEventListener('paste', handlePaste);
+    };
+  }, []);
 
   const closeWorkspace = () => {
     if (isDesktopWebView()) void desktopRpc('window.close').catch(() => {});
@@ -695,6 +790,7 @@ export default function App() {
       if (!canHandleShortcut(event) || event.repeat) return;
       const action = matchShortcut(event);
       if (action) {
+        if (action === 'paste') event.preventDefault();
         void appShortcutActions.current[action]();
         return;
       }
@@ -832,7 +928,8 @@ export default function App() {
     const preset = presets.find((item) => item.id === provider.id);
     return preset ? { ...provider, name: preset.name } : provider;
   }) : providers;
-  const defaultProvider = visibleProviders.find((p) => p.id === defaultProviderId) ?? visibleProviders[0];
+  const analysisProviders = visibleProviders.filter((provider) => provider.saved);
+  const analysisProvider = analysisProviders.find((provider) => provider.id === defaultProviderId) ?? analysisProviders[0];
   const totalNotesCount = pages.reduce((acc, p) => acc + p.annotations.length, 0) + groupNotes.length;
 
   const viewTitle = t(VIEW_TITLES[view]);
@@ -859,7 +956,10 @@ export default function App() {
               className="brand-lockup-btn"
               aria-label={t("app.edithereWorkspace")}
               title={t("app.returnToWorkspace")}
-              onClick={() => setView('workspace')}
+              onClick={() => {
+                setBackToAnalysis(false);
+                setView('workspace');
+              }}
             >
               <img className="brand-squircle" src="./brand/edithere.svg" alt={t("app.edithereIcon")} />
               <img
@@ -920,7 +1020,10 @@ export default function App() {
               className={`icon-button ${view === 'settings' ? 'is-active' : ''}`}
               aria-label={t("app.settingsAndAbout")}
               title={t("app.settingsAndAboutCtrl")}
-              onClick={() => setView((cur) => (cur === 'settings' ? 'workspace' : 'settings'))}
+              onClick={() => {
+                if (view !== 'settings') setBackToAnalysis(view === 'analysis');
+                setView(view === 'settings' ? (backToAnalysis ? 'analysis' : 'workspace') : 'settings');
+              }}
             >
               <SettingsIcon size={16} />
             </button>
@@ -985,11 +1088,14 @@ export default function App() {
               fitImageOnOpen={preferences.fitImageOnOpen}
               defaultTool={preferences.defaultTool}
               shortcuts={preferences.shortcuts}
+              exportAction={preferences.workspaceExportAction}
+              onChangeExportAction={(workspaceExportAction) => void handleSaveSettingsPatch({ workspaceExportAction })}
               onCapture={() => void handleCaptureStart()}
               onAddPageCapture={() => void handleCaptureStart(true)}
               onClose={closeWorkspace}
               onSelectPage={selectPage}
               onRemovePage={removePage}
+              onChangePage={changePage}
               onHydratePageBlocks={hydratePageBlocks}
               onUpdatePages={(update) => {
                 reportWorkspaceChange();
@@ -1008,26 +1114,36 @@ export default function App() {
           )}
           {view !== 'workspace' && (
             <div className="page-sheet">
-              {view === 'analysis' && (
-                <AnalysisView
-                  pages={pages}
-                  groupNotes={groupNotes}
-                  providerId={defaultProvider?.id ?? 'openai'}
-                  providerName={defaultProvider?.name ?? 'OpenAI'}
-                  hasDesktopPages={hasDesktopPages}
-                  onOpenProviders={() => {
-                    setSettingsTab('providers');
-                    setView('settings');
-                  }}
-                  onBack={() => setView('workspace')}
-                  onToast={notify}
-                />
+              {(view === 'analysis' || backToAnalysis) && (
+                <div hidden={view !== 'analysis'}>
+                  <AnalysisView
+                    pages={pages}
+                    groupNotes={groupNotes}
+                    provider={analysisProvider}
+                    providers={analysisProviders}
+                    onChangeProvider={(id) => void desktopRpc('ai.saveProviders', { defaultProviderId: id })
+                      .then(() => setDefaultProviderId(id))
+                      .catch((err) => notify(err instanceof Error ? err.message : t("app.couldNotSaveProviderSettings")))}
+                    hasDesktopPages={hasDesktopPages}
+                    onOpenProviders={() => {
+                      setBackToAnalysis(true);
+                      setSettingsTab('providers');
+                      setView('settings');
+                    }}
+                    onBack={() => {
+                      setBackToAnalysis(false);
+                      setView('workspace');
+                    }}
+                    onToast={notify}
+                  />
+                </div>
               )}
               {view === 'settings' && (
                 <SettingsView
                   activeTab={settingsTab}
                   onChangeTab={setSettingsTab}
-                  onBack={() => setView('workspace')}
+                  onBack={() => setView(backToAnalysis ? 'analysis' : 'workspace')}
+                  backLabel={t(backToAnalysis ? "analysis.backToAnalysis" : "settings.backToWorkspace")}
                   isDark={isDark}
                   theme={theme}
                   onChangeTheme={handleChangeTheme}
@@ -1063,7 +1179,6 @@ export default function App() {
 
         {toast && (
           <div className="toast" role="status">
-            <CheckIcon size={14} className="toast-ok" />
             <span>{toast}</span>
             <button className="icon-button" aria-label={t("app.dismissNotification")} onClick={() => setToast('')}>
               <CloseIcon size={14} />

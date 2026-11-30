@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "hashEncoding": "utf8-lf",
   "sources": {
-    "CMakeLists.txt": "975732339b35c1f1f5d3fa34c138f659fa46fd219cb39491414f32bde7b890c7",
+    "CMakeLists.txt": "4a746a784eb79cd93a4b7080a4dc6352069723a143499fd81cc6295959437f8b",
     "assets/brand/edithere-lockup-light.svg": "b72ec4ea0d71cf847bacfd2ac5b5420fe0b5f081bf50881c62a9789f8380049b",
     "assets/brand/edithere-lockup.svg": "9f767de272079f89a146619fb764662eb9c96b7fe20ea8472c3671538b2b69f2",
     "assets/icons/edithere.svg": "a24583e793eae6bf3c70308ff36de9cb363ef1b7d0e8c7cd9db2010f7bbd51e8",
@@ -100,8 +100,8 @@
     "web/src/ui.js": "423aaa951db069cd915fd777ff0df6cefa9fc1c97d917b004a5a196fb7e40957"
   },
   "artifacts": {
-    "web/EditHere.mcp.html": "babeef03332eb6ad936ddb53c548142292333f49c7aaf8db6e63c82cb6f7fc19",
-    "web/mcp/server.bundle.cjs": "33c2ed554bf3ad3b64c2a7d801faef584b1d37ad866d869cb4a9d48d72cc6e32",
+    "web/EditHere.mcp.html": "879d95c6a920095ac805d9c9121878de9451a73bf31034c2a051724ce13cf847",
+    "web/mcp/server.bundle.cjs": "2be39f41d71c933bdb91276f74571b65234e7a2b2e6497c51dcce7eb9488a2da",
     "web/MCP-THIRD-PARTY-NOTICES.md": "507ce6aa295ec02125d556f2f1f7ee64790f79bba46b777e42931ddbfada6692"
   }
 }

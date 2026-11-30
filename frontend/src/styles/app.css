@@ -959,9 +959,6 @@ textarea:focus-visible {
 .toast > :not(span) {
   flex-shrink: 0;
 }
-.toast-ok {
-  color: var(--success);
-}
 
 .skill-update-banner {
   display: flex;

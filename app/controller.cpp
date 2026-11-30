@@ -202,6 +202,8 @@ B2Window *Controller::ensureB2Window() {
             scheduleStartupUpdate();
             beginCapture(false, append);
         });
+        connect(b2Window_.get(), &B2Window::openVideoRequested, this,
+                [this](const QString &path) { editor_.openFile(path); });
         connect(b2Window_.get(), &B2Window::pinImageRequested, this, [this](const QImage &img) {
             pinImage(img);
         });

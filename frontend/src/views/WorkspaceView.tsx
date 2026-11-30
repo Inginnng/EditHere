@@ -1,3 +1,6 @@
+import { placeLoupe } from '../utils/loupePlacement';
+import type { WorkspaceExportAction } from '../bridge/types';
+import { createPortal } from 'react-dom';
 import { useI18n } from '../i18n';
 import { canHandleShortcut, createShortcutMatcher, TEXT_INPUT_SELECTOR } from '../utils/shortcuts';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -66,6 +69,7 @@ import type {
 } from '../bridge/types';
 import {
   attachRedactedPagesToPayload,
+  composeBaseWithEditsToPng,
   composePageToPng,
   cropPageBitmap,
   drawMosaicsOnContext,
@@ -125,9 +129,11 @@ interface AnnotationDragSession {
   kind: 'region' | 'point';
   noteId: string;
   pageId: string;
+  pointerId: number;
   startClientX: number;
   startClientY: number;
   origRect?: PixelRect;
+  resize?: { handle: ResizeHandle; rect: PixelRect };
   origPoint?: PixelPoint;
   pageW: number;
   pageH: number;
@@ -152,14 +158,16 @@ interface CropDragSession {
 interface LoupeState {
   px: number;
   py: number;
-  pctX: number;
-  pctY: number;
+  left: number;
+  top: number;
   dataUrl: string;
   hex: string;
   rgb: string;
 }
 
 interface WorkspaceViewProps {
+  exportAction: WorkspaceExportAction;
+  onChangeExportAction: (action: WorkspaceExportAction) => void;
   pages: GalleryPage[];
   activePageId: string;
   groupNotes: GroupNote[];
@@ -171,6 +179,7 @@ interface WorkspaceViewProps {
   onClose: () => void;
   onSelectPage: (pageId: string) => void;
   onRemovePage: (pageId: string) => Promise<boolean>;
+  onChangePage: (pageId: string, change: { name: string } | { offset: -1 | 1 }) => Promise<void>;
   prepareWorkspaceSnapshot: (media: HTMLElement | null) => Promise<
     Awaited<ReturnType<typeof attachRedactedPagesToPayload>> & { generation: number; changedSinceSnapshot: boolean }
   >;
@@ -182,6 +191,24 @@ interface WorkspaceViewProps {
   onViewShortcut: (event: KeyboardEvent) => void;
   onAnalyze: () => void;
   onToast: (message: string) => void;
+}
+
+function noteParent(rect: PixelRect, blocks: ExplodeBlock[]): AnnotationItem['parent'] {
+  let candidate: AnnotationItem['parent'] = null;
+  let bestArea = 0;
+  for (const { source, dest } of blocks.filter(isBlockTransformed)) {
+    const width = Math.min(rect.x2, dest.x2) - Math.max(rect.x1, dest.x1);
+    const height = Math.min(rect.y2, dest.y2) - Math.max(rect.y1, dest.y1);
+    if (width <= 0 || height <= 0) continue;
+    const confirmed = width === rect.x2 - rect.x1 && height === rect.y2 - rect.y1;
+    const area = confirmed ? (dest.x2 - dest.x1) * (dest.y2 - dest.y1) : width * height;
+    if (!candidate || (confirmed && (!candidate.confirmed || area < bestArea)) ||
+        (!confirmed && !candidate.confirmed && area > bestArea)) {
+      candidate = { source, confirmed };
+      bestArea = area;
+    }
+  }
+  return candidate;
 }
 
 function clampRect(r: PixelRect, maxW: number, maxH: number): PixelRect {
@@ -211,6 +238,8 @@ function ratioValue(ratio: CropRatio): number | null {
 }
 
 export default function WorkspaceView({
+  exportAction,
+  onChangeExportAction,
   pages,
   activePageId,
   groupNotes,
@@ -222,6 +251,7 @@ export default function WorkspaceView({
   onClose,
   onSelectPage,
   onRemovePage,
+  onChangePage,
   prepareWorkspaceSnapshot,
   onUpdatePages,
   onHydratePageBlocks,
@@ -239,6 +269,8 @@ export default function WorkspaceView({
   };
   const activePage = pages.find((p) => p.id === activePageId) ?? pages[0];
   const [addPageOpen, setAddPageOpen] = useState(false);
+  const [renamePageId, setRenamePageId] = useState<string | null>(null);
+  const [pageNameDraft, setPageNameDraft] = useState('');
   const [removePageId, setRemovePageId] = useState<string | null>(null);
   const [removingPage, setRemovingPage] = useState(false);
   const removePageTarget = pages.find((page) => page.id === removePageId);
@@ -253,10 +285,15 @@ export default function WorkspaceView({
   };
   const [tool, setTool] = useState<ToolMode>(() => DEFAULT_TOOLS[defaultTool] ?? 'smart');
   const [{ zoom, panOffset }, setCanvasView] = useState(FIT_VIEW);
+  const [pixelFitScale, setPixelFitScale] = useState(1);
+  const actualSizeRef = useRef(false);
   const [isPanning, setIsPanning] = useState(false);
   const [spacePressed, setSpacePressed] = useState(false);
 
   const [selectedNoteId, setSelectedNoteId] = useState<string>(activePage?.annotations[0]?.id ?? '');
+  const [annotationResizePreview, setAnnotationResizePreview] = useState<{
+    pageId: string; noteId: string; rect: PixelRect;
+  } | null>(null);
   const [hoveredNoteId, setHoveredNoteId] = useState<string | null>(null);
   const [inlineEditNoteId, setInlineEditNoteId] = useState<string | null>(null);
   const [selectedMosaicId, setSelectedMosaicId] = useState<string | null>(null);
@@ -344,6 +381,7 @@ export default function WorkspaceView({
   const cropBtnRef = useRef<HTMLButtonElement>(null);
   const subbarRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const inspectorRef = useRef<HTMLDivElement>(null);
   const artboardRef = useRef<HTMLDivElement>(null);
   const artboardMediaRef = useRef<HTMLDivElement>(null);
   const mosaicCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -586,17 +624,28 @@ export default function WorkspaceView({
   }, [defaultTool]);
 
   useLayoutEffect(() => {
-    const container = artboardRef.current?.parentElement;
+    const artboard = artboardRef.current;
+    const container = artboard?.parentElement;
     const width = activePage?.width;
-    const height = activePage?.height;
-    if (fitImageOnOpen || !container || !width || !height) {
-      setCanvasView(FIT_VIEW);
-      return;
-    }
+    if (!artboard || !container || !width) return;
 
-    // The artboard fits the image in this container before applying the zoom transform.
-    const fitScale = Math.min(container.clientWidth / width, container.clientHeight / height);
-    setCanvasView(fitScale > 0 ? { ...FIT_VIEW, zoom: 100 / fitScale } : FIT_VIEW);
+    actualSizeRef.current = !fitImageOnOpen;
+    setCanvasView(FIT_VIEW);
+    const measureFit = () => {
+      // CSS pixels times DPR give the physical size before the canvas transform.
+      const scale = Number.parseFloat(getComputedStyle(artboard).width) * window.devicePixelRatio / width;
+      if (!(scale > 0)) return;
+      setPixelFitScale(scale);
+      if (actualSizeRef.current) setCanvasView((view) => ({ ...view, zoom: 100 / scale }));
+    };
+    measureFit();
+    const resize = new ResizeObserver(measureFit);
+    resize.observe(container);
+    window.addEventListener('resize', measureFit);
+    return () => {
+      resize.disconnect();
+      window.removeEventListener('resize', measureFit);
+    };
   }, [activePage?.id, activePage?.width, activePage?.height, fitImageOnOpen]);
 
   const enterCropMode = () => {
@@ -733,11 +782,22 @@ export default function WorkspaceView({
   };
 
   const stepZoom = (factor: number) => {
+    actualSizeRef.current = false;
     setCanvasView((view) => ({ ...view, zoom: clampZoom(view.zoom * factor) }));
   };
 
   const resetCanvasView = () => {
+    actualSizeRef.current = false;
     setCanvasView(FIT_VIEW);
+  };
+
+  const toggleActualSize = () => {
+    if (actualSizeRef.current) {
+      resetCanvasView();
+      return;
+    }
+    actualSizeRef.current = true;
+    setCanvasView({ ...FIT_VIEW, zoom: 100 / pixelFitScale });
   };
 
   const hasActivePage = Boolean(activePage);
@@ -757,6 +817,7 @@ export default function WorkspaceView({
       const deltaY = event.deltaY * (deltaUnit === WheelEvent.DOM_DELTA_LINE ? 16 :
         deltaUnit === WheelEvent.DOM_DELTA_PAGE ? stage.clientHeight : 1);
       const factor = ZOOM_STEP ** (-deltaY / 100);
+      actualSizeRef.current = false;
 
       setCanvasView((view) => {
         const nextZoom = clampZoom(view.zoom * factor);
@@ -786,6 +847,13 @@ export default function WorkspaceView({
 
   const nextNoteNumber = (annotations: AnnotationItem[]) =>
     annotations.reduce((max, item) => Math.max(max, item.number), 0) + 1;
+
+  const cancelAnnotationResize = () => {
+    if (!annDragRef.current?.resize) return false;
+    annDragRef.current = null;
+    setAnnotationResizePreview(null);
+    return true;
+  };
 
   // Window-level pointermove / pointerup for Explode, Select/Move, Crop, and Canvas Pan drags
   useEffect(() => {
@@ -905,8 +973,19 @@ export default function WorkspaceView({
 
       const ad = annDragRef.current;
       if (ad) {
+        if (event.pointerId !== ad.pointerId) return;
         const dx = Math.round((event.clientX - ad.startClientX) * ad.scaleX);
         const dy = Math.round((event.clientY - ad.startClientY) * ad.scaleY);
+        if (ad.resize && ad.origRect) {
+          const original = ad.origRect;
+          const rect = computeResizeRect(original, ad.resize.handle, dx, dy, ad.pageW, ad.pageH, 1);
+          const previous = ad.resize.rect;
+          if (rect.x1 === previous.x1 && rect.y1 === previous.y1 && rect.x2 === previous.x2 && rect.y2 === previous.y2) return;
+          ad.resize.rect = rect;
+          ad.moved = rect.x1 !== original.x1 || rect.y1 !== original.y1 || rect.x2 !== original.x2 || rect.y2 !== original.y2;
+          setAnnotationResizePreview({ pageId: ad.pageId, noteId: ad.noteId, rect });
+          return;
+        }
         if (Math.abs(dx) > 1 || Math.abs(dy) > 1) ad.moved = true;
 
         updatePagesRef.current((prev) =>
@@ -963,7 +1042,7 @@ export default function WorkspaceView({
       }
     };
 
-    const onWindowPointerUp = () => {
+    const onWindowPointerUp = (event: PointerEvent) => {
       if (panDragRef.current) {
         panDragRef.current = null;
         setIsPanning(false);
@@ -973,21 +1052,40 @@ export default function WorkspaceView({
         explodeDragRef.current = null;
         if (ex.moved) pushUndoSnapshot(ex.snapshot);
       }
-      if (annDragRef.current) {
-        const ad = annDragRef.current;
+      const ad = annDragRef.current;
+      if (ad?.pointerId === event.pointerId) {
         annDragRef.current = null;
-        if (ad.moved) pushUndoSnapshot(ad.snapshot);
+        if (ad.resize) {
+          setAnnotationResizePreview(null);
+          if (ad.moved) {
+            const rect = ad.resize.rect;
+            pushUndoSnapshot(pagesRef.current);
+            updatePagesRef.current((prev) => prev.map((page) => page.id !== ad.pageId ? page : {
+              ...page,
+              annotations: page.annotations.map((note) => note.id === ad.noteId ? { ...note, rect } : note),
+            }));
+          }
+        } else if (ad.moved) {
+          pushUndoSnapshot(ad.snapshot);
+        }
       }
       if (cropDragRef.current) {
         cropDragRef.current = null;
       }
     };
 
+    const onResizePointerCancel = (event: PointerEvent) => {
+      if (annDragRef.current?.pointerId === event.pointerId) cancelAnnotationResize();
+    };
     window.addEventListener('pointermove', onWindowPointerMove);
     window.addEventListener('pointerup', onWindowPointerUp);
+    window.addEventListener('pointercancel', onResizePointerCancel);
+    window.addEventListener('lostpointercapture', onResizePointerCancel);
     return () => {
       window.removeEventListener('pointermove', onWindowPointerMove);
       window.removeEventListener('pointerup', onWindowPointerUp);
+      window.removeEventListener('pointercancel', onResizePointerCancel);
+      window.removeEventListener('lostpointercapture', onResizePointerCancel);
     };
   }, []);
 
@@ -1011,7 +1109,8 @@ export default function WorkspaceView({
       prev.map((page) => {
         if (page.id !== targetPageId) return page;
         const number = nextNoteNumber(page.annotations);
-        const created: AnnotationItem = { id: newId, number, ...partial };
+        const parent = partial.rect ? noteParent(partial.rect, page.blocks) : null;
+        const created: AnnotationItem = { id: newId, number, ...partial, parent };
         return { ...page, annotations: [...page.annotations, created] };
       })
     );
@@ -1056,6 +1155,7 @@ export default function WorkspaceView({
       return;
     }
     if (event.target === event.currentTarget || (event.target as HTMLElement).classList.contains('canvas-stage-inner')) {
+      if (tool === 'select') setSelectedNoteId('');
       setInlineEditNoteId(null);
       setHoveredNoteId(null);
     }
@@ -1122,25 +1222,31 @@ export default function WorkspaceView({
     }
   };
 
-  const updateLoupeAtPoint = (pt: PixelPoint) => {
-    if (!magnifierEnabled || !activePage || !sourceBitmapRef.current || tool === 'explode') {
-      if (loupe) setLoupe(null);
-      return;
-    }
-    if (loupeRafRef.current !== null) return;
+  const hideLoupe = () => {
+    if (loupeRafRef.current !== null) cancelAnimationFrame(loupeRafRef.current);
+    loupeRafRef.current = null;
+    setLoupe(null);
+  };
+
+  useEffect(() => () => {
+    if (loupeRafRef.current !== null) cancelAnimationFrame(loupeRafRef.current);
+  }, []);
+
+  const updateLoupeAtPoint = (pt: PixelPoint, x: number, y: number) => {
+    const artboard = artboardRef.current;
+    if (!magnifierEnabled || !activePage || !artboard || !sourceBitmapRef.current || tool === 'explode') return;
+    if (loupeRafRef.current !== null) cancelAnimationFrame(loupeRafRef.current);
     loupeRafRef.current = requestAnimationFrame(() => {
       loupeRafRef.current = null;
       const bmp = sourceBitmapRef.current;
-      if (!bmp || !activePage) return;
-      const sampled = sampleLoupeGrid(bmp, activePage.width, activePage.height, pt.x, pt.y, 6);
-      if (!sampled) return;
-      setLoupe({
-        px: pt.x,
-        py: pt.y,
-        pctX: (pt.x / Math.max(1, activePage.width)) * 100,
-        pctY: (pt.y / Math.max(1, activePage.height)) * 100,
-        ...sampled,
-      });
+      const stage = stageRef.current;
+      if (!bmp || !stage) return;
+      const position = placeLoupe(
+        artboard.getBoundingClientRect(), stage.getBoundingClientRect(), x, y,
+        inspectorRef.current?.getBoundingClientRect().left,
+      );
+      const sampled = position && sampleLoupeGrid(bmp, activePage.width, activePage.height, pt.x, pt.y, 6);
+      setLoupe(sampled && position ? { px: pt.x, py: pt.y, ...position, ...sampled } : null);
     });
   };
 
@@ -1149,7 +1255,7 @@ export default function WorkspaceView({
     const pt = clientToPixel(event.clientX, event.clientY);
 
     if (magnifierEnabled) {
-      updateLoupeAtPoint(pt);
+      updateLoupeAtPoint(pt, event.clientX, event.clientY);
     }
 
     if (tool === 'smart') {
@@ -1310,8 +1416,8 @@ export default function WorkspaceView({
     };
   };
 
-  const startAnnotationDrag = (event: React.PointerEvent<HTMLElement>, note: AnnotationItem) => {
-    if (tool !== 'select' || spacePressed) return;
+  const startAnnotationDrag = (event: React.PointerEvent<HTMLElement>, note: AnnotationItem, handle?: ResizeHandle) => {
+    if (tool !== 'select' || spacePressed || event.button !== 0 || !event.isPrimary) return;
     event.stopPropagation();
     const el = artboardRef.current;
     if (!el || !activePage) return;
@@ -1320,13 +1426,19 @@ export default function WorkspaceView({
     setSelectedMosaicId(null);
     setInspectorTab('page');
     if (note.kind === 'region' && note.rect) {
+      clearTimeout(hoverCloseTimerRef.current);
+      setHoveredNoteId(null);
+      setInlineEditNoteId(null);
+      if (handle) event.currentTarget.setPointerCapture(event.pointerId);
       annDragRef.current = {
         kind: 'region',
         noteId: note.id,
         pageId: activePage.id,
+        pointerId: event.pointerId,
         startClientX: event.clientX,
         startClientY: event.clientY,
         origRect: { ...note.rect },
+        resize: handle ? { handle, rect: note.rect } : undefined,
         pageW: activePage.width,
         pageH: activePage.height,
         scaleX: activePage.width / rect.width,
@@ -1339,6 +1451,7 @@ export default function WorkspaceView({
         kind: 'point',
         noteId: note.id,
         pageId: activePage.id,
+        pointerId: event.pointerId,
         startClientX: event.clientX,
         startClientY: event.clientY,
         origPoint: { ...note.point },
@@ -1456,15 +1569,28 @@ export default function WorkspaceView({
     }
   };
 
-  const buildRenderedPngForActivePage = async (): Promise<{ dataUrl: string; pngBase64: string } | null> => {
+  const buildRenderedPngForActivePage = async (includeAnnotations = !hideAnnotations): Promise<{ dataUrl: string; pngBase64: string } | null> => {
     if (!activePage) return null;
     const bmp = sourceBitmapRef.current ?? (await loadBitmapForPage(activePage, artboardMediaRef.current));
     if (!bmp) return null;
-    return composePageToPng(activePage, bmp, !hideAnnotations);
+    return composePageToPng(activePage, bmp, includeAnnotations);
   };
 
-  const handleCopyAnnotatedImage = async () => {
-    const rendered = await buildRenderedPngForActivePage();
+  const handleCopyAnnotatedImage = async (includeNotesPanel = false) => {
+    if (includeNotesPanel && isDesktopWebView()) {
+      try {
+        const { pages: [page] } = await attachRedactedPagesToPayload([activePage], [], artboardMediaRef.current);
+        if ((page.mosaics?.length || page.brushStrokes?.length) && !page.redactedPngBase64) {
+          throw new Error(t("workspace.thisCanvasImageCouldnTBeEncoded"));
+        }
+        await desktopRpc('clipboard.copyImage', { page });
+        onToast(t("workspace.annotatedImageCopied"));
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : t("workspace.couldNotCopyTheImage"));
+      }
+      return;
+    }
+    const rendered = await buildRenderedPngForActivePage(includeNotesPanel || !hideAnnotations);
     if (!rendered || !rendered.pngBase64) {
       onToast(t("workspace.thisCanvasImageCouldnTBeEncoded"));
       return;
@@ -1582,7 +1708,19 @@ export default function WorkspaceView({
 
   const handleCopyFeedbackBundle = async () => {
     if (!isDesktopWebView()) {
-      await copyJson();
+      try {
+        const bmp = sourceBitmapRef.current ?? (await loadBitmapForPage(activePage, artboardMediaRef.current));
+        if (!bmp) throw new Error(t("workspace.thisCanvasImageCouldnTBeEncoded"));
+        const { dataUrl } = composeBaseWithEditsToPng(activePage, bmp);
+        const png = await (await fetch(dataUrl)).blob();
+        await navigator.clipboard.write([new ClipboardItem({
+          'image/png': png,
+          'text/plain': new Blob([liveJson], { type: 'text/plain' }),
+        })]);
+        onToast(t("workspace.copiedJsonImageItems", { count: 2 }));
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : t("workspace.couldNotCopyTheJsonBundle"));
+      }
       return;
     }
     try {
@@ -1621,6 +1759,62 @@ export default function WorkspaceView({
     onToast(t("workspace.feedbackJsonDownloaded"));
   };
 
+  const exportActions = {
+    annotated: { label: t("preview.copyAnnotatedImage"), Icon: CopyImageIcon, run: () => void handleCopyAnnotatedImage(true) },
+    original: { label: t("workspace.copyJsonImage"), Icon: CopyBundleIcon, run: () => void handleCopyFeedbackBundle() },
+    text: { label: t("workspace.copyJsonText"), Icon: CopyTextIcon, run: () => void copyJson() },
+    project: { label: t("preview.saveProject"), Icon: SaveProjectIcon, run: () => void handleSaveProject() },
+  };
+  const exportChoices = Object.entries(exportActions);
+  const renderWorkspaceActions = (dock: boolean) => {
+    const { label, Icon, run } = exportActions[exportAction];
+    return <>
+      <div className="workspace-export">
+        <button className={dock ? 'dock-tool copy-cta' : 'button secondary'} onClick={run} title={label}>
+          <Icon size={15} /><span>{label}</span>
+        </button>
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger asChild>
+            <button className={dock ? 'dock-tool icon-only' : 'button secondary icon-only'}
+              aria-label={t("workspace.moreActions")} title={t("workspace.moreActions")}>
+              <MoreIcon size={16} className="workspace-export-more" />
+            </button>
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content className="dropdown-menu" side="top" sideOffset={8} align="end">
+              {exportChoices.map(([id, { label: itemLabel, Icon: ItemIcon, run: itemRun }]) => (
+                <DropdownMenu.Item key={id} className="dropdown-item" onSelect={itemRun}>
+                  <ItemIcon size={14} />{itemLabel}
+                </DropdownMenu.Item>
+              ))}
+              <DropdownMenu.Separator className="dropdown-separator" />
+              <DropdownMenu.Label className="workspace-export-label">{t("workspace.setDefaultExportAction")}</DropdownMenu.Label>
+              <DropdownMenu.RadioGroup value={exportAction}
+                onValueChange={(action) => onChangeExportAction(action as WorkspaceExportAction)}>
+                {exportChoices.map(([id, { label: itemLabel }]) => (
+                  <DropdownMenu.RadioItem key={id} value={id} className="dropdown-item">
+                    <span aria-hidden="true">{id === exportAction ? '●' : '○'}</span>{itemLabel}
+                  </DropdownMenu.RadioItem>
+                ))}
+              </DropdownMenu.RadioGroup>
+              <DropdownMenu.Separator className="dropdown-separator" />
+              <DropdownMenu.Item className="dropdown-item" onSelect={() => setJsonOpen(true)}>
+                <JsonFileIcon size={14} />{t("workspace.viewOrExportJson")}
+              </DropdownMenu.Item>
+              <DropdownMenu.Item className="dropdown-item" onSelect={resetCanvasView}>
+                <FitCanvasIcon size={14} />{t("workspace.fitAndCenterCanvasTooltip")}
+              </DropdownMenu.Item>
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
+      </div>
+      <button className={dock ? 'dock-tool analyze-cta' : 'button primary'} onClick={onAnalyze}
+        {...(dock ? tipProps(t("workspace.openAiAnalysis")) : {})}>
+        <AiSparkleIcon size={15} /><span>{t("app.aiAnalysis")}</span>
+      </button>
+    </>;
+  };
+
   const shortcutActions: Record<(typeof WORKSPACE_SHORTCUT_IDS)[number], () => void> = {
     open: onOpenFiles,
     paste: onPasteImage,
@@ -1646,6 +1840,7 @@ export default function WorkspaceView({
       if (note) deleteNote(note);
     },
     close: () => {
+      if (cancelAnnotationResize()) return;
       if (jsonOpen) {
         setJsonOpen(false);
       } else if (inlineEditNoteId || hoveredNoteId || editingNoteId) {
@@ -1663,6 +1858,8 @@ export default function WorkspaceView({
         } else {
           toggleExplodeMode();
         }
+      } else if (tool === 'select' && selectedNoteId) {
+        setSelectedNoteId('');
       } else {
         onClose();
       }
@@ -1670,7 +1867,11 @@ export default function WorkspaceView({
     smart: () => setTool('smart'),
     point: () => setTool('point'),
     rectangle: () => setTool('box'),
-    adjust: () => setTool('select'),
+    adjust: () => {
+      setHoveredNoteId(null);
+      setInlineEditNoteId(null);
+      setTool('select');
+    },
     explode: toggleExplodeMode,
     component: () => {
       if (tool === 'explode') {
@@ -1684,7 +1885,7 @@ export default function WorkspaceView({
   const shortcutDialogOpenRef = useRef(jsonOpen);
   shortcutDialogOpenRef.current = jsonOpen;
   const galleryDialogOpenRef = useRef(false);
-  galleryDialogOpenRef.current = addPageOpen || removePageTarget !== undefined;
+  galleryDialogOpenRef.current = addPageOpen || renamePageId !== null || removePageTarget !== undefined;
   const handleCanvasKeyRef = useRef<(event: KeyboardEvent) => void>(() => {});
   handleCanvasKeyRef.current = (event) => {
     if (jsonOpen) return;
@@ -1710,13 +1911,17 @@ export default function WorkspaceView({
       if ((event.key === 'Enter' || event.code === 'Space') &&
           event.target instanceof Element && event.target.closest('.gallery-strip button')) return;
       const action = shortcutDialogOpenRef.current ? matchDialogShortcut(event) : matchShortcut(event);
-      if (action) shortcutActionsRef.current[action]();
+      if (action) {
+        if (action === 'paste') event.preventDefault();
+        shortcutActionsRef.current[action]();
+      }
       else if (!event.defaultPrevented) handleCanvasKeyRef.current(event);
     };
     const onKeyUp = (event: KeyboardEvent) => {
       if (event.code === 'Space') setSpacePressed(false);
     };
     const onBlur = () => {
+      cancelAnnotationResize();
       setSpacePressed(false);
       panDragRef.current = null;
       setIsPanning(false);
@@ -1739,6 +1944,20 @@ export default function WorkspaceView({
     width: pctX(r.x2 - r.x1),
     height: pctY(r.y2 - r.y1),
   });
+
+  const parentControls = (note: AnnotationItem) => {
+    if (!note.parent || note.parent.confirmed) return null;
+    const update = (keep: boolean) => commitPages((previous) => previous.map((page) => page.id !== activePage.id
+      ? page
+      : { ...page, annotations: page.annotations.map((item) => item.id === note.id
+        ? { ...item, parent: keep && note.parent ? { ...note.parent, confirmed: true } : null }
+        : item) }));
+    return <div className="note-parent-choice">
+      <span>{t("workspace.confirmParentNote")}</span>
+      <button className="button secondary sm" onClick={() => update(true)}>{t("workspace.keepChildNote")}</button>
+      <button className="button secondary sm" onClick={() => update(false)}>{t("workspace.keepStandaloneNote")}</button>
+    </div>;
+  };
 
   const renderInlinePopover = (note: AnnotationItem, anchorX: number) => {
     const placeLeft = anchorX > activePage.width * 0.58;
@@ -1823,6 +2042,7 @@ export default function WorkspaceView({
           </button>
         )}
 
+        {parentControls(note)}
       </div>
     );
   };
@@ -1891,7 +2111,10 @@ export default function WorkspaceView({
                 >
                   <MinusIcon size={14} />
                 </button>
-                <span>{Math.round(zoom)}%</span>
+                <button className="button ghost sm" onClick={toggleActualSize}
+                  aria-label={t("workspace.toggleActualPixelSize")}>
+                  {Math.round(zoom * pixelFitScale)}%
+                </button>
                 <button
                   className="icon-button"
                   aria-label={t("workspace.zoomIn")}
@@ -1949,7 +2172,7 @@ export default function WorkspaceView({
                 onPointerUp={handleArtboardPointerUp}
                 onPointerLeave={() => {
                   setHoverBlockId(null);
-                  setLoupe(null);
+                  hideLoupe();
                 }}
               >
                 <div className="artboard-media" ref={artboardMediaRef}>
@@ -2267,11 +2490,19 @@ export default function WorkspaceView({
                     }
                     if (note.kind === 'region' && note.rect) {
                       if (tool === 'explode' && note.blockId) return null;
+                      const canResize = tool === 'select' && !note.blockId && !note.movement;
+                      const showHandles = canResize && selectedNoteId === note.id;
+                      const showRegionPopover = showPopover && !showHandles;
+                      const rect = annotationResizePreview?.pageId === activePage.id && annotationResizePreview.noteId === note.id
+                        ? annotationResizePreview.rect : note.rect;
+                      const handleScale = 100 / zoom;
+                      const placeBadgeOutside = canResize && !inspectorOpen &&
+                        Math.max(rect.x2 - rect.x1, rect.y2 - rect.y1) * pixelFitScale < 36 * window.devicePixelRatio;
                       return (
                         <div
                           key={note.id}
-                          className={`box-annotation-rect ${selectedNoteId === note.id ? 'selected' : ''} ${tool === 'select' ? 'draggable' : ''} ${showPopover ? 'has-popover' : ''}`}
-                          style={rectStyle(note.rect)}
+                          className={`box-annotation-rect ${selectedNoteId === note.id ? 'selected' : ''} ${tool === 'select' ? 'draggable' : ''} ${showHandles ? 'resizable' : ''} ${showRegionPopover ? 'has-popover' : ''}`}
+                          style={rectStyle(rect)}
                           onPointerDown={(e) => startAnnotationDrag(e, note)}
                           onClick={(e) => {
                             e.stopPropagation();
@@ -2279,31 +2510,46 @@ export default function WorkspaceView({
                             setInspectorTab('page');
                           }}
                         >
-                          <span
-                            className={`corner-badge ${!inspectorOpen ? 'interactive' : ''}`}
-                            onPointerEnter={() => {
-                              if (!inspectorOpen) scheduleHoverOpen(note.id);
-                            }}
-                            onPointerLeave={() => {
-                              if (!inspectorOpen && inlineEditNoteId !== note.id) {
-                                scheduleHoverClose(note.id);
-                              }
-                            }}
-                            onPointerDown={(e) => {
-                              if (!inspectorOpen) e.stopPropagation();
-                            }}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSelectedNoteId(note.id);
-                              if (!inspectorOpen) {
-                                scheduleHoverOpen(note.id);
-                                setInlineEditNoteId(note.id);
-                              }
-                            }}
-                          >
-                            {note.number}
-                          </span>
-                          {showPopover && renderInlinePopover(note, note.rect.x1)}
+                          {showHandles ? (
+                            <div className="annotation-resize-handles" style={{ minWidth: 36 * handleScale, minHeight: 36 * handleScale }}>
+                              {RESIZE_HANDLES.map((h) => (
+                                <div
+                                  key={h.id}
+                                  className={`explode-handle handle-${h.id}`}
+                                  style={{ cursor: h.cursor, transform: `translate(-50%, -50%) scale(${handleScale})` }}
+                                  onPointerDown={(e) => startAnnotationDrag(e, note, h.id)}
+                                  onClick={(e) => e.stopPropagation()}
+                                />
+                              ))}
+                            </div>
+                          ) : (
+                            <span
+                              className={`corner-badge ${!inspectorOpen ? 'interactive' : ''} ${placeBadgeOutside ? 'outside-small-box' : ''}`}
+                              style={placeBadgeOutside ? { scale: handleScale } : undefined}
+                              onPointerEnter={() => {
+                                if (!inspectorOpen) scheduleHoverOpen(note.id);
+                              }}
+                              onPointerLeave={() => {
+                                if (!inspectorOpen && inlineEditNoteId !== note.id) {
+                                  scheduleHoverClose(note.id);
+                                }
+                              }}
+                              onPointerDown={(e) => {
+                                if (!inspectorOpen) e.stopPropagation();
+                              }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedNoteId(canResize ? '' : note.id);
+                                if (!inspectorOpen) {
+                                  scheduleHoverOpen(note.id);
+                                  setInlineEditNoteId(note.id);
+                                }
+                              }}
+                            >
+                              {note.number}
+                            </span>
+                          )}
+                          {showRegionPopover && renderInlinePopover(note, note.rect.x1)}
                         </div>
                       );
                     }
@@ -2337,28 +2583,25 @@ export default function WorkspaceView({
                 {/* Live Rubber-Band Box / Mosaic Draft */}
                 {draftBox && <div className="box-draft-rect" style={rectStyle(draftBox)} />}
 
-                {/* Pixel Loupe Overlay */}
-                {magnifierEnabled && loupe && tool !== 'explode' && (
-                  <div
-                    className="pixel-loupe"
-                    style={{
-                      left: loupe.pctX > 66 ? `calc(${loupe.pctX}% - 144px)` : `calc(${loupe.pctX}% + 16px)`,
-                      top: loupe.pctY > 64 ? `calc(${loupe.pctY}% - 160px)` : `calc(${loupe.pctY}% + 16px)`,
-                    }}
-                  >
-                    <img className="pixel-loupe-img" src={loupe.dataUrl} alt={t("workspace.pixelMagnifier")} />
-                    <div className="pixel-loupe-meta">
-                      <span>({loupe.px}, {loupe.py})</span>
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                        <span className="pixel-loupe-swatch" style={{ background: loupe.hex }} />
-                        {loupe.hex}
-                      </span>
-                    </div>
-                  </div>
-                )}
               </div>
             </div>
           </div>
+
+          {magnifierEnabled && loupe && tool !== 'explode' && createPortal(
+            <div
+              className="pixel-loupe"
+              style={{ left: loupe.left, top: loupe.top }}
+            >
+              <img className="pixel-loupe-img" src={loupe.dataUrl} alt={t("workspace.pixelMagnifier")} />
+              <div className="pixel-loupe-meta">
+                <span>({loupe.px}, {loupe.py})</span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <span className="pixel-loupe-swatch" style={{ background: loupe.hex }} />
+                  {loupe.hex}
+                </span>
+              </div>
+            </div>, document.body
+          )}
 
           {/* Two-Tier Contextual Sub-Bars (anchored above source tool button) */}
           {!videoMode && tool === 'brush' && (
@@ -2635,7 +2878,7 @@ export default function WorkspaceView({
             {/* Group 1: Selection & Navigation */}
             <button
               className={`dock-tool icon-only ${tool === 'select' ? 'active' : ''}`}
-              onClick={() => setTool('select')}
+              onClick={shortcutActions.adjust}
               aria-label={t("settings.selectAndMove")}
               {...tipProps(shortcutLabel(t("workspace.selectAndMove"), 'adjust'))}
             >
@@ -2716,7 +2959,7 @@ export default function WorkspaceView({
               className={`dock-tool icon-only ${magnifierEnabled ? 'active' : ''}`}
               onClick={() => {
                 setMagnifierEnabled((v) => !v);
-                setLoupe(null);
+                hideLoupe();
               }}
               aria-label={t("workspace.pixelMagnifier")}
               {...tipProps(t("workspace.pixelMagnifierAndColorPicker"))}
@@ -2772,53 +3015,7 @@ export default function WorkspaceView({
               <ImportImageIcon size={16} />
             </button>
 
-            <DropdownMenu.Root>
-              <DropdownMenu.Trigger asChild>
-                <button
-                  className="dock-tool icon-only"
-                  aria-label={t("workspace.moreActions")}
-                  {...tipProps(t("workspace.moreActions"))}
-                >
-                  <MoreIcon size={16} />
-                </button>
-              </DropdownMenu.Trigger>
-              <DropdownMenu.Portal>
-                <DropdownMenu.Content className="dropdown-menu" side="top" sideOffset={8} align="end">
-                  <DropdownMenu.Item className="dropdown-item" onSelect={() => void handleSaveProject()}>
-                    <SaveProjectIcon size={14} />{t("workspace.saveProjectEdithere")}</DropdownMenu.Item>
-                  <DropdownMenu.Item className="dropdown-item" onSelect={() => void handleCopyFeedbackBundle()}>
-                    <CopyBundleIcon size={14} />{t("workspace.copyJsonImage")}</DropdownMenu.Item>
-                  <DropdownMenu.Item className="dropdown-item" onSelect={() => void copyJson()}>
-                    <CopyTextIcon size={14} />{t("workspace.copyJsonText")}</DropdownMenu.Item>
-                  <DropdownMenu.Item className="dropdown-item" onSelect={() => setJsonOpen(true)}>
-                    <JsonFileIcon size={14} />{t("workspace.viewOrExportJson")}</DropdownMenu.Item>
-                  <DropdownMenu.Separator className="dropdown-separator" />
-                  <DropdownMenu.Item
-                    className="dropdown-item"
-                    onSelect={resetCanvasView}
-                  >
-                    <FitCanvasIcon size={14} />{t("workspace.fitAndCenterCanvasTooltip")}</DropdownMenu.Item>
-                </DropdownMenu.Content>
-              </DropdownMenu.Portal>
-            </DropdownMenu.Root>
-
-            <button
-              className="dock-tool copy-cta"
-              onClick={() => void handleCopyAnnotatedImage()}
-              {...tipProps(shortcutLabel(t("workspace.copyAnnotatedImageToClipboard"), 'copy'))}
-            >
-              <CopyImageIcon size={15} />
-              <span>{t("workspace.copyAnnotatedImage")}</span>
-            </button>
-
-            <button
-              className="dock-tool analyze-cta"
-              onClick={onAnalyze}
-              {...tipProps(t("workspace.openAiAnalysis"))}
-            >
-              <AiSparkleIcon size={15} />
-              <span>{t("app.aiAnalysis")}</span>
-            </button>
+            {renderWorkspaceActions(true)}
           </div>
 
           {/* Instant Responsive Tooltip Overlay */}
@@ -2836,7 +3033,7 @@ export default function WorkspaceView({
         {/* Multi-Page Gallery Strip */}
         <div className="gallery-strip" role="group" aria-label={t("workspace.projectPages")}>
           <span className="badge neutral">{t("workspace.projectPageCount", { count: pages.length })}</span>
-          {pages.map((page) => {
+          {pages.map((page, index) => {
             const count = page.annotations.length;
             return (
               <div className="gallery-thumb" key={page.id}>
@@ -2849,6 +3046,26 @@ export default function WorkspaceView({
                   <span>{page.name}</span>
                   <span className="gallery-count-pill">{count}</span>
                 </button>
+                <DropdownMenu.Root>
+                  <DropdownMenu.Trigger asChild>
+                    <button className="gallery-remove-btn gallery-page-menu"
+                      aria-label={t("workspace.pageActions", { name: page.name })}>
+                      <MoreIcon size={13} />
+                    </button>
+                  </DropdownMenu.Trigger>
+                  <DropdownMenu.Portal>
+                    <DropdownMenu.Content className="dropdown-menu" side="top" align="end">
+                      <DropdownMenu.Item className="dropdown-item" onSelect={() => {
+                        setPageNameDraft(page.name);
+                        setRenamePageId(page.id);
+                      }}>{t("workspace.renamePage")}</DropdownMenu.Item>
+                      <DropdownMenu.Item className="dropdown-item" disabled={index === 0}
+                        onSelect={() => void onChangePage(page.id, { offset: -1 })}>{t("workspace.movePageEarlier")}</DropdownMenu.Item>
+                      <DropdownMenu.Item className="dropdown-item" disabled={index === pages.length - 1}
+                        onSelect={() => void onChangePage(page.id, { offset: 1 })}>{t("workspace.movePageLater")}</DropdownMenu.Item>
+                    </DropdownMenu.Content>
+                  </DropdownMenu.Portal>
+                </DropdownMenu.Root>
                 <button
                   className="gallery-remove-btn"
                   aria-label={t("workspace.removePageLabel", { name: page.name })}
@@ -2902,6 +3119,7 @@ export default function WorkspaceView({
       {/* Right Inspector */}
       {inspectorOpen && (
         <Tabs.Root
+          ref={inspectorRef}
           className="inspector-column"
           value={inspectorTab}
           onValueChange={(v) => setInspectorTab(v as 'page' | 'group')}
@@ -2998,6 +3216,7 @@ export default function WorkspaceView({
                       </button>
                     )}
 
+                    {parentControls(note)}
                     {(note.rect || note.point) && (
                       <div className="note-meta-foot">
                         <span>
@@ -3065,15 +3284,32 @@ export default function WorkspaceView({
           </Tabs.Content>
 
           <div className="inspector-footer">
-            <button className="button secondary" onClick={() => void handleCopyFeedbackBundle()}>
-              <CopyBundleIcon size={15} />{t("workspace.copyJsonImageTooltip")}</button>
-
-            <button className="button primary" onClick={onAnalyze}>
-              <AiSparkleIcon size={15} />{t("app.aiAnalysis")}</button>
+            {renderWorkspaceActions(false)}
           </div>
         </Tabs.Root>
       )}
 
+      <Dialog.Root open={renamePageId !== null} onOpenChange={(open) => {
+        if (!open) setRenamePageId(null);
+      }}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="dialog-overlay" />
+          <Dialog.Content className="dialog-content gallery-dialog" aria-describedby={undefined}>
+            <Dialog.Title className="dialog-title">{t("workspace.renamePage")}</Dialog.Title>
+            <form onSubmit={(event) => {
+              event.preventDefault();
+              const name = pageNameDraft.trim();
+              if (!renamePageId || !name) return;
+              void onChangePage(renamePageId, { name });
+              setRenamePageId(null);
+            }}>
+              <input className="note-textarea" value={pageNameDraft} maxLength={200}
+                aria-label={t("workspace.renamePage")} onChange={(event) => setPageNameDraft(event.target.value)} />
+              <button className="button primary" disabled={!pageNameDraft.trim()}>{t("workspace.savePageName")}</button>
+            </form>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
       <Dialog.Root open={Boolean(removePageTarget)} onOpenChange={(open) => {
         if (!open && !removingPage) setRemovePageId(null);
       }}>

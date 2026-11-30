@@ -69,6 +69,7 @@ class B2Window final : public QMainWindow {
 
   signals:
     void captureRequested(bool append);
+    void openVideoRequested(const QString &path);
     void pinImageRequested(const QImage &image);
     void preferencesUpdated(const AppSettings &settings);
     void agentSessionCompleted(const QString &outputPath, int annotationCount,
@@ -82,9 +83,11 @@ class B2Window final : public QMainWindow {
 
   protected:
     void showEvent(QShowEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
 
   private:
+    friend class StartupFlowTestAccess;
     void handleWebMessage(const QJsonObject &message);
     void sendRpcResult(const QJsonValue &id, bool ok, const QJsonValue &data = {},
                        const QString &error = {});
@@ -107,6 +110,8 @@ class B2Window final : public QMainWindow {
     QJsonArray buildPagesJson() const;
     QJsonArray blocksForPage(const B2Page &page) const;
     void syncDwmTitleBar(bool dark);
+    void toggleFullscreen();
+    bool maximizedBeforeFullscreen_ = false;
     bool isEffectiveDark() const;
     void preloadAiCredentials();
     void runStartupSkillCheckIfNeeded();
@@ -168,6 +173,7 @@ class B2Window final : public QMainWindow {
     QString agentOutput_;
     FeedbackExportOptions agentExportOptions_;
     bool jsReady_ = false;
+    bool aiCredentialLoadStarted_ = false;
     bool dirty_ = false;
     bool checkingReplacement_ = false;
     int workspaceGeneration_ = 0;

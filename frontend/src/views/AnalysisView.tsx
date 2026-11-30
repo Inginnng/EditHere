@@ -1,5 +1,6 @@
 import { useI18n } from '../i18n';
 import { useEffect, useState } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
 import {
   AiSparkleIcon,
   BackIcon,
@@ -14,7 +15,7 @@ import {
 import { desktopRpc, isDesktopWebView } from '../bridge/desktopBridge';
 import { SceneArtwork } from '../components/DemoScenes';
 import { generateAnalysisText } from '../bridge/mockBridge';
-import type { GalleryPage, GroupNote } from '../bridge/types';
+import type { GalleryPage, GroupNote, ProviderConfig } from '../bridge/types';
 import {
   attachRedactedPagesToPayload,
   composeBaseWithEditsToPng,
@@ -24,8 +25,9 @@ import {
 interface AnalysisViewProps {
   pages: GalleryPage[];
   groupNotes: GroupNote[];
-  providerId: string;
-  providerName: string;
+  provider?: ProviderConfig;
+  providers: ProviderConfig[];
+  onChangeProvider: (id: string) => void;
   hasDesktopPages: boolean;
   onOpenProviders: () => void;
   onBack: () => void;
@@ -35,8 +37,9 @@ interface AnalysisViewProps {
 export default function AnalysisView({
   pages,
   groupNotes,
-  providerId,
-  providerName,
+  provider,
+  providers,
+  onChangeProvider,
   hasDesktopPages,
   onOpenProviders,
   onBack,
@@ -44,8 +47,38 @@ export default function AnalysisView({
 }: AnalysisViewProps) {
   const t = useI18n();
   const [selectedPageId, setSelectedPageId] = useState(pages[0]?.id ?? 'home');
-  const [output, setOutput] = useState(() => generateAnalysisText(pages, groupNotes, t));
+  const [draft, setOutput] = useState<string | null>(null);
+  const output = draft ?? generateAnalysisText(pages, groupNotes, t);
   const [busy, setBusy] = useState(false);
+  const [extraInstructions, setExtraInstructions] = useState('');
+  const [prompt, setPrompt] = useState<{ text: string; defaults: string } | null>(null);
+  const [savingPrompt, setSavingPrompt] = useState(false);
+  const providerName = provider?.name ?? '';
+  const usesApi = isDesktopWebView() && hasDesktopPages;
+
+  useEffect(() => setExtraInstructions(provider?.note ?? ''), [provider?.id, provider?.note]);
+
+  const openPrompt = async () => {
+    try {
+      const state = await desktopRpc<{ systemPrompt: string; defaultSystemPrompt: string }>('ai.getState');
+      setPrompt({ text: state.systemPrompt || state.defaultSystemPrompt, defaults: state.defaultSystemPrompt });
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : t("app.couldNotSaveProviderSettings"));
+    }
+  };
+
+  const savePrompt = async () => {
+    if (!prompt) return;
+    setSavingPrompt(true);
+    try {
+      await desktopRpc('ai.saveProviders', { systemPrompt: prompt.text === prompt.defaults ? '' : prompt.text });
+      setPrompt(null);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : t("app.couldNotSaveProviderSettings"));
+    } finally {
+      setSavingPrompt(false);
+    }
+  };
   const [sourceTab, setSourceTab] = useState<'image' | 'notes'>('image');
   const [redactedPreviewUrl, setRedactedPreviewUrl] = useState<string | null>(null);
 
@@ -53,10 +86,6 @@ export default function AnalysisView({
   const totalNotes = pages.reduce((sum, p) => sum + p.annotations.length, 0) + groupNotes.length;
   const mosaicCount = selectedPage?.mosaics?.length ?? 0;
   const brushCount = selectedPage?.brushStrokes?.length ?? 0;
-
-  useEffect(() => {
-    setOutput(generateAnalysisText(pages, groupNotes, t));
-  }, [pages, groupNotes, t]);
 
   useEffect(() => {
     let cancelled = false;
@@ -85,7 +114,11 @@ export default function AnalysisView({
       return;
     }
 
-    if (isDesktopWebView() && hasDesktopPages) {
+    if (usesApi) {
+      if (!provider) {
+        onOpenProviders();
+        return;
+      }
       setBusy(true);
       try {
         const redactedPayload = await attachRedactedPagesToPayload(pages, groupNotes);
@@ -97,7 +130,8 @@ export default function AnalysisView({
         }>(
           'ai.analyze',
           {
-            providerId,
+            providerId: provider.id,
+            extraInstructions,
             payload: redactedPayload,
           },
           180000
@@ -239,9 +273,18 @@ export default function AnalysisView({
               style={{ justifyContent: 'space-between', width: '100%' }}
               onClick={onOpenProviders}
             >
-              <span>{t("analysis.analysisModel", { provider: providerName })}</span>
+              <span>{provider ? t("analysis.analysisModel", { provider: providerName }) : t("analysis.configureApi")}</span>
               <SettingsIcon size={14} />
             </button>
+            {usesApi && providers.length > 1 && (
+              <select className="button secondary" aria-label={t("analysis.selectProvider")}
+                disabled={busy} value={provider?.id ?? ''} onChange={(event) => onChangeProvider(event.target.value)}>
+                {providers.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.model}</option>)}
+              </select>
+            )}
+            {usesApi && <button className="button secondary" disabled={busy} onClick={() => void openPrompt()}>
+              {t("analysis.systemPrompt")}
+            </button>}
           </div>
         </section>
 
@@ -251,6 +294,9 @@ export default function AnalysisView({
             <span className="badge success">{t("analysis.editableSyncedWithWorkspace")}</span>
           </div>
 
+          {usesApi && <input className="button secondary" disabled={busy} value={extraInstructions}
+            maxLength={10000} aria-label={t("analysis.extraInstructions")} placeholder={t("analysis.extraInstructions")}
+            onChange={(event) => setExtraInstructions(event.target.value)} />}
           <textarea
             className="analysis-textarea"
             aria-label={t("analysis.editableRevisionChecklist")}
@@ -281,7 +327,7 @@ export default function AnalysisView({
           <div className="card-foot">
             <span>{t("analysis.characterCount", { count: output.replace(/\s/g, '').length })}</span>
             <div style={{ display: 'flex', gap: 8 }}>
-              <button className="button ghost sm" onClick={() => setOutput(generateAnalysisText(pages, groupNotes, t))}>
+              <button className="button ghost sm" onClick={() => setOutput(null)}>
                 <SyncIcon size={14} />{t("analysis.syncFromWorkspace")}</button>
               <button className="button ghost sm" onClick={() => void exportMarkdown()}>
                 <ExportFileIcon size={14} />{t("analysis.exportMd")}</button>
@@ -293,11 +339,33 @@ export default function AnalysisView({
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', marginTop: 16, gap: 8, flexWrap: 'wrap' }}>
         <button className="button secondary" onClick={() => void handleAnalyze()}>
           {busy ? <StopIcon size={14} /> : <AiSparkleIcon size={14} />}
-          {busy ? t("analysis.stopAnalysis") : isDesktopWebView() && hasDesktopPages ? t("analysis.runAiAnalysisAgain") : t("analysis.generateChecklistLocally")}
+          {busy ? t("analysis.stopAnalysis") : usesApi
+            ? t(provider ? "analysis.runAiAnalysisAgain" : "analysis.configureApi") : t("analysis.generateChecklistLocally")}
         </button>
         <button className="button primary" onClick={() => void copyText()}>
           <CopyTextIcon size={14} />{t("analysis.copyRevisionChecklist")}</button>
       </div>
+      <Dialog.Root open={Boolean(prompt)} onOpenChange={(open) => { if (!open && !savingPrompt) setPrompt(null); }}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="dialog-overlay" />
+          <Dialog.Content className="dialog-content" aria-describedby={undefined}>
+            <Dialog.Title className="dialog-title">{t("analysis.systemPrompt")}</Dialog.Title>
+            <textarea rows={12} className="note-textarea" aria-label={t("analysis.systemPrompt")}
+              value={prompt?.text ?? ''} onChange={(event) => {
+                const text = event.target.value;
+                setPrompt((previous) => previous && { ...previous, text });
+              }} />
+            <div className="gallery-dialog-actions">
+              <button className="button secondary" disabled={savingPrompt}
+                onClick={() => setPrompt((previous) => previous && { ...previous, text: previous.defaults })}>
+                {t("analysis.resetSystemPrompt")}</button>
+              <Dialog.Close className="button secondary" disabled={savingPrompt}>{t("app.cancel")}</Dialog.Close>
+              <button className="button primary" disabled={savingPrompt} onClick={() => void savePrompt()}>
+                {t("analysis.saveSystemPrompt")}</button>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
     </div>
   );
 }

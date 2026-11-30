@@ -58,6 +58,7 @@ export interface AnnotationItem {
     scaleX?: number;
     scaleY?: number;
   };
+  parent?: { source: PixelRect; confirmed: boolean } | null;
   ocrtext?: string;
 }
 
@@ -128,6 +129,8 @@ export interface TrayActionDefinitionItem {
   label: string;
 }
 
+export type WorkspaceExportAction = 'annotated' | 'original' | 'text' | 'project';
+
 export interface GeneralPreferences {
   language: LanguageCode;
   effectiveLanguage?: Exclude<LanguageCode, 'system'>;
@@ -147,6 +150,7 @@ export interface GeneralPreferences {
   includeWindowTitle: boolean;
   exportMode: 'file' | 'embedded' | 'none';
   copyJsonTextWithImage: boolean;
+  workspaceExportAction: WorkspaceExportAction;
   captureShadow: boolean;
   captureCornerRadius: number;
   feedbackDir: string;

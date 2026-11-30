@@ -105,7 +105,7 @@ FeedbackBundle buildImageSetFeedbackBundle(const ImageSet &set, const FeedbackEx
         auto pageOptions = options;
         const QString prefix = QFileInfo(options.imageFile).completeBaseName().left(60);
         pageOptions.imageFile = QString("page-%1-%2-%3.png").arg(i + 1).arg(page.id.left(80), prefix);
-        pageOptions.previewFile = pageOptions.imageFile.chopped(4) + ".annotated.jpg";
+        pageOptions.previewFile = pageOptions.imageFile.chopped(4) + ".annotated.png";
         const auto pageBundle = buildFeedbackBundle(page.document, pageOptions);
         const auto feedback = QJsonDocument::fromJson(pageBundle.json).object();
         const bool included = !feedback["objects"].toArray().isEmpty();

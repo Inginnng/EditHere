@@ -10,7 +10,12 @@
 #include "webview2host.h"
 
 #include <QApplication>
+#include <QBuffer>
 #include <QClipboard>
+#include <QKeyEvent>
+#include <QShortcut>
+#include "videoproject.h"
+#include <QImageReader>
 #include <QCloseEvent>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -109,8 +114,12 @@ QString exportModeToString(ImageExportMode mode) {
     }
 }
 
-QJsonObject rectToJson(const QRect &r) {
-    return QJsonObject{{"x1", r.left()}, {"y1", r.top()}, {"x2", r.left() + r.width()}, {"y2", r.top() + r.height()}};
+QJsonObject rectToJson(const QRectF &r) {
+    return QJsonObject{{"x1", r.left()}, {"y1", r.top()}, {"x2", r.right()}, {"y2", r.bottom()}};
+}
+
+QString savedMovementId(const B2Page &page, int index) {
+    return QString("saved-move-%1-%2").arg(page.id).arg(index);
 }
 
 QString normalizeAiProtocol(const QString &value) {
@@ -178,6 +187,8 @@ B2Window::B2Window(const AppSettings &settings, const QString &settingsFile, QWi
     setMinimumSize(820, 580);
 
     setCentralWidget(webview_);
+    auto *fullscreen = new QShortcut(QKeySequence(Qt::Key_F11), this);
+    connect(fullscreen, &QShortcut::activated, this, &B2Window::toggleFullscreen);
 
     connect(webview_, &WebView2Host::messageReceived, this, &B2Window::handleWebMessage, Qt::QueuedConnection);
     connect(webview_, &WebView2Host::failed, this, [this](const QString &reason) {
@@ -250,8 +261,6 @@ B2Window::B2Window(const AppSettings &settings, const QString &settingsFile, QWi
         }
     });
 
-    preloadAiCredentials();
-
     updater_ = new UpdateChecker(this);
     connect(updater_, &UpdateChecker::finished, this, [this] {
         updateResult_ = updater_->lastResult();
@@ -302,7 +311,36 @@ void B2Window::syncDwmTitleBar(bool dark) {
 
 void B2Window::showEvent(QShowEvent *event) {
     QMainWindow::showEvent(event);
+#ifdef Q_OS_WIN
+    const BOOL disabled = TRUE;
+    DwmSetWindowAttribute(reinterpret_cast<HWND>(winId()), DWMWA_TRANSITIONS_FORCEDISABLED,
+                          &disabled, sizeof(disabled));
+#endif
     syncDwmTitleBar(isEffectiveDark());
+}
+
+void B2Window::toggleFullscreen() {
+    if (isFullScreen()) {
+        if (maximizedBeforeFullscreen_) showMaximized();
+        else showNormal();
+        return;
+    }
+    maximizedBeforeFullscreen_ = isMaximized();
+    if (maximizedBeforeFullscreen_) {
+        showNormal();
+        QTimer::singleShot(0, this, &QWidget::showFullScreen);
+    } else {
+        showFullScreen();
+    }
+}
+
+void B2Window::keyPressEvent(QKeyEvent *event) {
+    if (event->key() == Qt::Key_Escape && isFullScreen()) {
+        toggleFullscreen();
+        event->accept();
+    } else {
+        QMainWindow::keyPressEvent(event);
+    }
 }
 
 void B2Window::closeEvent(QCloseEvent *event) {
@@ -476,6 +514,7 @@ void B2Window::appendCapturedDocument(Document doc) {
     }
 
     pushSessionState();
+    if (isMinimized()) setWindowState(windowState() & ~Qt::WindowMinimized);
     show();
     raise();
     activateWindow();
@@ -708,10 +747,20 @@ QJsonArray B2Window::blocksForPage(const B2Page &page) const {
     const qint64 fullArea = std::max<qint64>(1, qint64(imgSize.width()) * imgSize.height());
 
     const auto &cands = page.document.candidates;
+    const auto markers = page.document.layout ? movementMarkers(*page.document.layout, page.document.notes)
+                                               : QVector<MovementMarker>{};
+    for (int index = 0; index < markers.size(); ++index) {
+        const auto &marker = markers[index];
+        out.append(QJsonObject{{"id", savedMovementId(page, index)},
+                              {"source", rectToJson(marker.source)}, {"dest", rectToJson(marker.destination)}});
+    }
     int idx = 0;
     for (const auto &c : cands) {
         const QRect r = c.bounds.intersected(QRect(QPoint(0, 0), imgSize));
         if (r.width() < 14 || r.height() < 14) continue;
+        if (std::any_of(markers.cbegin(), markers.cend(), [&r](const MovementMarker &marker) {
+                return r == marker.source.toAlignedRect();
+            })) continue;
         const qint64 a = qint64(r.width()) * r.height();
         if (a * 10 > fullArea * 9) continue; // skip near-full background frame
         const QJsonObject rectObj = rectToJson(r);
@@ -729,12 +778,25 @@ QJsonArray B2Window::buildPagesJson() const {
     QJsonArray arr;
     for (const auto &page : pages_) {
         QJsonArray annArr;
-        int num = 0;
-        for (const auto &note : page.document.notes) {
-            ++num;
+        const auto markers = page.document.layout ? movementMarkers(*page.document.layout, page.document.notes)
+                                                   : QVector<MovementMarker>{};
+        const auto writeMovement = [&page, &markers](QJsonObject &annotation, int index) {
+            const auto &marker = markers[index];
+            annotation["kind"] = "region";
+            annotation["rect"] = rectToJson(marker.destination.toAlignedRect());
+            annotation["blockId"] = savedMovementId(page, index);
+            annotation["movement"] = QJsonObject{
+                {"source", rectToJson(marker.source)}, {"rect", rectToJson(marker.destination)},
+                {"dx", marker.destination.x() - marker.source.x()}, {"dy", marker.destination.y() - marker.source.y()},
+                {"scaleX", marker.destination.width() / marker.source.width()},
+                {"scaleY", marker.destination.height() / marker.source.height()},
+            };
+        };
+        for (int noteIndex = 0; noteIndex < page.document.notes.size(); ++noteIndex) {
+            const auto &note = page.document.notes[noteIndex];
             QJsonObject a;
             a["id"] = note.id;
-            a["number"] = num;
+            a["number"] = noteIndex + 1;
             a["kind"] = note.isGlobal ? "global" : (note.isPoint ? "point" : "region");
             a["text"] = note.comment;
             if (!note.isGlobal) {
@@ -746,6 +808,20 @@ QJsonArray B2Window::buildPagesJson() const {
             }
             const QString ocrText = note.recognizedText.value("text").toString();
             if (!ocrText.isEmpty()) a["ocrtext"] = ocrText;
+            if (note.parent)
+                a["parent"] = QJsonObject{{"source", rectToJson(note.parent->source)},
+                                          {"confirmed", note.parent->state == ParentState::Child}};
+            for (int index = 0; index < markers.size(); ++index)
+                if (markers[index].noteIndex == noteIndex) {
+                    writeMovement(a, index);
+                    break;
+                }
+            annArr.append(a);
+        }
+        for (int index = 0; index < markers.size(); ++index) {
+            if (markers[index].noteIndex >= 0) continue;
+            QJsonObject a{{"id", savedMovementId(page, index)}, {"number", annArr.size() + 1}, {"text", ""}};
+            writeMovement(a, index);
             annArr.append(a);
         }
 
@@ -819,6 +895,7 @@ QJsonObject B2Window::buildPreferencesJson() const {
         {"includeWindowTitle", settings_.includeWindowTitle},
         {"exportMode", exportModeToString(settings_.imageExportMode)},
         {"copyJsonTextWithImage", settings_.copyJsonTextWithImage},
+        {"workspaceExportAction", settings_.workspaceExportAction},
         {"captureShadow", settings_.captureStyle.shadow},
         {"captureCornerRadius", settings_.captureStyle.cornerRadius},
         {"feedbackDir", settings_.feedbackDir},
@@ -955,7 +1032,8 @@ QJsonObject B2Window::buildSessionStateJson() const {
 }
 
 void B2Window::preloadAiCredentials() {
-    if (!aiCredentials_) return;
+    if (!aiCredentials_ || aiCredentialLoadStarted_) return;
+    aiCredentialLoadStarted_ = true;
     QSet<QString> ids;
     for (const auto &preset : aiProviderPresets()) {
         ids.insert(preset.id);
@@ -1009,6 +1087,7 @@ QJsonObject B2Window::buildAiStateJson() const {
     return QJsonObject{
         {"defaultProviderId", settings_.aiProviderId},
         {"systemPrompt", settings_.aiSystemPrompt},
+        {"defaultSystemPrompt", aiSystemPrompt()},
         {"providers", providersArr},
     };
 }
@@ -1025,6 +1104,7 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
                            "WebView2 JS bridge connected",
                            {{"pages", pages_.size()}, {"agentMode", agentSession_}});
         sendRpcResult(id, true, buildSessionStateJson());
+        preloadAiCredentials();
         pendingView_.clear();
         runStartupSkillCheckIfNeeded();
         return;
@@ -1058,28 +1138,93 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
         return;
     }
 
-    if (method == "clipboard.pasteImage") {
-        const auto image = QGuiApplication::clipboard()->image();
-        if (image.isNull()) {
-            sendRpcResult(id, true, QJsonObject{{"pasted", false}});
-            return;
-        }
+    if (method == "image.import") {
         try {
-            appendCapturedDocument(fromImage(image, "clipboard", QStringLiteral("Clipboard")));
-            sendRpcResult(id, true, QJsonObject{{"pasted", true}});
+            const QString encoded = params.value("base64").toString();
+            if (encoded.isEmpty() || encoded.size() > ((MaxImageFileBytes + 2) / 3) * 4)
+                throw std::runtime_error(tr("无效的图像数据。").toStdString());
+            const auto decoded = QByteArray::fromBase64Encoding(encoded.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+            if (!decoded)
+                throw std::runtime_error(tr("无效的图像数据。").toStdString());
+            QBuffer buffer;
+            buffer.setData(decoded.decoded);
+            buffer.open(QIODevice::ReadOnly);
+            const auto image = readImage(buffer);
+            auto name = QFileInfo(params.value("name").toString()).completeBaseName().trimmed().left(200);
+            appendCapturedDocument(fromImage(image, "file", name));
+            sendRpcResult(id, true);
         } catch (const std::exception &e) {
             sendRpcResult(id, false, {}, QString::fromUtf8(e.what()));
         }
         return;
     }
 
-    if (method == "window.close") {
-        sendRpcResult(id, true);
-        QTimer::singleShot(0, this, [this]() { close(); });
+    if (method == "clipboard.pasteImage") {
+        try {
+            auto *clipboard = QGuiApplication::clipboard();
+            QImage image = clipboard->image();
+            const auto *mime = clipboard->mimeData();
+            if (image.isNull() && mime) {
+                auto formats = mime->formats();
+                if (formats.removeAll(QStringLiteral("image/png")))
+                    formats.prepend(QStringLiteral("image/png"));
+                for (const auto &format : formats) {
+                    const auto name = format.toLower();
+                    if (!name.startsWith("image/") && name != "png" && name != "jfif" &&
+                        name != "application/x-qt-windows-mime;value=\"png\"" &&
+                        name != "application/x-qt-windows-mime;value=\"jfif\"")
+                        continue;
+                    QBuffer buffer;
+                    buffer.setData(mime->data(format));
+                    buffer.open(QIODevice::ReadOnly);
+                    try {
+                        image = readImage(buffer);
+                        if (!image.isNull()) break;
+                    } catch (const std::exception &) {
+                        // Another clipboard format may contain a readable image.
+                    }
+                }
+                if (image.isNull()) {
+                    QList<Document> documents;
+                    const auto suffixes = QImageReader::supportedImageFormats();
+                    for (const auto &url : mime->urls()) {
+                        if (!url.isLocalFile()) continue;
+                        const QFileInfo file(url.toLocalFile());
+                        if (file.isFile() && suffixes.contains(file.suffix().toLower().toLatin1()))
+                            documents.append(loadDocument(file.filePath()));
+                    }
+                    const bool pasted = !documents.isEmpty();
+                    for (auto &doc : documents) {
+                        doc.title = QFileInfo(doc.title).completeBaseName();
+                        appendCapturedDocument(std::move(doc));
+                    }
+                    sendRpcResult(id, true, QJsonObject{{"pasted", pasted}});
+                    return;
+                }
+            }
+            if (!image.isNull())
+                appendCapturedDocument(fromImage(image, "clipboard", QStringLiteral("Clipboard")));
+            sendRpcResult(id, true, QJsonObject{{"pasted", !image.isNull()}});
+        } catch (const std::exception &e) {
+            sendRpcResult(id, false, {}, QString::fromUtf8(e.what()));
+        }
         return;
     }
 
-    if (method == "page.select" || method == "page.remove") {
+    if (method == "window.fullscreen") {
+        toggleFullscreen();
+        sendRpcResult(id, true);
+        return;
+    }
+
+    if (method == "window.close") {
+        sendRpcResult(id, true);
+        if (isFullScreen()) toggleFullscreen();
+        else QTimer::singleShot(0, this, [this]() { close(); });
+        return;
+    }
+
+    if (method == "page.select" || method == "page.remove" || method == "page.rename" || method == "page.move") {
         const QString pageId = params.value("pageId").toString();
         const auto page = std::find_if(pages_.cbegin(), pages_.cend(),
                                        [&pageId](const B2Page &p) { return p.id == pageId; });
@@ -1094,6 +1239,24 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
         }
 
         const auto index = page - pages_.cbegin();
+        if (method == "page.rename" || method == "page.move") {
+            const auto name = params.value("name").toString().trimmed();
+            const auto offset = params.value("offset").toInt();
+            if (method == "page.rename" && !name.isEmpty() && name.size() <= 200 && name != page->name) {
+                pages_[index].name = name;
+                pages_[index].document.title = name;
+            } else if (method == "page.move" && (offset == -1 || offset == 1) &&
+                       index + offset >= 0 && index + offset < pages_.size()) {
+                pages_.move(index, index + offset);
+            } else {
+                sendRpcResult(id, true);
+                return;
+            }
+            markWorkspaceDirty();
+            pushSessionState();
+            sendRpcResult(id, true);
+            return;
+        }
         pages_.removeAt(index);
         server_.removeImage(pageId);
         detectPending_.remove(pageId);
@@ -1384,6 +1547,7 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
 
     if (method == "ai.getState") {
         sendRpcResult(id, true, buildAiStateJson());
+        preloadAiCredentials();
         return;
     }
 
@@ -1413,14 +1577,27 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
 
 void B2Window::handleOpenFilesDialog(const QJsonValue &rpcId) {
     const QStringList files = QFileDialog::getOpenFileNames(
-        this, tr("打开截图或 EditHere 项目"), QString(),
-        tr("图片与项目 (*.png *.jpg *.jpeg *.webp *.bmp *.json *.edithere);;所有文件 (*.*)"));
+        this, QCoreApplication::translate("h2d::Editor", "打开图片、视频或项目"), QString(),
+        QCoreApplication::translate("h2d::Editor", "图片、视频或项目 (*.png *.jpg *.jpeg *.webp *.bmp *.mp4 *.mov *.mkv *.webm *.avi *.m4v *.json *.edithere);;所有文件 (*)"));
     if (files.isEmpty()) {
         sendRpcResult(rpcId, true, QJsonObject{{"cancelled", true}});
         return;
     }
 
     try {
+        const auto video = std::find_if(files.cbegin(), files.cend(), [](const QString &path) {
+            return isVideoFile(path) || isVideoProjectFile(path);
+        });
+        if (video != files.cend()) {
+            if (files.size() != 1) {
+                sendRpcResult(rpcId, false, {}, tr("无法读取图片或项目文件"));
+                return;
+            }
+            const auto path = *video;
+            sendRpcResult(rpcId, true, QJsonObject{{"cancelled", true}});
+            QTimer::singleShot(0, this, [this, path] { emit openVideoRequested(path); });
+            return;
+        }
         if (files.size() == 1 && (isImageSetFile(files.first()) || files.first().endsWith(".edithere", Qt::CaseInsensitive))) {
             if (!openMediaPath(files.first())) {
                 sendRpcResult(rpcId, true, QJsonObject{{"cancelled", true}});
@@ -1590,26 +1767,31 @@ Document B2Window::buildDocumentFromJsPage(const B2Page &basePage, const QJsonOb
     QVector<LayoutSequence> sequences;
     QSet<QString> seenSequenceSources;
     const QSizeF imgBoundsF(doc.image.size());
+    const auto clipping = QRectF(QPointF(), imgBoundsF);
+    const auto readRect = [&clipping](const QJsonObject &r) {
+        return QRectF(QPointF(r.value("x1").toDouble(), r.value("y1").toDouble()),
+                      QPointF(r.value("x2").toDouble(), r.value("y2").toDouble())).intersected(clipping);
+    };
     const QJsonArray anns = jsPage.value("annotations").toArray();
     for (const auto &val : anns) {
         const QJsonObject ann = val.toObject();
-        Note note;
-        note.id = ann.value("id").toString();
-        if (note.id.isEmpty()) note.id = uniqueId();
+        const QString id = ann.value("id").toString();
+        const auto &baseNotes = basePage.document.notes;
+        const auto previous = std::find_if(baseNotes.cbegin(), baseNotes.cend(),
+                                          [&id](const Note &note) { return note.id == id; });
+        Note note = previous != baseNotes.cend() ? *previous : Note{};
+        if (!id.isEmpty()) note.id = id;
         note.comment = ann.value("text").toString();
+        note.movementSource.reset();
         const QString kind = ann.value("kind").toString("region");
-        if (kind != "global") {
+        note.isGlobal = kind == "global";
+        if (!note.isGlobal) {
             QString ocrText = ann.value("ocrtext").toString().trimmed();
             if (ocrText.size() > 500)
                 ocrText.truncate(500);
             if (!ocrText.isEmpty() && ocrText.back().isHighSurrogate())
                 ocrText.chop(1);
             if (!ocrText.isEmpty()) {
-                const auto &baseNotes = basePage.document.notes;
-                const auto previous = std::find_if(baseNotes.cbegin(), baseNotes.cend(),
-                                                   [&note](const Note &baseNote) { return baseNote.id == note.id; });
-                if (previous != baseNotes.cend())
-                    note.recognizedText = previous->recognizedText;
                 if (note.recognizedText.value("engine").toString().trimmed().isEmpty()) {
 #if defined(Q_OS_WIN)
                     note.recognizedText.insert("engine", "windows-ocr");
@@ -1643,19 +1825,8 @@ Document B2Window::buildDocumentFromJsPage(const B2Page &basePage, const QJsonOb
 
             if (ann.contains("movement") && ann.value("movement").isObject() && !doc.image.isNull()) {
                 const QJsonObject mv = ann.value("movement").toObject();
-                const QJsonObject srcObj = mv.value("source").toObject();
-                const QJsonObject dstObj = mv.value("rect").toObject();
-                const QRectF canvasF(QPointF(0, 0), imgBoundsF);
-                const QRectF srcRect = QRectF(
-                    srcObj.value("x1").toDouble(), srcObj.value("y1").toDouble(),
-                    std::max(1.0, srcObj.value("x2").toDouble() - srcObj.value("x1").toDouble()),
-                    std::max(1.0, srcObj.value("y2").toDouble() - srcObj.value("y1").toDouble()))
-                    .intersected(canvasF);
-                const QRectF dstRect = QRectF(
-                    dstObj.value("x1").toDouble(), dstObj.value("y1").toDouble(),
-                    std::max(1.0, dstObj.value("x2").toDouble() - dstObj.value("x1").toDouble()),
-                    std::max(1.0, dstObj.value("y2").toDouble() - dstObj.value("y1").toDouble()))
-                    .intersected(canvasF);
+                const auto srcRect = readRect(mv.value("source").toObject());
+                const auto dstRect = readRect(mv.value("rect").toObject());
                 if (srcRect.width() >= 1.0 && srcRect.height() >= 1.0 &&
                     dstRect.width() >= 1.0 && dstRect.height() >= 1.0) {
                     note.movementSource = srcRect;
@@ -1670,12 +1841,39 @@ Document B2Window::buildDocumentFromJsPage(const B2Page &basePage, const QJsonOb
                 }
             }
         }
+        if (ann.contains("parent")) {
+            note.parent.reset();
+            const auto parent = ann.value("parent").toObject();
+            const auto source = readRect(parent.value("source").toObject());
+            if (!note.isGlobal && !note.isPoint && !note.movementSource && !source.isEmpty())
+                note.parent = ParentLink{source, parent.value("confirmed").toBool() ? ParentState::Child : ParentState::Unknown};
+        }
         doc.notes.append(std::move(note));
     }
 
-    if (!sequences.isEmpty() && !doc.image.isNull()) {
-        doc.layout = importLayoutSequences(sequences, doc.image.size());
+    if (basePage.document.layout && basePage.document.layout->canvas == doc.image.size()) {
+        const auto original = movementMarkers(*basePage.document.layout, basePage.document.notes);
+        const bool sameLayout = original.size() == sequences.size() &&
+            std::all_of(original.cbegin(), original.cend(), [&sequences](const MovementMarker &marker) {
+                return std::any_of(sequences.cbegin(), sequences.cend(), [&marker](const LayoutSequence &item) {
+                    return item.source == marker.source && item.destinations.first() == marker.destination;
+                });
+            });
+        if (sameLayout) {
+            doc.layout = basePage.document.layout;
+            for (auto &note : doc.notes) {
+                const auto &originalNotes = basePage.document.notes;
+                const auto previous = std::find_if(originalNotes.cbegin(), originalNotes.cend(),
+                    [&note](const Note &originalNote) { return originalNote.id == note.id; });
+                if (previous != originalNotes.cend() && previous->movementSource) {
+                    note.movementSource = previous->movementSource;
+                    note.rect = previous->rect;
+                }
+            }
+        }
     }
+    if (!doc.layout && !sequences.isEmpty())
+        doc.layout = importLayoutSequences(sequences, doc.image.size());
     return doc;
 }
 
@@ -1782,13 +1980,36 @@ void B2Window::handleUpdatePageImage(const QJsonValue &rpcId, const QJsonObject 
 }
 
 void B2Window::handleCopyImage(const QJsonValue &rpcId, const QJsonObject &params) {
-    const QByteArray bytes = QByteArray::fromBase64(params.value("pngBase64").toString().toLatin1());
+    QByteArray bytes;
     QImage img;
-    if (bytes.isEmpty() || !img.loadFromData(bytes, "PNG") || img.isNull()) {
-        sendRpcResult(rpcId, false, {}, tr("图像编码失败。"));
-        return;
+    if (params.value("page").isObject()) {
+        const auto jsPage = params.value("page").toObject();
+        const auto pageId = jsPage.value("id").toString();
+        const auto page = std::find_if(pages_.cbegin(), pages_.cend(), [&pageId](const B2Page &candidate) {
+            return candidate.id == pageId;
+        });
+        if (page == pages_.cend()) {
+            sendRpcResult(rpcId, false, {}, tr("未找到对应页面。"));
+            return;
+        }
+        try {
+            img = previewImage(buildDocumentFromJsPage(*page, jsPage));
+            bytes = encodePng(img);
+        } catch (const std::exception &e) {
+            sendRpcResult(rpcId, false, {}, QString::fromUtf8(e.what()));
+            return;
+        }
+    } else {
+        bytes = QByteArray::fromBase64(params.value("pngBase64").toString().toLatin1());
+        if (bytes.isEmpty() || !img.loadFromData(bytes, "PNG") || img.isNull()) {
+            sendRpcResult(rpcId, false, {}, tr("图像编码失败。"));
+            return;
+        }
     }
-    QGuiApplication::clipboard()->setImage(img);
+    auto *mime = new QMimeData;
+    mime->setImageData(img);
+    mime->setData("image/png", bytes);
+    QGuiApplication::clipboard()->setMimeData(mime);
     sendRpcResult(rpcId, true, QJsonObject{{"copied", true}});
 }
 
@@ -1838,8 +2059,12 @@ QString B2Window::saveProject(const QJsonObject &payload, const QString &suggest
             throw std::runtime_error(tr("工作台页面尚未同步，请重新保存。").toStdString());
     }
 
+    const auto groupNotes = payload.value("groupNotes").toArray();
+    const bool hasGroupNotes = std::any_of(groupNotes.cbegin(), groupNotes.cend(), [](const QJsonValue &note) {
+        return !note.toObject().value("text").toString().trimmed().isEmpty();
+    });
     QByteArray bytes;
-    if (hasImageSet()) {
+    if (hasImageSet() || hasGroupNotes) {
         bytes = serializeImageSet(buildImageSetFromPayload(payload));
     } else {
         const Document doc = buildDocumentFromJsPage(pages_.first(), snapshotPages.first().toObject());
@@ -1886,7 +2111,7 @@ void B2Window::handleCopyFeedbackBundle(const QJsonValue &rpcId, const QJsonObje
     try {
         const QJsonObject payload = params.value("payload").toObject();
         FeedbackExportOptions options;
-        options.mode = settings_.imageExportMode;
+        options.mode = ImageExportMode::File;
         options.includeRecognizedText = false;
         options.includeWindowTitle = settings_.includeWindowTitle;
         FeedbackBundle bundle;
@@ -2039,6 +2264,8 @@ void B2Window::handleAiAnalyze(const QJsonValue &rpcId, const QJsonObject &param
     if (params.contains("provider") && params.value("provider").isObject()) {
         conn = connectionFromJson(params.value("provider").toObject(), providerId);
     }
+    if (params.value("extraInstructions").isString())
+        conn.extraInstructions = params.value("extraInstructions").toString().left(10000);
     const QString validation = validateAiConnection(conn, true);
     if (!validation.isEmpty()) {
         sendRpcResult(rpcId, false, {}, validation);
@@ -2062,7 +2289,7 @@ void B2Window::handleAiAnalyze(const QJsonValue &rpcId, const QJsonObject &param
         options.includeWindowTitle = settings_.includeWindowTitle;
 
         AiFeedbackInput input;
-        if (isImageSetProject_ || pages_.size() > 1) {
+        if (hasImageSet() || !payload.value("groupNotes").toArray().isEmpty()) {
             const ImageSet set = buildImageSetFromPayload(payload);
             input = aiFeedbackSnapshot(set, options);
         } else {
@@ -2118,6 +2345,9 @@ void B2Window::handleSaveSettings(const QJsonValue &rpcId, const QJsonObject &pa
         next.imageExportMode = m == "embedded" ? ImageExportMode::Embedded
                                                : (m == "none" ? ImageExportMode::None : ImageExportMode::File);
     }
+    const auto exportAction = params.value("workspaceExportAction").toString();
+    if (exportAction == "annotated" || exportAction == "original" || exportAction == "text" || exportAction == "project")
+        next.workspaceExportAction = exportAction;
     if (params.contains("copyJsonTextWithImage"))
         next.copyJsonTextWithImage = params.value("copyJsonTextWithImage").toBool();
     if (params.contains("captureShadow"))

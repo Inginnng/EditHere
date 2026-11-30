@@ -60,6 +60,7 @@ interface SettingsViewProps {
   activeTab: SettingsTabId;
   onChangeTab: (tab: SettingsTabId) => void;
   onBack: () => void;
+  backLabel?: string;
   isDark: boolean;
   theme: ThemeMode;
   onChangeTheme: (theme: ThemeMode) => void;
@@ -86,6 +87,7 @@ export default function SettingsView({
   activeTab,
   onChangeTab,
   onBack,
+  backLabel,
   isDark,
   theme,
   onChangeTheme,
@@ -313,7 +315,7 @@ export default function SettingsView({
             ))}
           </div>
           <button className="button secondary sm" onClick={onBack}>
-            <BackIcon size={14} />{t("settings.backToWorkspace")}</button>
+            <BackIcon size={14} />{backLabel ?? t("settings.backToWorkspace")}</button>
         </div>
       </div>
 

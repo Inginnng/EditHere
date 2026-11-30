@@ -16,7 +16,10 @@ $arguments = @("-S", $projectRoot, "-B", $buildPath, "-G", "Ninja", "-DCMAKE_BUI
 if ($Compiler) { $arguments += "-DCMAKE_CXX_COMPILER=$Compiler" }
 if ($Ninja) { $arguments += "-DCMAKE_MAKE_PROGRAM=$Ninja" }
 $previousEnvironment = @{}
-Get-ChildItem Env: | ForEach-Object { $previousEnvironment[$_.Name] = $_.Value }
+# [Environment]::GetEnvironmentVariables() is case-insensitive and tolerates
+# duplicate env names (e.g. both "Path" and "PATH" in one process block),
+# unlike Get-ChildItem Env: which throws on duplicates.
+[Environment]::GetEnvironmentVariables().GetEnumerator() | ForEach-Object { $previousEnvironment[$_.Key] = [string]$_.Value }
 try {
     # MSVC needs its SDK include/lib paths as well as cl.exe. Load the matching
     # vcvars script in a child cmd process, then import its environment only for
@@ -45,7 +48,7 @@ try {
         if ($LASTEXITCODE) { throw "Tests failed." }
     }
 } finally {
-    Get-ChildItem Env: | Where-Object { -not $previousEnvironment.ContainsKey($_.Name) } | ForEach-Object { [Environment]::SetEnvironmentVariable($_.Name, $null, "Process") }
+    [Environment]::GetEnvironmentVariables().GetEnumerator() | Where-Object { -not $previousEnvironment.ContainsKey($_.Key) } | ForEach-Object { [Environment]::SetEnvironmentVariable($_.Key, $null, "Process") }
     foreach ($name in $previousEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $previousEnvironment[$name], "Process") }
 }
 Write-Host "Built: $buildPath/EditHere.exe"

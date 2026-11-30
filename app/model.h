@@ -10,6 +10,8 @@
 #include <QVector>
 #include <optional>
 
+class QIODevice;
+
 namespace h2d {
 constexpr qint64 MaxPixels = 32000000;
 constexpr int MaxNotes = 1000;
@@ -81,6 +83,7 @@ struct Document {
 QByteArray encodePng(const QImage &image);
 // Opaque images, such as decoded video frames, trade a little size for speed.
 QByteArray encodeOpaquePng(const QImage &image);
+QImage readImage(QIODevice &device);
 Document fromImage(const QImage &image, const QString &source, const QString &title, bool opaque = false);
 Document loadDocument(const QString &path);
 Document loadDocumentObject(QJsonObject root, const QString &path);
