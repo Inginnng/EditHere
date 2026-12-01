@@ -633,7 +633,7 @@ class UiTests : public QObject {
         // viewport, so the drop has to keep travelling up to the window itself.
         editor.openEmpty();
         QMimeData data;
-        data.setImageData(gridDocument().image);
+        data.setData("PNG", encodePng(gridDocument().image));
         const QPoint at = editor.rect().center();
         QDragEnterEvent entering(at, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
         QApplication::sendEvent(editor.focusWidget() ? editor.focusWidget() : &editor, &entering);
@@ -642,6 +642,61 @@ class UiTests : public QObject {
         QVERIFY2(editor.hasDocument(), "a picture dropped on the empty window lands in it");
         editor.hide();
     }
+    void editorPastesImageMimeAndContinuesToLocalFile() {
+        if (QGuiApplication::platformName() != "offscreen") QSKIP("Uses an isolated test clipboard.");
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        Editor editor;
+        editor.setPreferences(defaultSettings());
+        editor.setDocument(gridDocument());
+        editor.show();
+        QImage image(10, 9, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        auto *clipboard = QApplication::clipboard();
+        auto *encoded = new QMimeData;
+        encoded->setData("PNG", encodePng(image));
+        clipboard->setMimeData(encoded);
+        editor.pasteImage();
+        QCOMPARE(editor.document().image.size(), image.size());
+        QCOMPARE(editor.document().image.pixelColor(0, 0), QColor(Qt::red));
+
+        image.fill(Qt::blue);
+        const auto path = fixture.filePath("alternate.png");
+        QVERIFY(image.save(path));
+        auto *mixed = new QMimeData;
+        mixed->setData("image/png", QByteArray("broken PNG"));
+        mixed->setUrls({QUrl("https://example.invalid/not-local.png"), QUrl::fromLocalFile(path)});
+        clipboard->setMimeData(mixed);
+        editor.pasteImage();
+        QCOMPARE(editor.document().image.pixelColor(0, 0), QColor(Qt::blue));
+
+        QImage tall(1, 32768, QImage::Format_RGB32);
+        tall.fill(Qt::green);
+        auto *limited = new QMimeData;
+        limited->setData("image/png", encodePng(tall));
+        const auto brokenPath = fixture.filePath("broken.png");
+        QFile broken(brokenPath);
+        QVERIFY(broken.open(QIODevice::WriteOnly));
+        QCOMPARE(broken.write("broken PNG"), 10);
+        broken.close();
+        limited->setUrls({QUrl::fromLocalFile(brokenPath)});
+        clipboard->setMimeData(limited);
+        QString message;
+        QTimer dismiss;
+        connect(&dismiss, &QTimer::timeout, &editor, [&] {
+            if (auto box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                message = box->text();
+                box->accept();
+            }
+        });
+        dismiss.start(10);
+        editor.pasteImage();
+        dismiss.stop();
+        QCOMPARE(message, QString::fromUtf8(ImageReadError(ImageReadError::DimensionsExceeded).what()));
+        QCOMPARE(editor.document().image.pixelColor(0, 0), QColor(Qt::blue));
+        clipboard->clear();
+    }
+
     void droppingAnInvalidImagePreservesTheExistingDocument_data() {
         QTest::addColumn<QImage>("image");
         QTest::newRow("empty") << QImage();
@@ -656,11 +711,11 @@ class UiTests : public QObject {
         editor.setDocument(gridDocument());
         editor.show();
         const auto original = editor.document().image;
-        bool reported = false;
+        QString reported;
         QTimer dismiss;
         connect(&dismiss, &QTimer::timeout, &editor, [&] {
             if (auto box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
-                reported = true;
+                reported = box->text();
                 box->accept();
             }
         });
@@ -672,7 +727,8 @@ class UiTests : public QObject {
         QDropEvent drop(editor.rect().center(), Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
         QApplication::sendEvent(&editor, &drop);
         dismiss.stop();
-        QVERIFY(reported);
+        const auto kind = image.isNull() ? ImageReadError::Unreadable : ImageReadError::DimensionsExceeded;
+        QCOMPARE(reported, QString::fromUtf8(ImageReadError(kind).what()));
         QVERIFY(!drop.isAccepted());
         QCOMPARE(editor.document().image, original);
         QVERIFY(!editor.hasUnsavedChanges());

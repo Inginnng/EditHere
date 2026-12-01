@@ -1,6 +1,13 @@
 type WebViewMessage =
-  | { type: 'rpcResult'; id: number; ok: boolean; data?: unknown; error?: string }
+  | { type: 'rpcResult'; id: number; ok: boolean; data?: unknown; error?: string; errorCode?: string }
   | { type: 'event'; event: string; data?: Record<string, unknown> };
+
+export class DesktopRpcError extends Error {
+  constructor(message: string, readonly code?: string) {
+    super(message);
+    this.name = 'DesktopRpcError';
+  }
+}
 
 interface WebViewApi {
   postMessage: (message: unknown) => void;
@@ -46,7 +53,8 @@ function ensureListener(): WebViewApi | null {
         pending.delete(msg.id);
         if (entry.timer) clearTimeout(entry.timer);
         if (msg.ok) entry.resolve(msg.data);
-        else entry.reject(new Error(msg.error || 'Desktop RPC error'));
+        else if (msg.ok === false) entry.reject(new DesktopRpcError(msg.error || 'Desktop RPC error', msg.errorCode));
+        else entry.reject(new Error('Invalid Desktop RPC response'));
       } else if (msg.type === 'event' && typeof msg.event === 'string') {
         const payload = msg.data ?? {};
         for (const fn of subscribers) {
@@ -88,7 +96,13 @@ export function desktopRpc<T = Record<string, unknown>>(
         : undefined;
 
     pending.set(id, { resolve, reject, timer });
-    webview.postMessage({ type: 'rpc', id, method, params });
+    try {
+      webview.postMessage({ type: 'rpc', id, method, params });
+    } catch (error) {
+      pending.delete(id);
+      clearTimeout(timer);
+      reject(new Error(error instanceof Error ? error.message : String(error)));
+    }
   });
 }
 

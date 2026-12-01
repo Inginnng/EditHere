@@ -1,4 +1,9 @@
 #pragma once
+
+#include <exception>
+#include <stdexcept>
+
+class QMimeData;
 #include "layout.h"
 #include "feedbackexport.h"
 #include <QImage>
@@ -83,7 +88,22 @@ struct Document {
 QByteArray encodePng(const QImage &image);
 // Opaque images, such as decoded video frames, trade a little size for speed.
 QByteArray encodeOpaquePng(const QImage &image);
-QImage readImage(QIODevice &device);
+class ImageReadError : public std::runtime_error {
+public:
+    enum Kind { UnsupportedFormat, Unreadable, DimensionsExceeded, FileTooLarge };
+    explicit ImageReadError(Kind kind);
+    Kind kind() const noexcept { return kind_; }
+    QString code() const;
+
+private:
+    Kind kind_;
+};
+
+QImage readImage(QIODevice &device, const QByteArray &formatHint = {});
+bool hasMimeImage(const QMimeData &mime);
+QImage readMimeImage(const QMimeData &mime, std::exception_ptr &failure);
+QStringList mimeImagePaths(const QMimeData &mime);
+void retainImageFailure(std::exception_ptr &failure, std::exception_ptr candidate);
 Document fromImage(const QImage &image, const QString &source, const QString &title, bool opaque = false);
 Document loadDocument(const QString &path);
 Document loadDocumentObject(QJsonObject root, const QString &path);

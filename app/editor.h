@@ -69,7 +69,7 @@ class Editor final : public QWidget {
     // with one.
     void openEmpty();
     void pasteImage();
-    bool openFiles(const QStringList &paths);
+    bool openFiles(const QStringList &paths, std::exception_ptr *failure = nullptr);
     void exportJson();
     void generateInstructions();
     void fit();

@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.24)
 if(APPLE)
   set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0" CACHE STRING "Minimum macOS version")
 endif()
-project(EditHere VERSION 0.14.10 LANGUAGES C CXX)
+project(EditHere VERSION 0.14.11 LANGUAGES C CXX)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/skills-src/skill-version.json")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/skills-src/skill-version.json" EDITHERE_SKILL_VERSION_JSON)
 string(JSON EDITHERE_SKILL_VERSION GET "${EDITHERE_SKILL_VERSION_JSON}" "skillVersion")
@@ -341,11 +341,22 @@ target_link_libraries(detector_tests PRIVATE h2d_core Qt6::Test)
 add_test(NAME detector COMMAND detector_tests)
 qt_add_executable(core_tests tests/core_test.cpp)
 target_link_libraries(core_tests PRIVATE h2d_core Qt6::Test)
+add_library(image_reader_test_plugin MODULE tests/image_reader_test_plugin.cpp)
+target_link_libraries(image_reader_test_plugin PRIVATE Qt6::Gui)
+set_target_properties(image_reader_test_plugin PROPERTIES
+  LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-plugins/$<CONFIG>/imageformats"
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-plugins/$<CONFIG>/imageformats")
+add_dependencies(core_tests image_reader_test_plugin)
+target_compile_definitions(core_tests PRIVATE
+  EDITHERE_TEST_IMAGE_PLUGINS="$<TARGET_FILE_DIR:image_reader_test_plugin>/..")
 qt_add_resources(core_tests core_contract_fixtures
   PREFIX "/fixtures"
   BASE "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
   FILES tests/fixtures/child-feedback-contract.json tests/fixtures/desktop-review.json)
 add_test(NAME core COMMAND core_tests)
+set_tests_properties(core PROPERTIES
+  ENVIRONMENT_MODIFICATION "QT_IMAGEIO_MAXALLOC=unset:"
+  RUN_SERIAL TRUE)
 qt_add_executable(layout_tests tests/layout_test.cpp)
 target_link_libraries(layout_tests PRIVATE h2d_core Qt6::Test)
 add_test(NAME layout COMMAND layout_tests)

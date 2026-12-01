@@ -67,6 +67,7 @@ const messages = {
   "app.finishAndReturnToAiTooltip": "將批註傳回給正在等待的 AI。",
   "app.noWaitingAiSessionTooltip": "目前沒有等待批註的 AI 工作階段。",
   "app.submittingAnnotationsToAi": "正在將批註傳回給 AI…",
+  "app.imageDimensionsExceeded": "圖片尺寸超出限制（最多 3200 萬像素，單邊最多 32767 像素）。",
   "app.imageFileTooLarge": "圖片檔案不能超過 48 MB。",
   "app.imageImported": "已匯入「{name}」（{width} × {height}，偵測到 {count} 個候選區域）",
   "app.manage": "管理",

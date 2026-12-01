@@ -15,6 +15,7 @@ import {
   desktopRpc,
   isDesktopWebView,
   subscribeDesktopEvents,
+  DesktopRpcError,
 } from './bridge/desktopBridge';
 import {
   buildFeedbackPayload,
@@ -674,26 +675,105 @@ export default function App() {
     if (!await handleRequestOpenFiles()) previewFileInput.current?.click();
   };
 
-  const importImageFiles = async (files: File[]) => {
-    for (const file of files) {
-      if (!isDesktopWebView()) {
-        handleImportImage(file);
-        continue;
-      }
+  const isImageDecodeRejection = (error: unknown) => error instanceof DesktopRpcError &&
+    (error.code === 'image_unsupported_format' || error.code === 'image_unreadable');
+
+  const importDesktopImage = async (file: File) => {
+    const sendImage = async (image: Blob, name: string) => {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(image);
+      });
+      await desktopRpc('image.import', { name, base64: dataUrl.split(',')[1] });
+    };
+
+    const maxBytes = 48 * 1024 * 1024;
+    const fileLimit = () => new DesktopRpcError(t("app.imageFileTooLarge"), 'image_file_too_large');
+    if (file.size > maxBytes) throw fileLimit();
+
+    try {
+      await sendImage(file, file.name);
+      return;
+    } catch (originalError) {
+      if (!isImageDecodeRejection(originalError)) throw originalError;
+
+      let png: Blob;
+      let url: string | undefined;
+      let image: HTMLImageElement | undefined;
+      let canvas: HTMLCanvasElement | undefined;
       try {
-        if (file.size > 48 * 1024 * 1024) throw new Error(t("app.imageFileTooLarge"));
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result));
-          reader.onerror = () => reject(reader.error);
-          reader.readAsDataURL(file);
-        });
-        await desktopRpc('image.import', { name: file.name, base64: dataUrl.split(',')[1] });
+        url = URL.createObjectURL(file);
+        image = new Image();
+        image.src = url;
+        await image.decode();
+        const { naturalWidth: width, naturalHeight: height } = image;
+        if (width <= 0 || height <= 0) throw originalError;
+        if (width > 32767 || height > 32767 || width * height > 32000000)
+          throw new DesktopRpcError(t("app.imageDimensionsExceeded"), 'image_dimensions_exceeded');
+
+        canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const context = canvas.getContext('2d');
+        if (!context) throw originalError;
+        context.drawImage(image, 0, 0);
+        const target = canvas;
+        const blob = await new Promise<Blob | null>((resolve) => target.toBlob(resolve, 'image/png'));
+        if (!blob || !blob.size || blob.type !== 'image/png') throw originalError;
+        if (blob.size > maxBytes) throw fileLimit();
+        png = blob;
+      } catch (error) {
+        if (error instanceof DesktopRpcError) throw error;
+        throw originalError;
+      } finally {
+        if (image) image.removeAttribute('src');
+        if (url !== undefined) URL.revokeObjectURL(url);
+        if (canvas) canvas.width = canvas.height = 0;
+      }
+
+      await sendImage(png, (file.name.replace(/\.[^.]*$/, '') || 'Screenshot') + '.png');
+    }
+  };
+
+  const pasteDesktopImage = () => desktopRpc<{ pasted: boolean }>('clipboard.pasteImage');
+
+  const importDesktopImages = async (files: File[], reportError?: (message: string) => void) => {
+    const batch = { succeeded: 0, firstError: undefined as string | undefined, canPasteNative: files.length > 0 };
+    for (const file of files) {
+      try {
+        await importDesktopImage(file);
+        batch.succeeded++;
         setView('workspace');
-      } catch (err) {
-        notify(err instanceof Error ? err.message : t("app.couldNotOpenTheFile"));
+      } catch (error) {
+        const message = error instanceof Error ? error.message : t("app.couldNotOpenTheFile");
+        batch.firstError ??= message;
+        batch.canPasteNative &&= isImageDecodeRejection(error);
+        reportError?.(message);
       }
     }
+    batch.canPasteNative &&= batch.succeeded === 0;
+    return batch;
+  };
+
+  const importImageFiles = async (files: File[], paste = false) => {
+    if (!isDesktopWebView()) {
+      for (const file of files) handleImportImage(file);
+      return;
+    }
+    const batch = await importDesktopImages(files, paste ? undefined : notify);
+    if (!paste || batch.firstError === undefined) return;
+
+    if (batch.canPasteNative) {
+      try {
+        if ((await pasteDesktopImage()).pasted) return;
+      } catch (error) {
+        notify(error instanceof Error ? error.message : t("app.couldNotPasteTheClipboardImage"));
+        return;
+      }
+    }
+    notify(batch.firstError);
   };
 
   const importImageFilesRef = useRef(importImageFiles);
@@ -702,7 +782,7 @@ export default function App() {
   const pasteImage = async () => {
     try {
       if (isDesktopWebView()) {
-        const result = await desktopRpc<{ pasted: boolean }>('clipboard.pasteImage');
+        const result = await pasteDesktopImage();
         if (result.pasted) return;
       } else {
         const items = await navigator.clipboard.read();
@@ -745,7 +825,7 @@ export default function App() {
       const files = Array.from(event.clipboardData?.files ?? []).filter((file) => file.type.startsWith('image/'));
       if (files.length) {
         event.preventDefault();
-        void importImageFilesRef.current(files);
+        void importImageFilesRef.current(files, true);
       } else if (isDesktopWebView()) {
         event.preventDefault();
         void pasteImageRef.current();

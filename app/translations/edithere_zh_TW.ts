@@ -407,11 +407,6 @@
         <translation>無法編碼圖片</translation>
     </message>
     <message>
-        <location filename="../model.cpp" line="133"/>
-        <source>图片过大或无法读取，最多支持 3200 万像素</source>
-        <translation>圖片過大或無法讀取，最多支援 3200 萬像素</translation>
-    </message>
-    <message>
         <location filename="../model.cpp" line="150"/>
         <location filename="../model.cpp" line="1266"/>
         <source>识别文字字段不正确</source>
@@ -933,9 +928,16 @@
         <translation>圖片檔案不能超過 48 MB</translation>
     </message>
     <message>
-        <location filename="../model.cpp" line="1862"/>
-        <source>图片尺寸超出限制</source>
-        <translation>圖片尺寸超出限制</translation>
+        <source>不支持或无法识别的图片格式</source>
+        <translation>不支援或無法辨識的圖片格式</translation>
+    </message>
+    <message>
+        <source>图片损坏或无法读取</source>
+        <translation>圖片已損毀或無法讀取</translation>
+    </message>
+    <message>
+        <source>图片尺寸超出限制（最多 3200 万像素，单边最多 32767 像素）</source>
+        <translation>圖片尺寸超出限制（最多 3200 萬像素，單邊最多 32767 像素）</translation>
     </message>
     <message>
         <location filename="../model.cpp" line="1866"/>

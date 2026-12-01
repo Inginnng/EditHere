@@ -67,6 +67,7 @@ const messages = {
   "app.finishAndReturnToAiTooltip": "Submit your annotations to the waiting AI.",
   "app.noWaitingAiSessionTooltip": "No AI session is waiting for annotations.",
   "app.submittingAnnotationsToAi": "Submitting annotations to AI…",
+  "app.imageDimensionsExceeded": "Image dimensions exceed the limit (up to 32 million pixels and 32,767 pixels per side).",
   "app.imageFileTooLarge": "Images must be 48 MB or smaller.",
   "app.imageImported": "Imported “{name}” ({width} × {height}, {count} candidate regions)",
   "app.manage": "Manage",

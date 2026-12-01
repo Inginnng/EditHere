@@ -15,11 +15,11 @@ TOOLS = ROOT / ".tools" / "linuxdeploy"
 ASSETS = [
     ("AppImage/type2-runtime", "20251108", "runtime-x86_64",
      "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"),
-    # Reviewed 2026-11-03: official continuous build from 2026-11-01,
-    # source 07333c6e942c7d71782b66be924c5d867f9dfdfc, Actions run 41349296615.
+    # Reviewed 2026-12-02: official continuous build from 2026-12-01,
+    # source 07333c6e942c7d71782b66be924c5d867f9dfdfc, Actions run 46668631235.
     # Keep checking both GitHub's digest and the downloaded bytes.
     ("linuxdeploy/linuxdeploy", "continuous", "linuxdeploy-x86_64.AppImage",
-     "df908b19f1ed1cdafa79508d415aa12d6c56ce4d56d4149aa8c09286718706e5"),
+     "36afdc02a991409fc418c110ecc23b1d0e89b792b437551d64a165c585efb0a1"),
     ("linuxdeploy/linuxdeploy-plugin-qt", "continuous", "linuxdeploy-plugin-qt-x86_64.AppImage",
      "cfc1055b2b9dbc08412b579f20990b7b41a17b61beaa5847dc9477c96c9e9617"),
 ]

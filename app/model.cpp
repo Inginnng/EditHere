@@ -10,6 +10,9 @@
 #include <QFontMetrics>
 #include <QHash>
 #include <QImageReader>
+#include <QDebug>
+#include <QMimeData>
+#include <QPixmap>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QPainter>
@@ -127,10 +130,45 @@ QByteArray encodeOpaquePng(const QImage &image) {
         fail(tr("无法编码图片"));
     return png;
 }
+namespace {
+QString imageReadMessage(ImageReadError::Kind kind) {
+    switch (kind) {
+    case ImageReadError::UnsupportedFormat: return tr("不支持或无法识别的图片格式");
+    case ImageReadError::Unreadable: return tr("图片损坏或无法读取");
+    case ImageReadError::DimensionsExceeded: return tr("图片尺寸超出限制（最多 3200 万像素，单边最多 32767 像素）");
+    case ImageReadError::FileTooLarge: return tr("图片文件不能超过 48 MB");
+    }
+    Q_UNREACHABLE();
+}
+
+void checkImageSize(const QSize &size) {
+    if (size.width() <= 0 || size.height() <= 0)
+        throw ImageReadError(ImageReadError::Unreadable);
+    if (size.width() > 32767 || size.height() > 32767 || qint64(size.width()) * size.height() > MaxPixels)
+        throw ImageReadError(ImageReadError::DimensionsExceeded);
+}
+
+void checkImage(const QImage &image) {
+    if (image.isNull()) throw ImageReadError(ImageReadError::Unreadable);
+    checkImageSize(image.size());
+}
+} // namespace
+
+ImageReadError::ImageReadError(Kind kind)
+    : std::runtime_error(imageReadMessage(kind).toUtf8().constData()), kind_(kind) {}
+
+QString ImageReadError::code() const {
+    switch (kind_) {
+    case UnsupportedFormat: return QStringLiteral("image_unsupported_format");
+    case Unreadable: return QStringLiteral("image_unreadable");
+    case DimensionsExceeded: return QStringLiteral("image_dimensions_exceeded");
+    case FileTooLarge: return QStringLiteral("image_file_too_large");
+    }
+    Q_UNREACHABLE();
+}
+
 Document fromImage(const QImage &image, const QString &source, const QString &title, bool opaque) {
-    if (image.isNull() || qint64(image.width()) * image.height() > MaxPixels || image.width() > 32767 ||
-        image.height() > 32767)
-        fail(tr("图片过大或无法读取，最多支持 3200 万像素"));
+    checkImage(image);
     Document doc;
     doc.image = image.convertToFormat(QImage::Format_ARGB32);
     doc.image.setDevicePixelRatio(1);
@@ -1846,24 +1884,181 @@ Document loadFeedbackFile(const QJsonObject &feedback, const QString &jsonPath, 
     document.imageFile = QFileInfo(filename).completeBaseName() + ".png";
     return document;
 }
-QImage readImage(QIODevice &device) {
-    if (device.size() > MaxImageFileBytes)
-        fail(tr("图片文件不能超过 48 MB"));
-    QImageReader reader(&device);
+namespace {
+QByteArray normalizeImageFormat(QByteArray format) {
+    format = format.toLower();
+    if (format == "jpg" || format == "jpe" || format == "jfif") return "jpeg";
+    if (format == "tif") return "tiff";
+    return format;
+}
+
+void logImageReaderError(const QImageReader &reader) {
+    qWarning() << "Image reader error" << reader.error() << reader.errorString();
+}
+
+bool imageDeviceFailed(QIODevice &device) {
+    const auto *file = qobject_cast<const QFileDevice *>(&device);
+    return file && file->error() != QFileDevice::NoError;
+}
+
+QImage decodeImage(QImageReader &reader) {
     reader.setAutoTransform(true);
     const QSize size = reader.size();
-    if (!size.isValid() || size.width() > 32767 || size.height() > 32767 ||
-        qint64(size.width()) * size.height() > MaxPixels)
-        fail(tr("图片尺寸超出限制"));
-    return reader.read();
+    if (size.width() == 0 || size.height() == 0 || (size.width() > 0 && size.height() > 0))
+        checkImageSize(size);
+    const auto image = reader.read();
+    if (image.isNull()) logImageReaderError(reader);
+    checkImage(image);
+    return image;
 }
+
+bool isRawImageMime(const QString &name) {
+    return name.startsWith("image/") || name == "png" || name == "jfif" ||
+        name == "application/x-qt-windows-mime;value=\"png\"" ||
+        name == "application/x-qt-windows-mime;value=\"jfif\"";
+}
+
+int imageFailurePriority(const std::exception_ptr &failure) {
+    if (!failure) return -1;
+    try {
+        std::rethrow_exception(failure);
+    } catch (const ImageReadError &error) {
+        switch (error.kind()) {
+        case ImageReadError::DimensionsExceeded:
+        case ImageReadError::FileTooLarge: return 3;
+        case ImageReadError::Unreadable: return 2;
+        case ImageReadError::UnsupportedFormat: return 1;
+        }
+    } catch (const std::exception &) {
+        return 0;
+    }
+    return 0;
+}
+} // namespace
+
+QImage readImage(QIODevice &device, const QByteArray &formatHint) {
+    if (!device.isReadable()) throw ImageReadError(ImageReadError::Unreadable);
+    if (device.isSequential()) {
+        QByteArray bytes;
+        char chunk[64 * 1024];
+        while (bytes.size() <= MaxImageFileBytes) {
+            const auto count = device.read(chunk, qMin<qint64>(sizeof chunk, MaxImageFileBytes + 1 - bytes.size()));
+            if (count < 0) throw ImageReadError(ImageReadError::Unreadable);
+            if (count == 0) break;
+            bytes.append(chunk, count);
+        }
+        QBuffer buffer(&bytes);
+        buffer.open(QIODevice::ReadOnly);
+        return readImage(buffer, formatHint);
+    }
+
+    const auto start = device.pos();
+    const auto remaining = device.size() - start;
+    if (remaining > MaxImageFileBytes) throw ImageReadError(ImageReadError::FileTooLarge);
+    char firstByte;
+    if (start < 0 || remaining <= 0 || device.peek(&firstByte, 1) != 1 || imageDeviceFailed(device))
+        throw ImageReadError(ImageReadError::Unreadable);
+
+    {
+        QImageReader reader(&device);
+        reader.setDecideFormatFromContent(true);
+        if (reader.canRead()) return decodeImage(reader);
+        logImageReaderError(reader);
+        if (reader.error() == QImageReader::DeviceError || imageDeviceFailed(device))
+            throw ImageReadError(ImageReadError::Unreadable);
+    }
+
+    const auto normalized = normalizeImageFormat(formatHint);
+    for (const auto &supported : QImageReader::supportedImageFormats()) {
+        if (normalizeImageFormat(supported) != normalized) continue;
+        if (!device.seek(start)) throw ImageReadError(ImageReadError::Unreadable);
+        QImageReader reader(&device, supported);
+        if (reader.canRead()) return decodeImage(reader);
+        logImageReaderError(reader);
+        throw ImageReadError(ImageReadError::Unreadable);
+    }
+    throw ImageReadError(ImageReadError::UnsupportedFormat);
+}
+
+bool hasMimeImage(const QMimeData &mime) {
+    if (mime.hasImage() || mime.hasFormat("application/x-qt-image")) return true;
+    const auto formats = mime.formats();
+    return std::any_of(formats.begin(), formats.end(), [](const QString &format) {
+        return isRawImageMime(format.toLower());
+    });
+}
+
+void retainImageFailure(std::exception_ptr &failure, std::exception_ptr candidate) {
+    if (imageFailurePriority(candidate) > imageFailurePriority(failure))
+        failure = std::move(candidate);
+}
+
+QImage readMimeImage(const QMimeData &mime, std::exception_ptr &failure) {
+    failure = {};
+    auto formats = mime.formats();
+    std::stable_partition(formats.begin(), formats.end(), [](const QString &format) {
+        return format.compare("image/png", Qt::CaseInsensitive) == 0;
+    });
+    for (const auto &format : formats) {
+        const auto name = format.toLower();
+        if (!isRawImageMime(name)) continue;
+        QByteArray hint;
+        if (name.startsWith("image/")) {
+            const auto hints = QImageReader::imageFormatsForMimeType(name.toLatin1());
+            if (!hints.isEmpty()) hint = hints.first();
+        } else {
+            hint = name.contains("png") ? "png" : "jpeg";
+        }
+        auto bytes = mime.data(format);
+        QBuffer buffer(&bytes);
+        buffer.open(QIODevice::ReadOnly);
+        try {
+            auto image = readImage(buffer, hint);
+            failure = {};
+            return image;
+        } catch (const ImageReadError &) {
+            retainImageFailure(failure, std::current_exception());
+        }
+    }
+
+    // Qt may synthesize this representation from the same rejected image bytes.
+    if (imageFailurePriority(failure) < 3 && (mime.hasImage() || mime.hasFormat("application/x-qt-image"))) {
+        try {
+            const auto data = mime.imageData();
+            auto image = qvariant_cast<QImage>(data);
+            if (image.isNull()) image = qvariant_cast<QPixmap>(data).toImage();
+            checkImage(image);
+            failure = {};
+            return image;
+        } catch (const ImageReadError &) {
+            retainImageFailure(failure, std::current_exception());
+        }
+    }
+    return {};
+}
+
+QStringList mimeImagePaths(const QMimeData &mime) {
+    QStringList paths;
+    const auto formats = QImageReader::supportedImageFormats();
+    for (const auto &url : mime.urls()) {
+        if (!url.isLocalFile()) continue;
+        const QFileInfo file(url.toLocalFile());
+        const auto suffix = normalizeImageFormat(file.suffix().toLatin1());
+        if (file.isFile() && std::any_of(formats.begin(), formats.end(), [&](const QByteArray &format) {
+                return normalizeImageFormat(format) == suffix;
+            }))
+            paths.append(file.filePath());
+    }
+    return paths;
+}
+
 Document loadDocument(const QString &path) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         fail(tr("无法打开文件"));
     if (!path.endsWith(".json", Qt::CaseInsensitive) &&
         !path.endsWith(".edithere", Qt::CaseInsensitive)) {
-        return fromImage(readImage(file), "file", QFileInfo(path).fileName());
+        return fromImage(readImage(file, QFileInfo(path).suffix().toLatin1()), "file", QFileInfo(path).fileName());
     }
     if (file.size() > MaxProjectFileBytes)
         fail(tr("项目文件不能超过 96 MB"));

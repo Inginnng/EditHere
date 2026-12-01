@@ -2,6 +2,7 @@
 #include "detector.h"
 #include "model.h"
 #include "videoproject.h"
+#include <QBuffer>
 #include <QDateTime>
 #include <QCryptographicHash>
 #include <QFile>
@@ -9,6 +10,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QPainter>
+#include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSet>
 #include <QTemporaryDir>
 #include <QTest>
@@ -16,6 +19,156 @@ using namespace h2d;
 class CoreTests : public QObject {
     Q_OBJECT
   private slots:
+    void initTestCase() {
+        QImageReader::setAllocationLimit(256);
+    }
+
+    void readsImageBytes_data() {
+        QTest::addColumn<QByteArray>("bytes");
+        QTest::addColumn<QByteArray>("hint");
+        QTest::addColumn<QSize>("size");
+        QTest::addColumn<int>("expectedError");
+        QImage image(3, 2, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        const auto png = encodePng(image);
+        QByteArray jpeg;
+        QBuffer jpegBuffer(&jpeg);
+        QVERIFY(jpegBuffer.open(QIODevice::WriteOnly));
+        QVERIFY(image.save(&jpegBuffer, "JPEG", 100));
+
+        QTest::newRow("png-content-first") << png << QByteArray("JPEG") << image.size() << -1;
+        QTest::newRow("png-no-hint") << png << QByteArray() << image.size() << -1;
+        QTest::newRow("jpeg-alias") << jpeg << QByteArray("JFiF") << image.size() << -1;
+        QTest::newRow("unknown") << QByteArray("no signature") << QByteArray("unknown") << QSize()
+                                 << int(ImageReadError::UnsupportedFormat);
+        QTest::newRow("truncated") << png.left(16) << QByteArray("PNG") << QSize()
+                                   << int(ImageReadError::Unreadable);
+        QTest::newRow("hint-only") << QByteArray("no signature") << QByteArray("JPE") << QSize()
+                                   << int(ImageReadError::Unreadable);
+        QTest::newRow("empty") << QByteArray() << QByteArray() << QSize() << int(ImageReadError::Unreadable);
+
+        for (const int height : {32767, 32768}) {
+            QImage tall(1, height, QImage::Format_RGB32);
+            tall.fill(Qt::blue);
+            QTest::newRow(height == 32767 ? "side-at-limit" : "side-over-limit")
+                << encodePng(tall) << QByteArray() << tall.size()
+                << (height == 32767 ? -1 : int(ImageReadError::DimensionsExceeded));
+        }
+
+        QImage pixels(8000, 4000, QImage::Format_RGB32);
+        pixels.fill(Qt::blue);
+        QTest::newRow("pixels-at-limit") << encodePng(pixels) << QByteArray() << pixels.size() << -1;
+    }
+
+    void readsImageBytes() {
+        QFETCH(QByteArray, bytes);
+        QFETCH(QByteArray, hint);
+        QFETCH(QSize, size);
+        QFETCH(int, expectedError);
+        if (QByteArray(QTest::currentDataTag()) == "truncated")
+            QTest::ignoreMessage(QtWarningMsg, QRegularExpression("^Image reader error.*"));
+        QBuffer device(&bytes);
+        QVERIFY(device.open(QIODevice::ReadOnly));
+        try {
+            const auto image = readImage(device, hint);
+            QCOMPARE(expectedError, -1);
+            QCOMPARE(image.size(), size);
+            const auto pixel = image.pixelColor(0, 0);
+            QVERIFY(pixel.red() <= 2 && pixel.green() <= 2 && pixel.blue() >= 253);
+        } catch (const ImageReadError &error) {
+            QCOMPARE(int(error.kind()), expectedError);
+        }
+    }
+
+    void checksRemainingImageBytes() {
+        QImage image(3, 2, QImage::Format_RGB32);
+        image.fill(Qt::cyan);
+        const QByteArray prefix("skip");
+        QByteArray bytes = prefix + encodePng(image);
+        bytes.resize(prefix.size() + MaxImageFileBytes, '\0');
+        QBuffer device(&bytes);
+        try {
+            readImage(device);
+            QFAIL("Closed device was accepted");
+        } catch (const ImageReadError &error) {
+            QCOMPARE(error.kind(), ImageReadError::Unreadable);
+        }
+        QVERIFY(device.open(QIODevice::ReadOnly));
+        QVERIFY(device.seek(prefix.size()));
+        QCOMPARE(readImage(device).pixelColor(0, 0), image.pixelColor(0, 0));
+        device.close();
+        bytes.append('x');
+        QVERIFY(device.open(QIODevice::ReadOnly));
+        QVERIFY(device.seek(prefix.size()));
+        try {
+            readImage(device);
+            QFAIL("Oversized input was accepted");
+        } catch (const ImageReadError &error) {
+            QCOMPARE(error.kind(), ImageReadError::FileTooLarge);
+        }
+    }
+
+    void checksImageSizeWithoutMetadata_data() {
+        QTest::addColumn<char>("payload");
+        QTest::addColumn<int>("expectedError");
+        QTest::newRow("no-metadata-valid") << 'v' << -1;
+        QTest::newRow("no-metadata-oversized") << 't' << int(ImageReadError::DimensionsExceeded);
+        QTest::newRow("no-metadata-decode-failure") << 'f' << int(ImageReadError::Unreadable);
+        QTest::newRow("explicit-zero") << 'z' << int(ImageReadError::Unreadable);
+        QTest::newRow("pixels-over-limit") << 'p' << int(ImageReadError::DimensionsExceeded);
+    }
+
+    void checksImageSizeWithoutMetadata() {
+        QFETCH(char, payload);
+        QFETCH(int, expectedError);
+        const QString root = EDITHERE_TEST_IMAGE_PLUGINS;
+        QCoreApplication::addLibraryPath(root);
+        const auto removePath = qScopeGuard([&] { QCoreApplication::removeLibraryPath(root); });
+        if (payload == 'f')
+            QTest::ignoreMessage(QtWarningMsg, QRegularExpression("^Image reader error.*"));
+        QTest::failOnWarning("Image reader test entered read() after failed preflight");
+        QByteArray bytes = QByteArray("EditHereImageTest") + payload;
+        QBuffer device(&bytes);
+        QVERIFY(device.open(QIODevice::ReadOnly));
+        try {
+            const auto image = readImage(device);
+            QCOMPARE(expectedError, -1);
+            QCOMPARE(image.size(), QSize(1, 2));
+            QCOMPARE(image.pixelColor(0, 0), QColor(Qt::blue));
+        } catch (const ImageReadError &error) {
+            QCOMPARE(int(error.kind()), expectedError);
+        }
+    }
+
+    void decodesHighDepthImageWithinAllocationLimit() {
+        const auto oldLimit = QImageReader::allocationLimit();
+        const auto restore = qScopeGuard([&] { QImageReader::setAllocationLimit(oldLimit); });
+        const QSize size(4608, 4096);
+        const auto pixel = QRgba64::fromRgba64(20000, 42000, 31000, 55000);
+        QByteArray bytes;
+        {
+            QImage image(size, QImage::Format_RGBA64);
+            QVERIFY(!image.isNull());
+            image.fill(QColor::fromRgba64(pixel));
+            bytes = encodePng(image);
+        }
+        QBuffer device(&bytes);
+        QVERIFY(device.open(QIODevice::ReadOnly));
+        QImageReader::setAllocationLimit(128);
+        try {
+            readImage(device);
+            QFAIL("Expected the 128 MiB allocation limit to reject RGBA64");
+        } catch (const ImageReadError &error) {
+            QCOMPARE(error.kind(), ImageReadError::Unreadable);
+        }
+        QVERIFY(device.seek(0));
+        QImageReader::setAllocationLimit(256);
+        const auto image = readImage(device);
+        QCOMPARE(image.size(), size);
+        QCOMPARE(image.depth(), 64);
+        QVERIFY(image.pixelColor(0, 0).rgba64() == pixel);
+    }
+
     void childFeedbackMatchesSharedContractAndNormalizationIsIdempotent() {
         QFile fixture(QFINDTESTDATA("fixtures/child-feedback-contract.json"));
         QVERIFY(fixture.open(QIODevice::ReadOnly));
