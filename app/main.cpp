@@ -8,6 +8,7 @@
 #include "ui.h"
 #include <QApplication>
 #include <QCoreApplication>
+#include <QImageReader>
 #include <QDir>
 #include <QFileInfo>
 #include <QFileOpenEvent>
@@ -69,6 +70,7 @@ int main(int argc, char **argv) {
 
     initializeLaunchAtLoginDetection();
     EditHereApplication app(argc, argv);
+    QImageReader::setAllocationLimit(256);
     app.setApplicationName("EditHere");
 #ifdef Q_OS_LINUX
     app.setDesktopFileName("com.edithere.capture");

@@ -8,6 +8,7 @@
 #include "videoproject.h"
 #include "imageset.h"
 #include <QCoreApplication>
+#include <QImageReader>
 #include <QGuiApplication>
 #include <QDir>
 #include <QElapsedTimer>
@@ -56,6 +57,7 @@ int main(int argc, char **argv) {
 #endif
         application = std::make_unique<QGuiApplication>(argc, argv);
     } else application = std::make_unique<QCoreApplication>(argc, argv);
+    QImageReader::setAllocationLimit(256);
     auto &app = *application;
     app.setApplicationName("edithere-cli");
     app.setApplicationVersion(EDITHERE_VERSION);

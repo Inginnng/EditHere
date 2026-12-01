@@ -6,7 +6,7 @@ on:
   # workflow a tag never triggers (REG-122).
   workflow_call:
   pull_request:
-    paths: ["app/**", "assets/ui-icons/**", "tests/**", "scripts/**", "packaging/**", "CMakeLists.txt", ".github/workflows/native-linux.yml"]
+    paths: ["app/**", "frontend/**", "assets/ui-icons/**", "tests/**", "scripts/**", "packaging/**", "CMakeLists.txt", ".github/workflows/native-linux.yml"]
 permissions:
   contents: read
 jobs:
@@ -17,7 +17,7 @@ jobs:
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libx11-dev libxtst-dev libpipewire-0.3-dev libpipewire-0.3-modules libspa-0.2-modules pipewire-bin libpulse0 libatspi2.0-dev libsecret-1-dev libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-x11-0 libxcb-shape0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-chi-tra fonts-noto-cjk xvfb dbus-x11 desktop-file-utils
+          sudo apt-get install -y qt6-l10n-tools libx11-dev libxtst-dev libpipewire-0.3-dev libpipewire-0.3-modules libspa-0.2-modules pipewire-bin libpulse0 libatspi2.0-dev libsecret-1-dev libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-x11-0 libxcb-shape0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-chi-tra fonts-noto-cjk xvfb dbus-x11 desktop-file-utils
           python3 -m venv .tools/python
           .tools/python/bin/pip install aqtinstall==3.3.0 ninja
           .tools/python/bin/python -m aqt install-qt linux desktop 6.8.3 linux_gcc_64 --modules qtimageformats qtmultimedia --outputdir .tools/qt
@@ -26,6 +26,9 @@ jobs:
           QT_ROOT: ${{ github.workspace }}/.tools/qt/6.8.3/gcc_64
         run: |
           export PATH="$PWD/.tools/python/bin:$PATH"
+          lupdate="$QT_ROOT/bin/lupdate"
+          if [ ! -x "$lupdate" ]; then lupdate=/usr/lib/qt6/bin/lupdate; fi
+          python3 scripts/check-translations.py --lupdate "$lupdate"
           dbus-run-session -- bash scripts/build-linux.sh
           dbus-run-session -- xvfb-run -a build-linux/linux_platform_tests -platform xcb
           QT_SCALE_FACTOR=2 dbus-run-session -- xvfb-run -a build-linux/linux_platform_tests -platform xcb
@@ -61,3 +64,19 @@ jobs:
             build-linux/test-results.xml
             build-linux/Testing/Temporary/LastTest.log
             artifacts/linux-ui/
+  frontend:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npx playwright-core install --with-deps chromium
+      - run: npm run build
+      - run: node --test tests/workspace.test.cjs tests/loupePlacement.test.cjs

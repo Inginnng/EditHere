@@ -15,7 +15,6 @@
 #include <QKeyEvent>
 #include <QShortcut>
 #include "videoproject.h"
-#include <QImageReader>
 #include <QCloseEvent>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -653,12 +652,22 @@ void B2Window::triggerOpenDialog() {
     handleOpenFilesDialog(QJsonValue());
 }
 
-void B2Window::sendRpcResult(const QJsonValue &id, bool ok, const QJsonValue &data, const QString &error) {
-    if (id.isUndefined() || id.isNull()) return;
+QJsonObject B2Window::buildRpcResult(const QJsonValue &id, bool ok, const QJsonValue &data,
+                                    const QString &error, const QString &errorCode) {
     QJsonObject msg{{"type", "rpcResult"}, {"id", id}, {"ok", ok}};
-    if (ok) msg["data"] = data;
-    else msg["error"] = error;
-    webview_->postJsonMessage(msg);
+    if (ok) {
+        msg["data"] = data;
+    } else {
+        msg["error"] = error;
+        if (!errorCode.isEmpty()) msg["errorCode"] = errorCode;
+    }
+    return msg;
+}
+
+void B2Window::sendRpcResult(const QJsonValue &id, bool ok, const QJsonValue &data,
+                             const QString &error, const QString &errorCode) {
+    if (id.isUndefined() || id.isNull()) return;
+    webview_->postJsonMessage(buildRpcResult(id, ok, data, error, errorCode));
 }
 
 void B2Window::pushEvent(const QString &eventName, const QJsonObject &data) {
@@ -1141,18 +1150,20 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
     if (method == "image.import") {
         try {
             const QString encoded = params.value("base64").toString();
-            if (encoded.isEmpty() || encoded.size() > ((MaxImageFileBytes + 2) / 3) * 4)
-                throw std::runtime_error(tr("无效的图像数据。").toStdString());
+            if (encoded.size() > ((MaxImageFileBytes + 2) / 3) * 4)
+                throw ImageReadError(ImageReadError::FileTooLarge);
             const auto decoded = QByteArray::fromBase64Encoding(encoded.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
-            if (!decoded)
-                throw std::runtime_error(tr("无效的图像数据。").toStdString());
+            if (!decoded || decoded.decoded.isEmpty())
+                throw ImageReadError(ImageReadError::Unreadable);
             QBuffer buffer;
             buffer.setData(decoded.decoded);
             buffer.open(QIODevice::ReadOnly);
-            const auto image = readImage(buffer);
-            auto name = QFileInfo(params.value("name").toString()).completeBaseName().trimmed().left(200);
-            appendCapturedDocument(fromImage(image, "file", name));
+            const QFileInfo file(params.value("name").toString());
+            const auto image = readImage(buffer, file.suffix().toLatin1());
+            appendCapturedDocument(fromImage(image, "file", file.completeBaseName().trimmed().left(200)));
             sendRpcResult(id, true);
+        } catch (const ImageReadError &e) {
+            sendRpcResult(id, false, {}, QString::fromUtf8(e.what()), e.code());
         } catch (const std::exception &e) {
             sendRpcResult(id, false, {}, QString::fromUtf8(e.what()));
         }
@@ -1161,50 +1172,32 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
 
     if (method == "clipboard.pasteImage") {
         try {
-            auto *clipboard = QGuiApplication::clipboard();
-            QImage image = clipboard->image();
-            const auto *mime = clipboard->mimeData();
-            if (image.isNull() && mime) {
-                auto formats = mime->formats();
-                if (formats.removeAll(QStringLiteral("image/png")))
-                    formats.prepend(QStringLiteral("image/png"));
-                for (const auto &format : formats) {
-                    const auto name = format.toLower();
-                    if (!name.startsWith("image/") && name != "png" && name != "jfif" &&
-                        name != "application/x-qt-windows-mime;value=\"png\"" &&
-                        name != "application/x-qt-windows-mime;value=\"jfif\"")
-                        continue;
-                    QBuffer buffer;
-                    buffer.setData(mime->data(format));
-                    buffer.open(QIODevice::ReadOnly);
-                    try {
-                        image = readImage(buffer);
-                        if (!image.isNull()) break;
-                    } catch (const std::exception &) {
-                        // Another clipboard format may contain a readable image.
+            const auto *mime = QGuiApplication::clipboard()->mimeData();
+            QList<Document> documents;
+            if (mime) {
+                std::exception_ptr failure;
+                const auto image = readMimeImage(*mime, failure);
+                if (!image.isNull()) {
+                    documents.append(fromImage(image, "clipboard", QStringLiteral("Clipboard")));
+                } else {
+                    for (const auto &path : mimeImagePaths(*mime)) {
+                        try {
+                            auto doc = loadDocument(path);
+                            doc.title = QFileInfo(doc.title).completeBaseName();
+                            documents.append(std::move(doc));
+                        } catch (const std::exception &) {
+                            retainImageFailure(failure, std::current_exception());
+                        }
                     }
                 }
-                if (image.isNull()) {
-                    QList<Document> documents;
-                    const auto suffixes = QImageReader::supportedImageFormats();
-                    for (const auto &url : mime->urls()) {
-                        if (!url.isLocalFile()) continue;
-                        const QFileInfo file(url.toLocalFile());
-                        if (file.isFile() && suffixes.contains(file.suffix().toLower().toLatin1()))
-                            documents.append(loadDocument(file.filePath()));
-                    }
-                    const bool pasted = !documents.isEmpty();
-                    for (auto &doc : documents) {
-                        doc.title = QFileInfo(doc.title).completeBaseName();
-                        appendCapturedDocument(std::move(doc));
-                    }
-                    sendRpcResult(id, true, QJsonObject{{"pasted", pasted}});
-                    return;
-                }
+                if (documents.isEmpty() && failure) std::rethrow_exception(failure);
             }
-            if (!image.isNull())
-                appendCapturedDocument(fromImage(image, "clipboard", QStringLiteral("Clipboard")));
-            sendRpcResult(id, true, QJsonObject{{"pasted", !image.isNull()}});
+            const bool pasted = !documents.isEmpty();
+            for (auto &doc : documents)
+                appendCapturedDocument(std::move(doc));
+            sendRpcResult(id, true, QJsonObject{{"pasted", pasted}});
+        } catch (const ImageReadError &e) {
+            sendRpcResult(id, false, {}, QString::fromUtf8(e.what()), e.code());
         } catch (const std::exception &e) {
             sendRpcResult(id, false, {}, QString::fromUtf8(e.what()));
         }

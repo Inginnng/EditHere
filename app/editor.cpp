@@ -35,7 +35,6 @@
 #include <QFrame>
 #include <QFutureWatcher>
 #include <QFocusEvent>
-#include <QImageReader>
 #include <QFontMetrics>
 #include <QSignalBlocker>
 #include <QStyle>
@@ -2714,45 +2713,52 @@ void Editor::openFile(const QString &provided) {
         : QStringList{provided};
     openFiles(paths);
 }
-bool Editor::openFiles(const QStringList &paths) {
-    if (paths.isEmpty() || !allowReplace())
+bool Editor::openFiles(const QStringList &paths, std::exception_ptr *failure) {
+    if (paths.isEmpty()) return false;
+    if (!allowReplace()) {
+        if (failure) *failure = {};
         return false;
+    }
     try {
         if (paths.size() == 1) {
             loadMedia(paths.first());
         } else {
             ImageSet set;
             set.name = tr("项目组图");
-            for (const auto &file : paths)
-                set.pages.append({uniqueId(), QFileInfo(file).completeBaseName(), loadDocument(file)});
+            for (const auto &file : paths) {
+                try {
+                    set.pages.append({uniqueId(), QFileInfo(file).completeBaseName(), loadDocument(file)});
+                } catch (const std::exception &) {
+                    if (!failure) throw;
+                    retainImageFailure(*failure, std::current_exception());
+                }
+            }
+            if (set.pages.isEmpty()) return false;
             setImageSet(std::move(set));
         }
         return true;
     } catch (const std::exception &e) {
-        showError(QString::fromUtf8(e.what()));
+        if (failure) retainImageFailure(*failure, std::current_exception());
+        else showError(QString::fromUtf8(e.what()));
         return false;
     }
 }
 void Editor::pasteImage() {
-    QImage image = QApplication::clipboard()->image();
-    if (image.isNull()) {
-        const auto *data = QApplication::clipboard()->mimeData();
-        if (!data || !data->hasUrls()) return;
-        const auto formats = QImageReader::supportedImageFormats();
-        QStringList paths;
-        for (const auto &url : data->urls()) {
-            if (!url.isLocalFile()) return;
-            const QFileInfo file(url.toLocalFile());
-            if (!file.isFile() || !formats.contains(file.suffix().toLower().toLatin1())) return;
-            paths.append(file.filePath());
-        }
-        openFiles(paths);
-        return;
-    }
+    const auto *mime = QApplication::clipboard()->mimeData();
+    if (!mime) return;
     try {
-        auto doc = fromImage(image, "clipboard", tr("剪贴板图片"));
-        if (allowReplace())
-            setDocument(std::move(doc));
+        std::exception_ptr failure;
+        const auto image = readMimeImage(*mime, failure);
+        if (!image.isNull()) {
+            auto doc = fromImage(image, "clipboard", tr("剪贴板图片"));
+            if (allowReplace()) setDocument(std::move(doc));
+            return;
+        }
+        const auto paths = mimeImagePaths(*mime);
+        if (!paths.isEmpty()) {
+            if (openFiles(paths, &failure)) return;
+        }
+        if (failure) std::rethrow_exception(failure);
     } catch (const std::exception &e) {
         showError(QString::fromUtf8(e.what()));
     }
@@ -2979,11 +2985,11 @@ void Editor::dragEnterEvent(QDragEnterEvent *e) {
     // A file being dragged in is the ordinary case; an image coming straight from
     // another program is the other one, and it is worth taking because that is what
     // "drag this picture over to annotate it" means when the picture is not a file.
-    if (e->mimeData()->hasUrls() || e->mimeData()->hasImage())
+    if (e->mimeData()->hasUrls() || hasMimeImage(*e->mimeData()))
         e->acceptProposedAction();
 }
 void Editor::dropEvent(QDropEvent *e) {
-    if (!e->mimeData()->hasUrls() && e->mimeData()->hasImage()) {
+    if (!e->mimeData()->hasUrls() && hasMimeImage(*e->mimeData())) {
         if (agentSession_) {
             toast(tr("请先完成或取消当前 AI 批注任务"));
             return;
@@ -2991,8 +2997,10 @@ void Editor::dropEvent(QDropEvent *e) {
         if (!allowReplace())
             return;
         try {
-            setDocument(fromImage(qvariant_cast<QImage>(e->mimeData()->imageData()), "drop",
-                                  tr("拖入的图片")));
+            std::exception_ptr failure;
+            const auto image = readMimeImage(*e->mimeData(), failure);
+            if (failure) std::rethrow_exception(failure);
+            setDocument(fromImage(image, "drop", tr("拖入的图片")));
             e->acceptProposedAction();
         } catch (const std::exception &error) {
             e->ignore();

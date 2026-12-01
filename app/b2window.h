@@ -90,7 +90,9 @@ class B2Window final : public QMainWindow {
     friend class StartupFlowTestAccess;
     void handleWebMessage(const QJsonObject &message);
     void sendRpcResult(const QJsonValue &id, bool ok, const QJsonValue &data = {},
-                       const QString &error = {});
+                       const QString &error = {}, const QString &errorCode = {});
+    static QJsonObject buildRpcResult(const QJsonValue &id, bool ok, const QJsonValue &data,
+                                      const QString &error, const QString &errorCode);
     void pushEvent(const QString &eventName, const QJsonObject &data);
     void pushSessionState();
     void pushAgentSessionState(const QString &reason = {});

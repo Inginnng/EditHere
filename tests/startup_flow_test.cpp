@@ -56,6 +56,9 @@ class StartupFlowTestAccess {
     static QJsonObject snapshot(B2Window &window) {
         return {{"generation", window.workspaceGeneration_}, {"pages", window.buildPagesJson()}};
     }
+    static QJsonObject rpcResult(bool ok, const QJsonValue &data, const QString &message, const QString &code) {
+        return B2Window::buildRpcResult(12, ok, data, message, code);
+    }
     static void rpc(B2Window &window, QString method, QJsonObject params = {}) {
         window.handleWebMessage({{"type", "rpc"}, {"id", 1}, {"method", method}, {"params", params}});
     }
@@ -1224,6 +1227,16 @@ class StartupFlowTests : public QObject {
         }
     }
 
+    void imageRpcResultCarriesOptionalErrorCode() {
+        const QJsonObject data{{"pasted", true}};
+        const auto success = StartupFlowTestAccess::rpcResult(true, data, "unused", "unused");
+        QCOMPARE(success, (QJsonObject{{"type", "rpcResult"}, {"id", 12}, {"ok", true}, {"data", data}}));
+        const auto failure = StartupFlowTestAccess::rpcResult(false, data, "unreadable", "image_unreadable");
+        QCOMPARE(failure, (QJsonObject{{"type", "rpcResult"}, {"id", 12}, {"ok", false},
+                                      {"error", "unreadable"}, {"errorCode", "image_unreadable"}}));
+        QVERIFY(!StartupFlowTestAccess::rpcResult(false, {}, "other error", {}).contains("errorCode"));
+    }
+
     void workbenchImportsClipboardFormatsAndDroppedImageBytes() {
         if (QGuiApplication::platformName() != "offscreen") QSKIP("Uses an isolated test clipboard.");
         QTemporaryDir fixture;
@@ -1260,7 +1273,7 @@ class StartupFlowTests : public QObject {
         StartupFlowTestAccess::rpc(window, "clipboard.copyImage", {{"pngBase64", encoded}});
         QCOMPARE(clipboard->mimeData()->data("image/png"), pngBytes);
         QVERIFY(!clipboard->image().isNull());
-        StartupFlowTestAccess::rpc(window, "image.import", {{"base64", encoded}, {"name", "拖入图片.png"}});
+        StartupFlowTestAccess::rpc(window, "image.import", {{"base64", encoded}, {"name", "拖入图片.jpg"}});
         QCOMPARE(pages.size(), 4);
         QCOMPARE(pages.last().name, QString("拖入图片"));
         for (const auto &page : pages) {
@@ -1295,6 +1308,83 @@ class StartupFlowTests : public QObject {
             QCOMPARE(pages.size(), count + 1);
             QCOMPARE(pages.last().document.image.size(), image.size());
         }
+        auto *alternate = new QMimeData;
+        alternate->setData("image/png", QByteArray("broken PNG"));
+        alternate->setData("image/jpeg", jpegBytes);
+        clipboard->setMimeData(alternate);
+        const auto beforeAlternate = pages.size();
+        StartupFlowTestAccess::rpc(window, "clipboard.pasteImage");
+        QCOMPARE(pages.size(), beforeAlternate + 1);
+        QCOMPARE(pages.last().document.image.size(), image.size());
+        QCOMPARE(pages.last().name, QString("Clipboard 7"));
+        QCOMPARE(pages.last().document.title, pages.last().name);
+
+        auto *remote = new QMimeData;
+        remote->setUrls({QUrl("https://example.invalid/not-local.png")});
+        clipboard->setMimeData(remote);
+        StartupFlowTestAccess::rpc(window, "clipboard.pasteImage");
+        QCOMPARE(pages.size(), beforeAlternate + 1);
+        auto *broken = new QMimeData;
+        broken->setData("image/png", QByteArray("broken PNG"));
+        clipboard->setMimeData(broken);
+        StartupFlowTestAccess::rpc(window, "clipboard.pasteImage");
+        QCOMPARE(pages.size(), beforeAlternate + 1);
+
+        class SyntheticImageMime : public QMimeData {
+        public:
+            explicit SyntheticImageMime(const QImage &image) { setImageData(image); }
+            mutable int imageReads = 0;
+        protected:
+            QVariant retrieveData(const QString &format, QMetaType type) const override {
+                if (format == "application/x-qt-image") ++imageReads;
+                return QMimeData::retrieveData(format, type);
+            }
+        };
+
+        auto *fileLimited = new SyntheticImageMime(image);
+        auto padded = pngBytes;
+        padded.resize(MaxImageFileBytes + 1, '\0');
+        fileLimited->setData("image/png", padded);
+        clipboard->setMimeData(fileLimited);
+        StartupFlowTestAccess::rpc(window, "clipboard.pasteImage");
+        QCOMPARE(fileLimited->imageReads, 0);
+        QCOMPARE(pages.size(), beforeAlternate + 1);
+        std::exception_ptr failure;
+        QVERIFY(readMimeImage(*fileLimited, failure).isNull());
+        QVERIFY(failure);
+        try {
+            std::rethrow_exception(failure);
+        } catch (const ImageReadError &error) {
+            QCOMPARE(error.code(), QString("image_file_too_large"));
+        }
+
+        auto *sizeLimited = new SyntheticImageMime(image);
+        sizeLimited->setData("image/png", encodePng(tall));
+        clipboard->setMimeData(sizeLimited);
+        StartupFlowTestAccess::rpc(window, "clipboard.pasteImage");
+        QCOMPARE(sizeLimited->imageReads, 0);
+        QCOMPARE(pages.size(), beforeAlternate + 1);
+        QVERIFY(readMimeImage(*sizeLimited, failure).isNull());
+        QVERIFY(failure);
+        try {
+            std::rethrow_exception(failure);
+        } catch (const ImageReadError &error) {
+            QCOMPARE(error.code(), QString("image_dimensions_exceeded"));
+        }
+
+        sizeLimited->setData("PNG", pngBytes);
+        StartupFlowTestAccess::rpc(window, "clipboard.pasteImage");
+        QCOMPARE(sizeLimited->imageReads, 0);
+        QCOMPARE(pages.size(), beforeAlternate + 2);
+        QCOMPARE(pages.last().document.image, image.convertToFormat(QImage::Format_ARGB32));
+
+        sizeLimited->removeFormat("PNG");
+        sizeLimited->setUrls({QUrl::fromLocalFile(path)});
+        StartupFlowTestAccess::rpc(window, "clipboard.pasteImage");
+        QCOMPARE(sizeLimited->imageReads, 0);
+        QCOMPARE(pages.size(), beforeAlternate + 3);
+        QCOMPARE(pages.last().name, QFileInfo(path).completeBaseName() + " 2");
+        clipboard->clear();
     }
 
     void workbenchExportCopiesTheAdvertisedPayloadAndPersistsDefault() {

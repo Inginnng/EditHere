@@ -407,11 +407,6 @@
         <translation>Could not encode the image</translation>
     </message>
     <message>
-        <location filename="../model.cpp" line="133"/>
-        <source>图片过大或无法读取，最多支持 3200 万像素</source>
-        <translation>The image is too large or unreadable; up to 32 megapixels are supported</translation>
-    </message>
-    <message>
         <location filename="../model.cpp" line="150"/>
         <location filename="../model.cpp" line="1266"/>
         <source>识别文字字段不正确</source>
@@ -933,9 +928,16 @@
         <translation>An image file cannot exceed 48 MB</translation>
     </message>
     <message>
-        <location filename="../model.cpp" line="1862"/>
-        <source>图片尺寸超出限制</source>
-        <translation>Image size exceeds the limit</translation>
+        <source>不支持或无法识别的图片格式</source>
+        <translation>Unsupported or unrecognized image format.</translation>
+    </message>
+    <message>
+        <source>图片损坏或无法读取</source>
+        <translation>The image is damaged or could not be read.</translation>
+    </message>
+    <message>
+        <source>图片尺寸超出限制（最多 3200 万像素，单边最多 32767 像素）</source>
+        <translation>Image dimensions exceed the limit (up to 32 million pixels and 32,767 pixels per side).</translation>
     </message>
     <message>
         <location filename="../model.cpp" line="1866"/>
