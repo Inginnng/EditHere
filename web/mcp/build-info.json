@@ -101,7 +101,7 @@
   },
   "artifacts": {
     "web/EditHere.mcp.html": "d9bff17c282d384f353071b5aedefce5cc9e17f6de9f84c48f215721211ceda9",
-    "web/mcp/server.bundle.cjs": "f7933ae32a846852188e5a727744615b02bc2b854d1b1d804d22680dc45b8813",
+    "web/mcp/server.bundle.cjs": "c29326f80324f06f3e884a3a965a5378773f827ebd219d4296b17d09cdc7b1a1",
     "web/MCP-THIRD-PARTY-NOTICES.md": "507ce6aa295ec02125d556f2f1f7ee64790f79bba46b777e42931ddbfada6692"
   }
 }
