@@ -4,11 +4,9 @@
 #   powershell -File scripts/push-mirrors.ps1 -AllBranches      # 推送全部分支 + 标签
 #   powershell -File scripts/push-mirrors.ps1 -DryRun           # 只演练，不真正写入
 #   powershell -File scripts/push-mirrors.ps1 -ForceTags        # 覆盖远端指向不同的标签
-#   powershell -File scripts/push-mirrors.ps1 -Targets gitee,atomgit  # 指定远程；AtomGit 只读会失败
+#   powershell -File scripts/push-mirrors.ps1 -Targets gitee,atomgit  # 指定远程
 #
-# AtomGit 上的仓库是从 GitHub 拉取的只读镜像仓库，不接受推送（服务端返回
-# "the repository is an image repository"）。它的内容由 AtomGit 自己跟随 GitHub，
-# 不需要也不能由本地推送，因此默认只推 Gitee。
+# 默认只推 Gitee。AtomGit 的标准同步入口是 GitHub Actions 的 Push to AtomGit。
 param(
     [string[]]$Targets = @('gitee'),
     [string]$Branch,

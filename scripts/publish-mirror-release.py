@@ -290,6 +290,8 @@ def main() -> int:
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--meta", type=Path, required=True)
     parser.add_argument("--targets", default="atomgit,gitee", choices=("atomgit,gitee", "atomgit", "gitee"))
+    parser.add_argument("--push-atomgit-tag", action="store_true",
+                        help="从 GitHub 推送版本标签到 AtomGit 后发布")
     parser.add_argument("--no-latest", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
@@ -316,10 +318,13 @@ def main() -> int:
     targets = args.targets.split(",")
     if "atomgit" in targets:
         try:
+            if args.push_atomgit_tag:
+                script = Path(__file__).with_name("push-atomgit-ref.sh")
+                subprocess.run(["bash", str(script), f"refs/tags/{tag}", commit], check=True)
             wait_for_mirror_tag(f"https://atomgit.com/{ATOMGIT_REPO}.git", tag, commit)
             publish_atomgit(meta, files, os.environ.get("ATOMGIT_TOKEN", "").strip(), commit, mark_latest)
             atomgit_verified = True
-        except (HttpError, ValueError) as error:
+        except (HttpError, ValueError, OSError, subprocess.CalledProcessError) as error:
             print(f"AtomGit 发布未完成：{error}", file=sys.stderr)
             failures.append("AtomGit")
     if "gitee" in targets:

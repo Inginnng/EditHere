@@ -479,6 +479,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Extract version from tag
@@ -521,4 +522,5 @@ jobs:
         run: |
           python3 scripts/publish-mirror-release.py \
             --assets mirror-assets \
-            --meta mirror-release.json
+            --meta mirror-release.json \
+            --push-atomgit-tag

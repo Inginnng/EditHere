@@ -5,11 +5,9 @@
 #   ALL_BRANCHES=1 scripts/push-mirrors.sh   # 推送全部分支 + 标签
 #   DRY_RUN=1 scripts/push-mirrors.sh        # 只演练，不真正写入
 #   FORCE_TAGS=1 scripts/push-mirrors.sh     # 覆盖远端已存在但指向不同的标签
-#   scripts/push-mirrors.sh gitee atomgit    # 指定远程；AtomGit 是只读镜像，会失败
+#   scripts/push-mirrors.sh gitee atomgit    # 指定远程
 #
-# AtomGit 上的仓库是从 GitHub 拉取的只读镜像仓库，不接受推送（服务端返回
-# "the repository is an image repository"）。它的内容由 AtomGit 自己跟随 GitHub，
-# 不需要也不能由本地推送，因此默认只推 Gitee。
+# 默认只推 Gitee。AtomGit 的标准同步入口是 GitHub Actions 的 Push to AtomGit。
 set -uo pipefail
 
 root="$(git rev-parse --show-toplevel 2>/dev/null)" || {
