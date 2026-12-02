@@ -36,7 +36,7 @@ GitHub 是唯一的上游，Gitee 与 AtomGit 只是镜像，但两者的机制�
 | `gitee` | `gitee.com/InnGing/EditHere` | SSH，别名 `gitee-edithere`，仓库**部署公钥**（需勾选推送权限），需本地手动推 |
 | `atomgit` | `atomgit.com/Inginnng/EditHere` | 由 GitHub Actions 主动推送 |
 
-在 GitHub 的 **Actions → Push to AtomGit → Run workflow** 选择分支，或执行 `gh workflow run push-to-atomgit.yml --ref codex/native`。可用 `-f ref=refs/tags/v0.14.11` 指定标签。发布工作流会在上传 AtomGit 附件前推送版本标签。
+推送到 GitHub 的默认分支 **codex/native** 后，GitHub Actions 会自动更新 AtomGit 上的同名分支。在 GitHub 的 **Actions → Push to AtomGit → Run workflow** 选择分支，或执行 `gh workflow run push-to-atomgit.yml --ref codex/native`。可用 `-f ref=refs/tags/v0.14.11` 指定标签。发布工作流会在上传 AtomGit 附件前推送版本标签。
 
 Gitee 推送走一把专用密钥 `~/.ssh/id_ed25519_edithere`，`~/.ssh/config` 里的 `gitee-edithere` 别名把它绑定到 Gitee，不影响原有的 GitHub/Gitee 个人密钥。部署公钥与账号公钥各自只能登记一处，这把密钥不要在其他仓库复用。
 
