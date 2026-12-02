@@ -1,6 +1,8 @@
 name: Push to AtomGit
 
 on:
+  push:
+    branches: [codex/native]
   workflow_dispatch:
     inputs:
       ref:
@@ -11,12 +13,16 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: atomgit-ref-${{ inputs.ref || github.ref }}
+  cancel-in-progress: false
+
 jobs:
   push:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
           persist-credentials: false

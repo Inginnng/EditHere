@@ -36,7 +36,7 @@ GitHub is the only upstream. Gitee and AtomGit are mirrors, but they work in dif
 | `gitee` | `gitee.com/InnGing/EditHere` | SSH, host alias `gitee-edithere`, repository **deploy key** (push access must be enabled), pushed manually from here |
 | `atomgit` | `atomgit.com/Inginnng/EditHere` | Pushed by GitHub Actions |
 
-Select a branch under **Actions → Push to AtomGit → Run workflow**, or run `gh workflow run push-to-atomgit.yml --ref codex/native`. To push a tag, pass `-f ref=refs/tags/v0.14.11`. The release workflow pushes the release tag before uploading AtomGit assets.
+Pushes to the **codex/native** default branch automatically update the same branch on AtomGit. Select a branch under **Actions → Push to AtomGit → Run workflow**, or run `gh workflow run push-to-atomgit.yml --ref codex/native`. To push a tag, pass `-f ref=refs/tags/v0.14.11`. The release workflow pushes the release tag before uploading AtomGit assets.
 
 Gitee pushes use a dedicated key, `~/.ssh/id_ed25519_edithere`, bound to Gitee by the `gitee-edithere` alias in `~/.ssh/config`, leaving existing GitHub/Gitee personal keys untouched. A deploy key and an account key can each be registered only once, so do not reuse this key for other repositories.
 
