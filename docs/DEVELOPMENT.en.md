@@ -34,9 +34,9 @@ GitHub is the only upstream. Gitee and AtomGit are mirrors, but they work in dif
 | --- | --- | --- |
 | `origin` | `github.com/Inginnng/EditHere` | HTTPS, credentials provided by `gh`, the only upstream |
 | `gitee` | `gitee.com/InnGing/EditHere` | SSH, host alias `gitee-edithere`, repository **deploy key** (push access must be enabled), pushed manually from here |
-| `atomgit` | `atomgit.com/Inginnng/EditHere` | **Read-only mirror repository**, pulled by AtomGit from GitHub; local pushes are rejected |
+| `atomgit` | `atomgit.com/Inginnng/EditHere` | Pushed by GitHub Actions |
 
-The AtomGit repository is an "image repository": `git push` is refused with `This operation is not allowed because the repository is an image repository`. It follows GitHub, so it catches up on its own once `origin` moves. Local pushes are neither needed nor possible, and the script targets `gitee` only by default.
+Select a branch under **Actions → Push to AtomGit → Run workflow**, or run `gh workflow run push-to-atomgit.yml --ref codex/native`. To push a tag, pass `-f ref=refs/tags/v0.14.11`. The release workflow pushes the release tag before uploading AtomGit assets.
 
 Gitee pushes use a dedicated key, `~/.ssh/id_ed25519_edithere`, bound to Gitee by the `gitee-edithere` alias in `~/.ssh/config`, leaving existing GitHub/Gitee personal keys untouched. A deploy key and an account key can each be registered only once, so do not reuse this key for other repositories.
 
@@ -65,7 +65,7 @@ Two repository secrets are required (Settings → Secrets and variables → Acti
 
 | Secret | Purpose | Where to create it |
 | --- | --- | --- |
-| `ATOMGIT_TOKEN` | Create the AtomGit release and upload its assets | atomgit.com → avatar → security settings → access tokens, with repository write scope (repo / projects) |
+| `ATOMGIT_TOKEN` | Push Git refs, create the AtomGit release and upload its assets | atomgit.com → avatar → security settings → access tokens, with repository write scope (repo / projects) |
 | `GITEE_TOKEN` | Create the Gitee release and upload its assets | gitee.com → settings → security settings → personal access tokens, scope `projects` |
 
 A missing secret skips that site with one line of output and leaves the other alone; a site that actually fails makes the job exit non-zero so the broken release is visible.

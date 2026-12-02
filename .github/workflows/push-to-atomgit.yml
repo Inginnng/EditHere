@@ -1,0 +1,28 @@
+name: Push to AtomGit
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "GitHub branch or tag ref (e.g. refs/tags/v0.14.11). Defaults to the selected branch."
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Push selected GitHub ref
+        env:
+          SOURCE_REF: ${{ inputs.ref || github.ref }}
+          ATOMGIT_TOKEN: ${{ secrets.ATOMGIT_TOKEN }}
+        run: bash scripts/push-atomgit-ref.sh "$SOURCE_REF"

@@ -34,9 +34,9 @@ GitHub 是唯一的上游，Gitee 与 AtomGit 只是镜像，但两者的机制�
 | --- | --- | --- |
 | `origin` | `github.com/Inginnng/EditHere` | HTTPS，凭据由 `gh` 提供，唯一上游 |
 | `gitee` | `gitee.com/InnGing/EditHere` | SSH，别名 `gitee-edithere`，仓库**部署公钥**（需勾选推送权限），需本地手动推 |
-| `atomgit` | `atomgit.com/Inginnng/EditHere` | **只读镜像仓库**，由 AtomGit 自己从 GitHub 拉取，本地推不进去 |
+| `atomgit` | `atomgit.com/Inginnng/EditHere` | 由 GitHub Actions 主动推送 |
 
-AtomGit 那个仓库是「镜像仓库」，`git push` 会被服务端拒绝并返回 `This operation is not allowed because the repository is an image repository`。它跟随 GitHub，所以 `origin` 更新后它会自己同步，本地无需也不该向它推送；脚本默认只推 `gitee`。
+在 GitHub 的 **Actions → Push to AtomGit → Run workflow** 选择分支，或执行 `gh workflow run push-to-atomgit.yml --ref codex/native`。可用 `-f ref=refs/tags/v0.14.11` 指定标签。发布工作流会在上传 AtomGit 附件前推送版本标签。
 
 Gitee 推送走一把专用密钥 `~/.ssh/id_ed25519_edithere`，`~/.ssh/config` 里的 `gitee-edithere` 别名把它绑定到 Gitee，不影响原有的 GitHub/Gitee 个人密钥。部署公钥与账号公钥各自只能登记一处，这把密钥不要在其他仓库复用。
 
@@ -65,7 +65,7 @@ Windows 上用 `powershell -File scripts/push-mirrors.ps1`，参数为 `-AllBran
 
 | Secret | 用途 | 申请位置 |
 | --- | --- | --- |
-| `ATOMGIT_TOKEN` | 创建 AtomGit 发行版并上传附件 | atomgit.com → 头像 → 安全设置 → 访问令牌，勾选仓库写权限（repo / projects） |
+| `ATOMGIT_TOKEN` | 推送 Git 引用、创建 AtomGit 发行版并上传附件 | atomgit.com → 头像 → 安全设置 → 访问令牌，勾选仓库写权限（repo / projects） |
 | `GITEE_TOKEN` | 创建 Gitee 发行版并上传附件 | gitee.com → 设置 → 安全设置 → 私人令牌，勾选 `projects` |
 
 缺哪个 secret 就跳过哪个站点并打印一行说明，不影响另一个；站点真的失败时作业以非零码退出，让这次发版可见地失败。
