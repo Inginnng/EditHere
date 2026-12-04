@@ -53,6 +53,7 @@ namespace h2d {
 class StartupFlowTestAccess {
   public:
     static const auto &pages(const B2Window &window) { return window.pages_; }
+    static const auto &activePage(const B2Window &window) { return window.activePageId_; }
     static QJsonObject snapshot(B2Window &window) {
         return {{"generation", window.workspaceGeneration_}, {"pages", window.buildPagesJson()}};
     }
@@ -1500,6 +1501,121 @@ class StartupFlowTests : public QObject {
         const auto objects = exportFeedback(doc).value("objects").toArray();
         QCOMPARE(objects.size(), 1);
         QCOMPARE(objects.first().toObject().value("children").toArray().size(), 1);
+    }
+
+    void liveWorkbenchSavesAndReopensPageFavorites() {
+#ifdef Q_OS_WIN
+        if (QGuiApplication::platformName() != "windows" || !WebView2Host::runtimeAvailable())
+            QSKIP("Requires the native Windows platform and WebView2 Runtime");
+
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        const char profileSetting[] = "WEBVIEW2_USER_DATA_FOLDER";
+        const auto originalProfile = qgetenv(profileSetting);
+        QVERIFY(qputenv(profileSetting, fixture.filePath("profile").toLocal8Bit()));
+        const auto restoreProfile = qScopeGuard([&] {
+            if (originalProfile.isNull()) qunsetenv(profileSetting);
+            else qputenv(profileSetting, originalProfile);
+        });
+        auto settings = quietSettings();
+        settings.autoSyncSkills = false;
+        B2Window window(settings, fixture.filePath("settings.ini"));
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        auto *host = window.findChild<WebView2Host *>();
+        QVERIFY(host);
+        bool jsReady = false;
+        QJsonObject jsSnapshot;
+        connect(host, &WebView2Host::messageReceived, &window, [&](const QJsonObject &message) {
+            const auto method = message["method"].toString();
+            if (method == "ai.getState") jsReady = true;
+            if (method == "workspace.snapshot") {
+                const auto params = message["params"].toObject();
+                if (params["request"] == "favorite-test") jsSnapshot = params["payload"].toObject();
+            }
+        });
+        const auto save = [&](const QString &file, const QJsonObject &payload) {
+            QTimer::singleShot(0, &window, [&] {
+                if (auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget())) {
+                    dialog->selectFile(file);
+                    QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
+                }
+            });
+            StartupFlowTestAccess::rpc(window, "file.saveProject", {{"payload", payload}});
+            return QFileInfo::exists(file);
+        };
+        auto rpc = [&](const QString &method, const QString &id, QJsonValue favorite = {}) {
+            StartupFlowTestAccess::rpc(window, method, {{"pageId", id}, {"favorite", favorite}});
+        };
+        QImage image(960, 480, QImage::Format_RGB32);
+        image.fill(Qt::yellow);
+        for (int y = 40; y < 120; ++y)
+            for (int x = 20; x < 100; ++x) image.setPixelColor(x, y, QColor("#804020"));
+        const auto input = fixture.filePath("source.png");
+        QVERIFY(image.save(input));
+        QVERIFY(window.openMediaPath(input));
+        QTRY_VERIFY_WITH_TIMEOUT(jsReady, 10000);
+        const auto &pages = StartupFlowTestAccess::pages(window);
+        QVERIFY(!window.hasUnsavedChanges());
+        const QString firstId = pages.first().id;
+        auto stale = StartupFlowTestAccess::snapshot(window);
+        rpc("page.favorite", firstId, QStringLiteral("true"));
+        rpc("page.favorite", "missing", true);
+        rpc("page.favorite", firstId, false);
+        QVERIFY(!window.hasUnsavedChanges());
+        rpc("page.favorite", firstId, true);
+        QVERIFY(window.hasUnsavedChanges());
+        host->postJsonMessage({{"type", "event"}, {"event", "workspace.requestSnapshot"},
+                               {"data", QJsonObject{{"request", "favorite-test"}}}});
+        QTRY_VERIFY_WITH_TIMEOUT(!jsSnapshot.isEmpty(), 5000);
+        QVERIFY(jsSnapshot["pages"].toArray().first().toObject()["favorite"].toBool());
+
+        auto projected = image;
+        for (int y = 92; y < 101; ++y)
+            for (int x = 58; x < 67; ++x) projected.setPixelColor(x, y, Qt::red);
+        const auto rect = [](double x, double y) {
+            return QJsonObject{{"x1", x}, {"y1", y}, {"x2", x + 80}, {"y2", y + 80}};
+        };
+        auto stalePage = stale["pages"].toArray().first().toObject();
+        stalePage["redactedPngBase64"] = QString::fromLatin1(encodePng(projected).toBase64());
+        stalePage["blocks"] = QJsonArray{QJsonObject{{"source", rect(20, 40)}, {"dest", rect(220.25, 40)}}};
+        stale["pages"] = QJsonArray{stalePage};
+        StartupFlowTestAccess::rpc(window, "clipboard.copyImage", {{"page", stalePage}});
+        const auto preview = QGuiApplication::clipboard()->image();
+        QVERIFY(!preview.isNull());
+        QCOMPARE(preview.pixelColor(286, 120), QColor(Qt::red));
+        const auto single = fixture.filePath("single.edithere");
+        QVERIFY(save(single, stale));
+        const auto document = loadDocument(single);
+        QVERIFY(document.favorite && document.layout);
+        QCOMPARE(document.image.pixelColor(62, 96), QColor(Qt::red));
+        QCOMPARE(document.image.pixelColor(262, 96), QColor(Qt::yellow));
+        QCOMPARE(layoutMovements(*document.layout).first().destination.x(), 220.25);
+        QCOMPARE(renderLayout(document.image, *document.layout).pixelColor(262, 96), QColor(Qt::red));
+        rpc("page.favorite", firstId, true);
+        QVERIFY(!window.hasUnsavedChanges());
+        QVERIFY(window.openMediaPath(single));
+        QVERIFY(pages.first().document.favorite);
+
+        window.openCapturedDocument(fromImage(image, "file", "Second"));
+        const auto secondId = pages.last().id;
+        const auto sets = fixture.filePath("group.edithere");
+        QVERIFY(save(sets, StartupFlowTestAccess::snapshot(window)));
+        QVERIFY(window.openMediaPath(sets));
+        QCOMPARE(StartupFlowTestAccess::activePage(window), pages.first().id);
+        QVERIFY(pages.first().document.favorite);
+        rpc("page.select", secondId);
+        rpc("page.favorite", pages.first().id, false);
+        QCOMPARE(StartupFlowTestAccess::activePage(window), secondId);
+        rpc("page.remove", secondId);
+        const auto onePageSet = fixture.filePath("group-one.edithere");
+        QVERIFY(save(onePageSet, StartupFlowTestAccess::snapshot(window)));
+        QVERIFY(isImageSetFile(onePageSet));
+        QVERIFY(window.openMediaPath(onePageSet));
+        QCOMPARE(pages.size(), 1);
+        QVERIFY(!pages.first().document.favorite);
+#else
+        QSKIP("Requires the native Windows platform and WebView2 Runtime");
+#endif
     }
 
     void workbenchRenamesAndReordersWithoutReplacingPages() {

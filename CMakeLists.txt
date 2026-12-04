@@ -492,7 +492,8 @@ if(WIN32)
   if(TARGET edithere_sync_b2_ui)
     add_dependencies(startup_flow_tests edithere_sync_b2_ui)
     add_test(NAME windows-capture-workbench COMMAND startup_flow_tests -platform windows
-      windowsCaptureHandsSelectionToLiveWorkbench -o "${CMAKE_CURRENT_BINARY_DIR}/windows-capture-workbench-test.log,txt")
+      windowsCaptureHandsSelectionToLiveWorkbench liveWorkbenchSavesAndReopensPageFavorites
+      -o "${CMAKE_CURRENT_BINARY_DIR}/windows-capture-workbench-test.log,txt")
     set_tests_properties(windows-capture-workbench PROPERTIES TIMEOUT 35)
   endif()
   qt_add_executable(platform_tests tests/platform_test.cpp)

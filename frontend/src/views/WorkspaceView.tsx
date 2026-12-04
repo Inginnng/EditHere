@@ -3,7 +3,7 @@ import type { WorkspaceExportAction } from '../bridge/types';
 import { createPortal } from 'react-dom';
 import { useI18n } from '../i18n';
 import { canHandleShortcut, createShortcutMatcher, TEXT_INPUT_SELECTOR } from '../utils/shortcuts';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import * as Tabs from '@radix-ui/react-tabs';
@@ -46,6 +46,7 @@ import {
   ShieldOkIcon,
   ShowIcon,
   SmartSelectIcon,
+  StarIcon,
   UndoIcon,
   VideoIcon,
 } from '../components/AppIcons';
@@ -54,7 +55,6 @@ import { SceneArtwork } from '../components/DemoScenes';
 import {
   buildFeedbackPayload,
   initialVideoMarkers,
-  isBlockTransformed,
 } from '../bridge/mockBridge';
 import type {
   AnnotationItem,
@@ -69,14 +69,18 @@ import type {
 } from '../bridge/types';
 import {
   attachRedactedPagesToPayload,
-  composeBaseWithEditsToPng,
+  composePageLayers,
+  createRedactedSource,
   composePageToPng,
   cropPageBitmap,
-  drawMosaicsOnContext,
+  paintExplodedComposite,
+  paintResult,
+  rectsIntersect,
   loadBitmapForPage,
   sampleLoupeGrid,
   strokeToSvgPath,
 } from '../utils/canvasCompose';
+import { blockAtPoint, hasBlockTransform, isBlockTransformed, resolveAnnotationRect } from '../utils/workspaceGeometry';
 import { detectImageRegions } from '../utils/regionDetector';
 
 type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
@@ -113,16 +117,18 @@ interface ExplodeDragSession {
   handle?: ResizeHandle;
   blockId: string;
   pageId: string;
+  pointerId: number;
+  capture: HTMLElement;
   startClientX: number;
   startClientY: number;
   origDest: PixelRect;
+  dest: PixelRect;
   source: PixelRect;
   pageW: number;
   pageH: number;
   scaleX: number;
   scaleY: number;
   snapshot: GalleryPage[];
-  moved: boolean;
 }
 
 interface AnnotationDragSession {
@@ -179,6 +185,7 @@ interface WorkspaceViewProps {
   onClose: () => void;
   onSelectPage: (pageId: string) => void;
   onRemovePage: (pageId: string) => Promise<boolean>;
+  onFavoritePage: (pageId: string, favorite: boolean) => Promise<void>;
   onChangePage: (pageId: string, change: { name: string } | { offset: -1 | 1 }) => Promise<void>;
   prepareWorkspaceSnapshot: (media: HTMLElement | null) => Promise<
     Awaited<ReturnType<typeof attachRedactedPagesToPayload>> & { generation: number; changedSinceSnapshot: boolean }
@@ -191,6 +198,59 @@ interface WorkspaceViewProps {
   onViewShortcut: (event: KeyboardEvent) => void;
   onAnalyze: () => void;
   onToast: (message: string) => void;
+}
+
+function sameRect(a: PixelRect, b: PixelRect) {
+  return a.x1 === b.x1 && a.y1 === b.y1 && a.x2 === b.x2 && a.y2 === b.y2;
+}
+
+function moveBlock(page: GalleryPage, block: ExplodeBlock, dest: PixelRect, originalNotes: AnnotationItem[]) {
+  const { source, dest: from } = block;
+  const dx = dest.x1 - source.x1;
+  const dy = dest.y1 - source.y1;
+  const scaleX = (dest.x2 - dest.x1) / (source.x2 - source.x1);
+  const scaleY = (dest.y2 - dest.y1) / (source.y2 - source.y1);
+  const movement = hasBlockTransform(source, dest) ? { source, rect: dest, dx, dy, scaleX, scaleY } : undefined;
+  const moveNoteId = 'move-' + block.id;
+  const originalLinked = originalNotes.filter((note) => note.blockId === block.id);
+  const touched = new Set<string>();
+  const updateLinked = (note: AnnotationItem): AnnotationItem[] => {
+    touched.add(note.id);
+    if (!movement && !note.text.trim()) return [];
+    return [{ ...note, rect: dest, movement, blockId: movement ? block.id : undefined }];
+  };
+  const annotations = page.annotations.flatMap((note): AnnotationItem[] => {
+    if (note.blockId === block.id || originalLinked.some((link) => link.id === note.id)) return updateLinked(note);
+    if (note.parent?.confirmed && sameRect(note.parent.source, source)) {
+      const rect = originalNotes.find((original) => original.id === note.id)?.rect;
+      if (rect) {
+        const x = (value: number) => dest.x1 + (value - from.x1) * (dest.x2 - dest.x1) / (from.x2 - from.x1);
+        const y = (value: number) => dest.y1 + (value - from.y1) * (dest.y2 - dest.y1) / (from.y2 - from.y1);
+        return [{ ...note, rect: { x1: x(rect.x1), y1: y(rect.y1), x2: x(rect.x2), y2: y(rect.y2) } }];
+      }
+    }
+    return [note];
+  });
+  if (movement) {
+    for (const note of originalLinked) {
+      if (!touched.has(note.id)) annotations.push(...updateLinked(note));
+    }
+    if (!annotations.some((note) => note.blockId === block.id)) {
+      annotations.push({ id: moveNoteId, number: annotations.reduce((max, note) => Math.max(max, note.number), 0) + 1,
+        kind: 'region', text: '', blockId: block.id, rect: dest, movement });
+    }
+  }
+  return { ...page, blocks: page.blocks.map((item) => item.id === block.id ? { ...item, dest } : item), annotations };
+}
+
+function restoreCanvasStates(current: GalleryPage[], snapshot: GalleryPage[]) {
+  const byId = new Map(snapshot.map((page) => [page.id, page]));
+  return current.map((page) => {
+    const saved = byId.get(page.id);
+    if (!saved) return page;
+    const { width, height, imageUrl, sceneId, blocks, annotations, mosaics, brushStrokes } = saved;
+    return { ...page, width, height, imageUrl, sceneId, blocks, annotations, mosaics, brushStrokes };
+  });
 }
 
 function noteParent(rect: PixelRect, blocks: ExplodeBlock[]): AnnotationItem['parent'] {
@@ -251,6 +311,7 @@ export default function WorkspaceView({
   onClose,
   onSelectPage,
   onRemovePage,
+  onFavoritePage,
   onChangePage,
   prepareWorkspaceSnapshot,
   onUpdatePages,
@@ -277,6 +338,14 @@ export default function WorkspaceView({
   const removeTriggerRef = useRef<HTMLButtonElement | null>(null);
   const removeCancelRef = useRef<HTMLButtonElement>(null);
   const addPageTriggerRef = useRef<HTMLButtonElement>(null);
+  const favoriteFocusRef = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    const button = favoriteFocusRef.current;
+    favoriteFocusRef.current = null;
+    if (!button?.isConnected || (document.activeElement !== document.body && document.activeElement !== button)) return;
+    button.focus({ preventScroll: true });
+    button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [pages]);
   const confirmRemovePage = async () => {
     if (!removePageTarget || removingPage) return;
     setRemovingPage(true);
@@ -349,8 +418,8 @@ export default function WorkspaceView({
   // Draft box / mosaic draw / manual Explode cut-draw state
   const [draftBox, setDraftBox] = useState<PixelRect | null>(null);
   const [manualCutBox, setManualCutBox] = useState<PixelRect | null>(null);
-  const drawStartRef = useRef<{ x: number; y: number } | null>(null);
-  const manualCutStartRef = useRef<{ x: number; y: number } | null>(null);
+  const drawStartRef = useRef<PixelPoint | null>(null);
+  const manualCutStartRef = useRef<(PixelPoint & { pointerId: number }) | null>(null);
 
   // Undo / Redo stacks
   const undoStackRef = useRef<GalleryPage[][]>([]);
@@ -384,7 +453,17 @@ export default function WorkspaceView({
   const inspectorRef = useRef<HTMLDivElement>(null);
   const artboardRef = useRef<HTMLDivElement>(null);
   const artboardMediaRef = useRef<HTMLDivElement>(null);
-  const mosaicCanvasRef = useRef<HTMLCanvasElement>(null);
+  const resultCanvasRef = useRef<HTMLCanvasElement>(null);
+  const compositionRef = useRef<{
+    bitmap: HTMLImageElement;
+    source: HTMLCanvasElement;
+    composite: HTMLCanvasElement;
+    blocks: ExplodeBlock[];
+    preMosaics: MosaicRegion[];
+    preStrokes: BrushStroke[];
+    postMosaics: MosaicRegion[];
+    postStrokes: BrushStroke[];
+  } | null>(null);
   const sourceBitmapRef = useRef<HTMLImageElement | null>(null);
   const [bitmapReadyTick, setBitmapReadyTick] = useState(0);
 
@@ -527,33 +606,49 @@ export default function WorkspaceView({
     setHistoryTick((t) => t + 1);
   };
 
+  const finishExplodeDrag = (pointerId?: number) => {
+    const drag = explodeDragRef.current;
+    if (!drag || (pointerId !== undefined && drag.pointerId !== pointerId)) return;
+    explodeDragRef.current = null;
+    if (hasBlockTransform(drag.origDest, drag.dest)) pushUndoSnapshot(drag.snapshot);
+    if (drag.capture.hasPointerCapture(drag.pointerId)) drag.capture.releasePointerCapture(drag.pointerId);
+  };
+
+  const cancelManualCut = () => {
+    const cut = manualCutStartRef.current;
+    const artboard = artboardRef.current;
+    manualCutStartRef.current = null;
+    setManualCutBox(null);
+    if (cut && artboard?.hasPointerCapture(cut.pointerId)) artboard.releasePointerCapture(cut.pointerId);
+  };
+
+  const selectTool = (next: ToolMode) => {
+    if (next !== 'explode') {
+      finishExplodeDrag();
+      cancelManualCut();
+      setSelectedBlockId(null);
+      setHoverBlockId(null);
+      clearTimeout(explosionWaveTimerRef.current);
+      setShowExplosionWave(false);
+    }
+    setTool(next);
+  };
+
   const commitPages = (updater: (prev: GalleryPage[]) => GalleryPage[]) => {
     const snap = pagesRef.current;
     pushUndoSnapshot(snap);
     onUpdatePages(updater);
   };
 
-  const syncDesktopPageAfterUndoRedo = async (restoredPages: GalleryPage[]) => {
-    if (!isDesktopWebView() || !activePage) return;
-    const restored = restoredPages.find((p) => p.id === activePage.id);
-    if (!restored) return;
-    if (
-      restored.width !== activePage.width ||
-      restored.height !== activePage.height ||
-      restored.imageUrl !== activePage.imageUrl
-    ) {
-      if (!restored.imageUrl) return;
-      const img = await loadBitmapForPage(restored, artboardMediaRef.current);
-      if (!img) return;
-      const c = document.createElement('canvas');
-      c.width = restored.width;
-      c.height = restored.height;
-      const ctx = c.getContext('2d');
-      if (!ctx) return;
-      ctx.drawImage(img, 0, 0, restored.width, restored.height);
-      const b64 = c.toDataURL('image/png').split(',')[1] ?? '';
-      if (!b64) return;
-      desktopRpc('image.updatePage', { pageId: restored.id, pngBase64: b64 }).catch(() => {});
+  const syncDesktopPageAfterUndoRedo = (restoredPages: GalleryPage[], currentPages: GalleryPage[]) => {
+    if (!isDesktopWebView()) return;
+    for (const restored of restoredPages) {
+      const current = currentPages.find((page) => page.id === restored.id);
+      if (!current || restored.imageUrl === current.imageUrl || !restored.imageUrl?.startsWith('data:image/png;base64,')) continue;
+      const pngBase64 = restored.imageUrl.split(',')[1];
+      const { blocks, annotations } = restored;
+      void desktopRpc('image.updatePage', { pageId: restored.id, pngBase64, layoutPage: { blocks, annotations } })
+        .catch((err) => onToast(err instanceof Error ? err.message : t("workspace.couldNotUpdateThePage")));
     }
   };
 
@@ -562,9 +657,11 @@ export default function WorkspaceView({
     const prevSnap = undoStackRef.current[undoStackRef.current.length - 1];
     undoStackRef.current = undoStackRef.current.slice(0, -1);
     redoStackRef.current = [...redoStackRef.current.slice(-39), pagesRef.current];
-    onUpdatePages(() => prevSnap);
+    const current = pagesRef.current;
+    const restored = restoreCanvasStates(current, prevSnap);
+    onUpdatePages(() => restored);
     setHistoryTick((t) => t + 1);
-    void syncDesktopPageAfterUndoRedo(prevSnap);
+    syncDesktopPageAfterUndoRedo(restored, current);
     onToast(t("workspace.undone"));
   };
 
@@ -573,14 +670,17 @@ export default function WorkspaceView({
     const nextSnap = redoStackRef.current[redoStackRef.current.length - 1];
     redoStackRef.current = redoStackRef.current.slice(0, -1);
     undoStackRef.current = [...undoStackRef.current.slice(-39), pagesRef.current];
-    onUpdatePages(() => nextSnap);
+    const current = pagesRef.current;
+    const restored = restoreCanvasStates(current, nextSnap);
+    onUpdatePages(() => restored);
     setHistoryTick((t) => t + 1);
-    void syncDesktopPageAfterUndoRedo(nextSnap);
+    syncDesktopPageAfterUndoRedo(restored, current);
     onToast(t("workspace.redone"));
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     let cancelled = false;
+    sourceBitmapRef.current = null;
     if (!activePage) return;
     loadBitmapForPage(activePage, artboardMediaRef.current).then((img) => {
       if (cancelled) return;
@@ -592,17 +692,60 @@ export default function WorkspaceView({
     };
   }, [activePage?.id, activePage?.imageUrl, activePage?.sceneId, activePage?.width, activePage?.height]);
 
-  useEffect(() => {
-    const canvas = mosaicCanvasRef.current;
-    const img = sourceBitmapRef.current;
-    if (!canvas || !activePage) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    const regions = activePage.mosaics ?? [];
-    if (!img || regions.length === 0) return;
-    drawMosaicsOnContext(ctx, img, regions, activePage.width, activePage.height, canvas.width, canvas.height);
-  }, [activePage?.id, activePage?.mosaics, activePage?.width, activePage?.height, bitmapReadyTick]);
+  const prepareExplode = tool === 'explode';
+  useLayoutEffect(() => {
+    const canvas = resultCanvasRef.current;
+    const bitmap = sourceBitmapRef.current;
+    const media = artboardMediaRef.current;
+    if (!canvas || !media || !activePage) return;
+    const { width, height, mosaics = [], brushStrokes = [] } = activePage;
+    const blocks = activePage.blocks.filter(isBlockTransformed);
+    const hasComposition = Boolean(blocks.length || mosaics.length || brushStrokes.length);
+    if (!bitmap || (!prepareExplode && !hasComposition)) {
+      canvas.hidden = true;
+      media.style.visibility = '';
+      compositionRef.current = null;
+      return;
+    }
+
+    const preMosaics = mosaics.filter((edit) => edit.layer !== 'post-explode');
+    const preStrokes = brushStrokes.filter((edit) => edit.layer !== 'post-explode');
+    const postMosaics = mosaics.filter((edit) => edit.layer === 'post-explode');
+    const postStrokes = brushStrokes.filter((edit) => edit.layer === 'post-explode');
+    const sameItems = <T,>(a: T[], b: T[]) => a.length === b.length && a.every((item, i) => item === b[i]);
+    const cached = compositionRef.current;
+    const reuseSource = cached && cached.bitmap === bitmap && cached.source.width === width &&
+      cached.source.height === height && sameItems(cached.preMosaics, preMosaics) && sameItems(cached.preStrokes, preStrokes);
+    const source = reuseSource ? cached.source : createRedactedSource(bitmap, width, height, preMosaics, preStrokes);
+    const composite = reuseSource ? cached.composite : document.createElement('canvas');
+    if (!reuseSource) {
+      composite.width = width;
+      composite.height = height;
+    }
+
+    // During a drag, only the changed slices and cavities need to be repainted.
+    const oldBlocks = cached?.blocks ?? [];
+    const dirty = reuseSource ? [...oldBlocks.filter((item) => !blocks.includes(item))
+      .flatMap((item) => blocks.some(({ id }) => id === item.id) ? [item.dest] : [item.source, item.dest]),
+      ...blocks.filter((item) => !oldBlocks.includes(item))
+        .flatMap((item) => oldBlocks.some(({ id }) => id === item.id) ? [item.dest] : [item.source, item.dest])]
+      .map((rect) => ({ x1: Math.floor(rect.x1) - 1, y1: Math.floor(rect.y1) - 1,
+        x2: Math.ceil(rect.x2) + 1, y2: Math.ceil(rect.y2) + 1 })) : undefined;
+    if (!dirty || dirty.length) paintExplodedComposite(composite, source, blocks, dirty);
+    const samePostEdits = reuseSource && sameItems(cached.postMosaics, postMosaics) && sameItems(cached.postStrokes, postStrokes);
+    if (!samePostEdits) {
+      paintResult(canvas, composite, postMosaics, postStrokes);
+    } else if (dirty?.length) {
+      const affected = postMosaics.filter((edit) => dirty.some((area) =>
+        rectsIntersect(edit.rect, area, edit.style === 'blur' ? 16 : 0)));
+      paintResult(canvas, composite, postMosaics, postStrokes, [...dirty, ...affected.map((edit) => edit.rect)]);
+    }
+    compositionRef.current = { bitmap, source, composite, blocks, preMosaics, preStrokes, postMosaics, postStrokes };
+    media.style.visibility = hasComposition ? 'hidden' : '';
+    canvas.hidden = !hasComposition;
+  }, [prepareExplode, activePage?.id, activePage?.imageUrl, activePage?.sceneId, activePage?.blocks, activePage?.mosaics,
+    activePage?.brushStrokes, activePage?.width, activePage?.height, bitmapReadyTick]);
+
 
   useEffect(() => {
     setSelectedNoteId(activePage?.annotations[0]?.id ?? '');
@@ -616,11 +759,13 @@ export default function WorkspaceView({
     setCropRect(null);
     setCanvasView((view) => ({ ...view, panOffset: FIT_VIEW.panOffset }));
     setVideoMode(false);
-    setTool((t) => (t === 'crop' ? 'box' : t));
+    finishExplodeDrag();
+    cancelManualCut();
+    if (tool === 'crop') selectTool('box');
   }, [activePage?.id, activePage?.isVideo]);
 
   useLayoutEffect(() => {
-    setTool(DEFAULT_TOOLS[defaultTool] ?? 'smart');
+    selectTool(DEFAULT_TOOLS[defaultTool] ?? 'smart');
   }, [defaultTool]);
 
   useLayoutEffect(() => {
@@ -660,7 +805,7 @@ export default function WorkspaceView({
         ? { x1: padX, y1: padY, x2: w - padX, y2: h - padY }
         : { x1: 0, y1: 0, x2: w, y2: h }
     );
-    setTool('crop');
+    selectTool('crop');
   };
 
   const applyCropRatioPreset = (ratio: CropRatio) => {
@@ -693,23 +838,30 @@ export default function WorkspaceView({
       onToast(t("workspace.thisImageIsStillLoadingTryAgain"));
       return;
     }
-    const cropped = cropPageBitmap(bmp, activePage.width, activePage.height, cropRect);
-    let nextUrl = cropped.dataUrl;
+    const preBaked = activePage.blocks.some(isBlockTransformed) ||
+      activePage.mosaics?.some((edit) => edit.layer === 'post-explode') ||
+      activePage.brushStrokes?.some((edit) => edit.layer === 'post-explode');
+    const cropSource = preBaked
+      ? compositionRef.current?.composite ?? composePageLayers(activePage, bmp).composite : bmp;
+    const cropped = cropPageBitmap(cropSource, activePage.width, activePage.height, cropRect);
+    // The server replaces the image bytes for the page ID, including old media URLs.
+    const previous = activePage.imageUrl?.startsWith('data:image/png;base64,') || activePage.sceneId
+      ? activePage : { ...activePage, imageUrl: cropPageBitmap(bmp, activePage.width, activePage.height,
+        { x1: 0, y1: 0, x2: activePage.width, y2: activePage.height }).dataUrl };
     let nextBlocks: ExplodeBlock[] = [];
 
     if (isDesktopWebView() && !activePage.sceneId) {
       try {
         const res = await desktopRpc<{
-          mediaUrl?: string;
           blocks?: ExplodeBlock[];
         }>('image.updatePage', {
           pageId: activePage.id,
           pngBase64: cropped.pngBase64,
         });
-        if (res?.mediaUrl) nextUrl = res.mediaUrl;
         if (Array.isArray(res?.blocks)) nextBlocks = res.blocks;
-      } catch {
-        // fallback cleanly
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : t("workspace.couldNotUpdateThePage"));
+        return;
       }
     }
 
@@ -732,10 +884,11 @@ export default function WorkspaceView({
           if (px < 0 || py < 0 || px > cropped.width || py > cropped.height) return null;
           return { ...note, point: { x: Math.round(px), y: Math.round(py) } };
         }
-        if (note.kind === 'region' && note.rect) {
-          const shifted = shiftRectAfterCrop(note.rect, cropRect);
+        const rect = resolveAnnotationRect(note, activePage.blocks);
+        if (note.kind === 'region' && rect) {
+          const shifted = shiftRectAfterCrop(rect, cropRect);
           if (!shifted) return null;
-          return { ...note, rect: shifted, blockId: undefined, movement: undefined };
+          return { ...note, rect: shifted, blockId: undefined, movement: undefined, parent: null };
         }
         return note;
       })
@@ -743,22 +896,28 @@ export default function WorkspaceView({
       .map((n, i) => ({ ...n, number: i + 1 }));
 
     const nextMosaics: MosaicRegion[] = (activePage.mosaics ?? [])
-      .map((m) => {
+      .filter((edit) => !preBaked || edit.layer === 'post-explode')
+      .map((m): MosaicRegion | null => {
         const shifted = shiftRectAfterCrop(m.rect, cropRect);
-        return shifted ? { ...m, rect: shifted } : null;
+        return shifted ? { ...m, rect: shifted, layer: 'pre-explode' } : null;
       })
       .filter((x): x is MosaicRegion => x !== null);
 
     const nextStrokes: BrushStroke[] = (activePage.brushStrokes ?? [])
-      .map((s) => ({
-        ...s,
-        points: s.points
-          .map((pt) => ({ x: pt.x - cropRect.x1, y: pt.y - cropRect.y1 }))
-          .filter((pt) => pt.x >= 0 && pt.y >= 0 && pt.x <= cropped.width && pt.y <= cropped.height),
-      }))
-      .filter((s) => s.points.length >= 2);
+      .filter((edit) => !preBaked || edit.layer === 'post-explode')
+      .filter((stroke) => {
+        const xs = stroke.points.map((point) => point.x);
+        const ys = stroke.points.map((point) => point.y);
+        return rectsIntersect({ x1: Math.min(...xs), y1: Math.min(...ys),
+          x2: Math.max(...xs), y2: Math.max(...ys) }, cropRect, stroke.width / 2);
+      })
+      .map((stroke) => ({
+        ...stroke, layer: 'pre-explode',
+        points: stroke.points.map((pt) => ({ x: pt.x - cropRect.x1, y: pt.y - cropRect.y1 })),
+      }));
 
-    commitPages((prev) =>
+    pushUndoSnapshot(pagesRef.current.map((page) => page.id === previous.id ? previous : page));
+    onUpdatePages((prev) =>
       prev.map((p) =>
         p.id !== activePage.id
           ? p
@@ -766,7 +925,7 @@ export default function WorkspaceView({
               ...p,
               width: cropped.width,
               height: cropped.height,
-              imageUrl: nextUrl,
+              imageUrl: cropped.dataUrl,
               sceneId: undefined,
               blocks: nextBlocks,
               annotations: nextAnnotations,
@@ -777,7 +936,7 @@ export default function WorkspaceView({
     );
     setCropRect(null);
     setCanvasView((view) => ({ ...view, panOffset: FIT_VIEW.panOffset }));
-    setTool('box');
+    selectTool('box');
     onToast(t("workspace.canvasCroppedTo", { width: cropped.width, height: cropped.height }));
   };
 
@@ -868,10 +1027,12 @@ export default function WorkspaceView({
       lockedRatio: number | null = null
     ): PixelRect => {
       let { x1, y1, x2, y2 } = o;
-      if (handle.includes('w')) x1 = Math.round(Math.max(0, Math.min(x2 - minSize, o.x1 + dxRaw)));
-      if (handle.includes('e')) x2 = Math.round(Math.min(pageW, Math.max(x1 + minSize, o.x2 + dxRaw)));
-      if (handle.includes('n')) y1 = Math.round(Math.max(0, Math.min(y2 - minSize, o.y1 + dyRaw)));
-      if (handle.includes('s')) y2 = Math.round(Math.min(pageH, Math.max(y1 + minSize, o.y2 + dyRaw)));
+      const dx = Math.round(dxRaw);
+      const dy = Math.round(dyRaw);
+      if (handle.includes('w')) x1 = Math.max(0, Math.min(x2 - minSize, o.x1 + dx));
+      if (handle.includes('e')) x2 = Math.min(pageW, Math.max(x1 + minSize, o.x2 + dx));
+      if (handle.includes('n')) y1 = Math.max(0, Math.min(y2 - minSize, o.y1 + dy));
+      if (handle.includes('s')) y2 = Math.min(pageH, Math.max(y1 + minSize, o.y2 + dy));
 
       if (lockedRatio) {
         let w = Math.max(minSize, x2 - x1);
@@ -909,65 +1070,31 @@ export default function WorkspaceView({
       }
 
       const ex = explodeDragRef.current;
-      if (ex) {
+      if (ex && ex.pointerId === event.pointerId) {
         const dxRaw = (event.clientX - ex.startClientX) * ex.scaleX;
         const dyRaw = (event.clientY - ex.startClientY) * ex.scaleY;
         let nextDest: PixelRect;
         if (ex.kind === 'move') {
           const w = ex.origDest.x2 - ex.origDest.x1;
           const h = ex.origDest.y2 - ex.origDest.y1;
-          const x1 = Math.round(Math.max(0, Math.min(ex.pageW - w, ex.origDest.x1 + dxRaw)));
-          const y1 = Math.round(Math.max(0, Math.min(ex.pageH - h, ex.origDest.y1 + dyRaw)));
+          const x1 = Math.max(0, Math.min(ex.pageW - w, ex.origDest.x1 + Math.round(dxRaw)));
+          const y1 = Math.max(0, Math.min(ex.pageH - h, ex.origDest.y1 + Math.round(dyRaw)));
           nextDest = { x1, y1, x2: x1 + w, y2: y1 + h };
         } else {
           nextDest = computeResizeRect(ex.origDest, ex.handle ?? 'se', dxRaw, dyRaw, ex.pageW, ex.pageH, 18);
         }
-        if (
-          Math.abs(nextDest.x1 - ex.origDest.x1) > 1 ||
-          Math.abs(nextDest.y1 - ex.origDest.y1) > 1 ||
-          Math.abs(nextDest.x2 - ex.origDest.x2) > 1 ||
-          Math.abs(nextDest.y2 - ex.origDest.y2) > 1
-        ) {
-          ex.moved = true;
+        if (!hasBlockTransform(ex.origDest, nextDest)) nextDest = ex.origDest;
+        if (!hasBlockTransform(ex.source, nextDest) && hasBlockTransform(ex.source, ex.origDest)) nextDest = ex.source;
+        if (sameRect(nextDest, ex.dest)) return;
+        ex.dest = nextDest;
+        const original = ex.snapshot.find((page) => page.id === ex.pageId);
+        const block = original?.blocks.find((candidate) => candidate.id === ex.blockId);
+        if (!original || !block) return;
+        updatePagesRef.current((prev) => prev.map((page) =>
+          page.id === ex.pageId ? moveBlock(page, block, nextDest, original.annotations) : page));
+        if (hasBlockTransform(ex.source, nextDest)) {
+          setSelectedNoteId(original.annotations.find((note) => note.blockId === ex.blockId)?.id ?? 'move-' + ex.blockId);
         }
-        const src = ex.source;
-        const moveNoteId = `move-${ex.blockId}`;
-        const dx = nextDest.x1 - src.x1;
-        const dy = nextDest.y1 - src.y1;
-        const sw = Math.max(1, src.x2 - src.x1);
-        const sh = Math.max(1, src.y2 - src.y1);
-        const scaleX = (nextDest.x2 - nextDest.x1) / sw;
-        const scaleY = (nextDest.y2 - nextDest.y1) / sh;
-        const significant =
-          Math.abs(dx) > 2 || Math.abs(dy) > 2 || Math.abs(scaleX - 1) > 0.02 || Math.abs(scaleY - 1) > 0.02;
-
-        updatePagesRef.current((prev) =>
-          prev.map((page) => {
-            if (page.id !== ex.pageId) return page;
-            const blocks = page.blocks.map((b) => (b.id === ex.blockId ? { ...b, dest: nextDest } : b));
-            const idx = page.annotations.findIndex((a) => a.blockId === ex.blockId);
-            const annotations = [...page.annotations];
-            if (idx >= 0) {
-              annotations[idx] = {
-                ...annotations[idx],
-                rect: nextDest,
-                movement: { source: src, rect: nextDest, dx, dy, scaleX, scaleY },
-              };
-            } else if (significant) {
-              annotations.push({
-                id: moveNoteId,
-                number: nextNoteNumber(annotations),
-                kind: 'region',
-                text: '',
-                blockId: ex.blockId,
-                rect: nextDest,
-                movement: { source: src, rect: nextDest, dx, dy, scaleX, scaleY },
-              });
-            }
-            return { ...page, blocks, annotations };
-          })
-        );
-        if (significant) setSelectedNoteId(moveNoteId);
         return;
       }
 
@@ -1047,11 +1174,7 @@ export default function WorkspaceView({
         panDragRef.current = null;
         setIsPanning(false);
       }
-      if (explodeDragRef.current) {
-        const ex = explodeDragRef.current;
-        explodeDragRef.current = null;
-        if (ex.moved) pushUndoSnapshot(ex.snapshot);
-      }
+      finishExplodeDrag(event.pointerId);
       const ad = annDragRef.current;
       if (ad?.pointerId === event.pointerId) {
         annDragRef.current = null;
@@ -1077,14 +1200,19 @@ export default function WorkspaceView({
     const onResizePointerCancel = (event: PointerEvent) => {
       if (annDragRef.current?.pointerId === event.pointerId) cancelAnnotationResize();
     };
+    const onPointerCancel = (event: PointerEvent) => {
+      onResizePointerCancel(event);
+      finishExplodeDrag(event.pointerId);
+      if (manualCutStartRef.current?.pointerId === event.pointerId) cancelManualCut();
+    };
     window.addEventListener('pointermove', onWindowPointerMove);
     window.addEventListener('pointerup', onWindowPointerUp);
-    window.addEventListener('pointercancel', onResizePointerCancel);
+    window.addEventListener('pointercancel', onPointerCancel);
     window.addEventListener('lostpointercapture', onResizePointerCancel);
     return () => {
       window.removeEventListener('pointermove', onWindowPointerMove);
       window.removeEventListener('pointerup', onWindowPointerUp);
-      window.removeEventListener('pointercancel', onResizePointerCancel);
+      window.removeEventListener('pointercancel', onPointerCancel);
       window.removeEventListener('lostpointercapture', onResizePointerCancel);
     };
   }, []);
@@ -1179,7 +1307,7 @@ export default function WorkspaceView({
     if (tool === 'explode') {
       setSelectedBlockId(null);
       event.currentTarget.setPointerCapture(event.pointerId);
-      manualCutStartRef.current = pt;
+      manualCutStartRef.current = { ...pt, pointerId: event.pointerId };
       setManualCutBox({ x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y });
       return;
     }
@@ -1192,6 +1320,7 @@ export default function WorkspaceView({
         color: brushColor,
         width: brushMode === 'highlighter' ? brushWidth * 2.6 : brushWidth,
         opacity: brushMode === 'highlighter' ? 0.38 : 1,
+        layer: hasTransformedBlocks ? 'post-explode' : 'pre-explode',
       };
       setActiveStroke(stroke);
       return;
@@ -1203,9 +1332,7 @@ export default function WorkspaceView({
     }
 
     if (tool === 'smart') {
-      const hit = activePage.blocks.find(
-        (b) => pt.x >= b.dest.x1 && pt.x <= b.dest.x2 && pt.y >= b.dest.y1 && pt.y <= b.dest.y2
-      );
+      const hit = blockAtPoint(activePage.blocks, pt);
       if (hit) {
         appendAnnotation({ kind: 'region', text: '', rect: { ...hit.dest } });
       } else {
@@ -1238,7 +1365,7 @@ export default function WorkspaceView({
     if (loupeRafRef.current !== null) cancelAnimationFrame(loupeRafRef.current);
     loupeRafRef.current = requestAnimationFrame(() => {
       loupeRafRef.current = null;
-      const bmp = sourceBitmapRef.current;
+      const bmp = compositionRef.current ? resultCanvasRef.current : sourceBitmapRef.current;
       const stage = stageRef.current;
       if (!bmp || !stage) return;
       const position = placeLoupe(
@@ -1259,9 +1386,7 @@ export default function WorkspaceView({
     }
 
     if (tool === 'smart') {
-      const hit = activePage.blocks.find(
-        (b) => pt.x >= b.dest.x1 && pt.x <= b.dest.x2 && pt.y >= b.dest.y1 && pt.y <= b.dest.y2
-      );
+      const hit = blockAtPoint(activePage.blocks, pt);
       setHoverBlockId(hit ? hit.id : null);
     }
 
@@ -1275,7 +1400,7 @@ export default function WorkspaceView({
       return;
     }
 
-    if (tool === 'explode' && manualCutStartRef.current) {
+    if (tool === 'explode' && manualCutStartRef.current?.pointerId === event.pointerId) {
       const s = manualCutStartRef.current;
       setManualCutBox({
         x1: Math.min(s.x, pt.x),
@@ -1338,6 +1463,7 @@ export default function WorkspaceView({
           rect: finalBox,
           style: mosaicStyle,
           strength: mosaicStrength,
+          layer: hasTransformedBlocks ? 'post-explode' : 'pre-explode',
         };
         commitPages((prev) =>
           prev.map((p) =>
@@ -1359,7 +1485,7 @@ export default function WorkspaceView({
       }
     }
 
-    if (tool === 'explode' && manualCutStartRef.current && manualCutBox) {
+    if (tool === 'explode' && manualCutStartRef.current?.pointerId === event.pointerId && manualCutBox) {
       manualCutStartRef.current = null;
       const w = manualCutBox.x2 - manualCutBox.x1;
       const h = manualCutBox.y2 - manualCutBox.y1;
@@ -1389,7 +1515,7 @@ export default function WorkspaceView({
     kind: 'move' | 'resize',
     handle?: ResizeHandle
   ) => {
-    if (tool === 'pan' || spacePressed) return;
+    if (spacePressed || event.button !== 0 || !event.isPrimary) return;
     event.stopPropagation();
     const el = artboardRef.current;
     if (!el || !activePage) return;
@@ -1398,21 +1524,24 @@ export default function WorkspaceView({
     const linked = activePage.annotations.find((a) => a.blockId === block.id);
     if (linked) setSelectedNoteId(linked.id);
 
+    event.currentTarget.setPointerCapture(event.pointerId);
     explodeDragRef.current = {
+      pointerId: event.pointerId,
+      capture: event.currentTarget,
       kind,
       handle,
       blockId: block.id,
       pageId: activePage.id,
       startClientX: event.clientX,
       startClientY: event.clientY,
-      origDest: { ...block.dest },
+      origDest: block.dest,
+      dest: block.dest,
       source: { ...block.source },
       pageW: activePage.width,
       pageH: activePage.height,
       scaleX: activePage.width / rect.width,
       scaleY: activePage.height / rect.height,
       snapshot: pagesRef.current,
-      moved: false,
     };
   };
 
@@ -1425,6 +1554,7 @@ export default function WorkspaceView({
     setSelectedNoteId(note.id);
     setSelectedMosaicId(null);
     setInspectorTab('page');
+    if (note.blockId || note.movement) return;
     if (note.kind === 'region' && note.rect) {
       clearTimeout(hoverCloseTimerRef.current);
       setHoveredNoteId(null);
@@ -1485,51 +1615,33 @@ export default function WorkspaceView({
   };
 
   const resetBlockMovement = (blockId: string) => {
-    commitPages((prev) =>
-      prev.map((page) =>
-        page.id !== activePage.id
-          ? page
-          : {
-              ...page,
-              blocks: page.blocks.map((b) => (b.id === blockId ? { ...b, dest: { ...b.source } } : b)),
-              annotations: page.annotations.filter((a) => a.blockId !== blockId),
-            }
-      )
-    );
+    commitPages((prev) => prev.map((page) => {
+      if (page.id !== activePage.id) return page;
+      const block = page.blocks.find((item) => item.id === blockId);
+      return block ? moveBlock(page, block, block.source, page.annotations) : page;
+    }));
     onToast(t("workspace.componentPositionReset"));
   };
 
   const resetAllExplodeBlocks = () => {
-    commitPages((prev) =>
-      prev.map((page) =>
-        page.id !== activePage.id
-          ? page
-          : {
-              ...page,
-              blocks: page.blocks.map((b) => ({ ...b, dest: { ...b.source } })),
-              annotations: page.annotations.filter((a) => !a.blockId),
-            }
-      )
-    );
+    commitPages((prev) => prev.map((page) => page.id !== activePage.id ? page :
+      page.blocks.filter(isBlockTransformed).reduce((current, block) =>
+        moveBlock(current, block, block.source, current.annotations), page)));
     onToast(t("workspace.allComponentsOnThisPageReset"));
   };
 
   const deleteNote = (note: AnnotationItem) => {
     if (inlineEditNoteId === note.id) setInlineEditNoteId(null);
     if (hoveredNoteId === note.id) setHoveredNoteId(null);
-    commitPages((prev) =>
-      prev.map((page) =>
-        page.id !== activePage.id
-          ? page
-          : {
-              ...page,
-              blocks: note.blockId
-                ? page.blocks.map((b) => (b.id === note.blockId ? { ...b, dest: { ...b.source } } : b))
-                : page.blocks,
-              annotations: page.annotations.filter((a) => a.id !== note.id),
-            }
-      )
-    );
+    commitPages((prev) => prev.map((page) => {
+      if (page.id !== activePage.id) return page;
+      const annotations = page.annotations.filter((item) => item.id !== note.id);
+      const next = { ...page, annotations };
+      const block = page.blocks.find((item) => item.id === note.blockId);
+      if (block && !annotations.some((item) => item.blockId === block.id))
+        return moveBlock(next, block, block.source, page.annotations);
+      return next;
+    }));
   };
 
   const updateNoteText = (noteId: string, val: string) => {
@@ -1555,7 +1667,7 @@ export default function WorkspaceView({
 
   const toggleExplodeMode = () => {
     const next = tool === 'explode' ? 'box' : 'explode';
-    setTool(next);
+    selectTool(next);
     setHoverBlockId(null);
     clearTimeout(explosionWaveTimerRef.current);
     if (next === 'explode') {
@@ -1711,7 +1823,7 @@ export default function WorkspaceView({
       try {
         const bmp = sourceBitmapRef.current ?? (await loadBitmapForPage(activePage, artboardMediaRef.current));
         if (!bmp) throw new Error(t("workspace.thisCanvasImageCouldnTBeEncoded"));
-        const { dataUrl } = composeBaseWithEditsToPng(activePage, bmp);
+        const { dataUrl } = composePageToPng(activePage, bmp, false);
         const png = await (await fetch(dataUrl)).blob();
         await navigator.clipboard.write([new ClipboardItem({
           'image/png': png,
@@ -1841,6 +1953,10 @@ export default function WorkspaceView({
     },
     close: () => {
       if (cancelAnnotationResize()) return;
+      if (tool === 'explode' && (explodeDragRef.current || manualCutStartRef.current)) {
+        selectTool('box');
+        return;
+      }
       if (jsonOpen) {
         setJsonOpen(false);
       } else if (inlineEditNoteId || hoveredNoteId || editingNoteId) {
@@ -1849,28 +1965,22 @@ export default function WorkspaceView({
         setEditingNoteId(null);
       } else if (tool === 'crop') {
         setCropRect(null);
-        setTool('box');
+        selectTool('box');
       } else if (tool === 'explode') {
-        if (selectedBlockId || manualCutBox) {
-          setSelectedBlockId(null);
-          setManualCutBox(null);
-          manualCutStartRef.current = null;
-        } else {
-          toggleExplodeMode();
-        }
+        selectTool('box');
       } else if (tool === 'select' && selectedNoteId) {
         setSelectedNoteId('');
       } else {
         onClose();
       }
     },
-    smart: () => setTool('smart'),
-    point: () => setTool('point'),
-    rectangle: () => setTool('box'),
+    smart: () => selectTool('smart'),
+    point: () => selectTool('point'),
+    rectangle: () => selectTool('box'),
     adjust: () => {
       setHoveredNoteId(null);
       setInlineEditNoteId(null);
-      setTool('select');
+      selectTool('select');
     },
     explode: toggleExplodeMode,
     component: () => {
@@ -1908,8 +2018,8 @@ export default function WorkspaceView({
     const matchDialogShortcut = createShortcutMatcher(shortcuts, ['close']);
     const onKeyDown = (event: KeyboardEvent) => {
       if (galleryDialogOpenRef.current || !canHandleShortcut(event) || event.repeat) return;
-      if ((event.key === 'Enter' || event.code === 'Space') &&
-          event.target instanceof Element && event.target.closest('.gallery-strip button')) return;
+      if (event.target instanceof Element && (event.target.closest('[role="menu"]') ||
+          ((event.key === 'Enter' || event.code === 'Space') && event.target.closest('.gallery-strip button')))) return;
       const action = shortcutDialogOpenRef.current ? matchDialogShortcut(event) : matchShortcut(event);
       if (action) {
         if (action === 'paste') event.preventDefault();
@@ -2050,7 +2160,16 @@ export default function WorkspaceView({
   const hoveredBlock = activePage?.blocks.find((b) => b.id === hoverBlockId) ?? null;
   const pageMosaics = activePage?.mosaics ?? [];
   const pageStrokes = activePage?.brushStrokes ?? [];
-  const hasTransformedBlocks = Boolean(activePage?.blocks.some((b) => isBlockTransformed(b)));
+  const hasTransformedBlocks = Boolean(activePage?.blocks.some(isBlockTransformed));
+  const orderedGalleryPages = pages.map((page, originalIndex) => ({ page, originalIndex }))
+    .sort((a, b) => Number(Boolean(b.page.favorite)) - Number(Boolean(a.page.favorite)) || a.originalIndex - b.originalIndex);
+  const handleScale = 100 / zoom;
+  const nwBadgeOffset = (number: number) => {
+    const width = inspectorOpen ? 22 : 28;
+    const digitWidth = inspectorOpen ? 7 : 8;
+    const radius = Math.max(width, String(number).length * digitWidth + (inspectorOpen ? 14 : 16)) / 2;
+    return -(radius * 1.12 + 7 * handleScale);
+  };
   const canUndo = undoStackRef.current.length > 0;
   const canRedo = redoStackRef.current.length > 0;
   const canPanActive = tool === 'pan' || spacePressed;
@@ -2161,6 +2280,7 @@ export default function WorkspaceView({
                 ref={artboardRef}
                 className={`artboard ${isPanning ? 'is-panning' : ''} ${
                   isDrawingTool ? 'cursor-crosshair drawing-tool-active' : ''
+                } ${tool === 'explode' || tool === 'smart' ? 'component-hit-testing' : ''
                 }`}
                 style={{
                   aspectRatio: `${activePage.width} / ${activePage.height}`,
@@ -2179,47 +2299,31 @@ export default function WorkspaceView({
                   <SceneArtwork sceneId={activePage.sceneId} imageUrl={activePage.imageUrl} />
                 </div>
 
-                {/* Live Mosaic Redaction Layer */}
                 <canvas
-                  ref={mosaicCanvasRef}
-                  className="mosaic-canvas"
+                  hidden
+                  ref={resultCanvasRef}
+                  className="artboard-composite"
                   width={activePage.width}
                   height={activePage.height}
                 />
 
                 {/* Freehand Vector Brush Layer */}
-                {(pageStrokes.length > 0 || activeStroke) && (
+                {activeStroke && (
                   <svg
                     className="brush-svg-layer"
                     viewBox={`0 0 ${activePage.width} ${activePage.height}`}
                     preserveAspectRatio="none"
                     aria-hidden="true"
                   >
-                    {pageStrokes.map((s) => (
-                      <path
-                        key={s.id}
-                        d={strokeToSvgPath(s.points)}
-                        fill="none"
-                        stroke={s.color}
-                        strokeWidth={s.width}
-                        strokeOpacity={s.opacity ?? 1}
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        vectorEffect="non-scaling-stroke"
-                      />
-                    ))}
-                    {activeStroke && (
-                      <path
-                        d={strokeToSvgPath(activeStroke.points)}
-                        fill="none"
-                        stroke={activeStroke.color}
-                        strokeWidth={activeStroke.width}
-                        strokeOpacity={activeStroke.opacity ?? 1}
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        vectorEffect="non-scaling-stroke"
-                      />
-                    )}
+                    <path
+                      d={strokeToSvgPath(activeStroke.points)}
+                      fill="none"
+                      stroke={activeStroke.color}
+                      strokeWidth={activeStroke.width}
+                      strokeOpacity={activeStroke.opacity ?? 1}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
                   </svg>
                 )}
 
@@ -2252,68 +2356,19 @@ export default function WorkspaceView({
                   </div>
                 )}
 
-                {/* Authentic Visual-Cutout Explode Layer */}
                 {tool === 'explode' && (
                   <>
-                    {activePage.blocks.map((block) =>
-                      isBlockTransformed(block) ? (
-                        <div
-                          key={`cavity-${block.id}`}
-                          className="explode-cavity"
-                          style={rectStyle(block.source)}
-                        />
-                      ) : null
-                    )}
-
-                    {activePage.blocks.map((block) => {
-                      if (!isBlockTransformed(block)) return null;
-                      const sw = Math.max(1, block.source.x2 - block.source.x1);
-                      const sh = Math.max(1, block.source.y2 - block.source.y1);
-                      const isSelected = selectedBlockId === block.id;
-                      return (
-                        <div
-                          key={`slice-${block.id}`}
-                          className={`explode-piece ${isSelected ? 'is-selected' : ''}`}
-                          style={rectStyle(block.dest)}
-                        >
-                          <div
-                            className="explode-piece-inner"
-                            style={{
-                              width: `${(activePage.width / sw) * 100}%`,
-                              height: `${(activePage.height / sh) * 100}%`,
-                              transform: `translate(${-(block.source.x1 / activePage.width) * 100}%, ${-(block.source.y1 / activePage.height) * 100}%)`,
-                            }}
-                          >
-                            <SceneArtwork
-                              sceneId={activePage.sceneId}
-                              imageUrl={activePage.imageUrl}
-                              stretch
-                            />
-                          </div>
-                        </div>
-                      );
-                    })}
-
                     {activePage.blocks.map((block) => {
                       const transformed = isBlockTransformed(block);
                       const isSelected = selectedBlockId === block.id;
                       const isHovered = hoverBlockId === block.id;
                       const linkedNote = activePage.annotations.find((a) => a.blockId === block.id);
-                      const showPopover = Boolean(
-                        !hideAnnotations &&
-                          !inspectorOpen &&
-                          linkedNote &&
-                          (hoveredNoteId === linkedNote.id || inlineEditNoteId === linkedNote.id)
-                      );
-                      const dx = block.dest.x1 - block.source.x1;
-                      const dy = block.dest.y1 - block.source.y1;
-                      void dx;
-                      void dy;
+                      const offset = !hideAnnotations && linkedNote ? nwBadgeOffset(linkedNote.number) : 0;
 
                       return (
                         <div
                           key={`guide-${block.id}`}
-                          className={`explode-block ${isSelected ? 'selected' : ''} ${isHovered ? 'hovered' : ''} ${transformed ? 'moved' : ''} ${showPopover ? 'has-popover' : ''}`}
+                          className={`explode-block ${isSelected ? 'selected' : ''} ${isHovered ? 'hovered' : ''} ${transformed ? 'moved' : ''}`}
                           style={rectStyle(block.dest)}
                           onPointerEnter={() => setHoverBlockId(block.id)}
                           onPointerLeave={() =>
@@ -2325,45 +2380,13 @@ export default function WorkspaceView({
                             if (transformed) resetBlockMovement(block.id);
                           }}
                         >
-                          {!hideAnnotations && linkedNote && (
-                            <span
-                              className={`corner-badge explode ${!inspectorOpen ? 'interactive' : ''}`}
-                              onPointerEnter={() => {
-                                if (!inspectorOpen) scheduleHoverOpen(linkedNote.id);
-                              }}
-                              onPointerLeave={() => {
-                                if (!inspectorOpen && inlineEditNoteId !== linkedNote.id) {
-                                  scheduleHoverClose(linkedNote.id);
-                                }
-                              }}
-                              onPointerDown={(e) => {
-                                if (!inspectorOpen) e.stopPropagation();
-                              }}
-                              onClick={(e) => {
-                                if (!inspectorOpen) {
-                                  e.stopPropagation();
-                                  setSelectedNoteId(linkedNote.id);
-                                  scheduleHoverOpen(linkedNote.id);
-                                  setInlineEditNoteId(linkedNote.id);
-                                }
-                              }}
-                            >
-                              {linkedNote.number}
-                            </span>
-                          )}
-
-                          {!hideAnnotations &&
-                            !inspectorOpen &&
-                            linkedNote &&
-                            (hoveredNoteId === linkedNote.id || inlineEditNoteId === linkedNote.id) &&
-                            renderInlinePopover(linkedNote, block.dest.x1)}
-
                           {isSelected &&
                             RESIZE_HANDLES.map((h) => (
                               <div
                                 key={h.id}
                                 className={`explode-handle handle-${h.id}`}
-                                style={{ cursor: h.cursor }}
+                                style={{ cursor: h.cursor, transform: `translate(-50%, -50%) scale(${handleScale})`,
+                                  ...(h.id === 'nw' && offset ? { left: offset, top: offset } : {}) }}
                                 onPointerDown={(e) => startExplodeSession(e, block, 'resize', h.id)}
                               />
                             ))}
@@ -2371,7 +2394,7 @@ export default function WorkspaceView({
                       );
                     })}
 
-                    {!hideAnnotations && (
+                    {!hideAnnotations && hasTransformedBlocks && (
                       <svg
                         className="explode-trajectories"
                         viewBox={`0 0 ${activePage.width} ${activePage.height}`}
@@ -2447,61 +2470,31 @@ export default function WorkspaceView({
                   </>
                 )}
 
-                {/* Rendered Box & Point Annotations + Inline On-Frame Hover/Edit Bubbles */}
-                {!hideAnnotations &&
-                  activePage.annotations.map((note) => {
-                    const showPopover =
-                      !inspectorOpen && (hoveredNoteId === note.id || inlineEditNoteId === note.id);
+                {!hideAnnotations && activePage.annotations.map((note) => {
+                  const preview = annotationResizePreview?.pageId === activePage.id && annotationResizePreview.noteId === note.id
+                    ? annotationResizePreview.rect : undefined;
+                  const rect = note.kind === 'region' ? resolveAnnotationRect(note, activePage.blocks, preview) : undefined;
+                  const point = note.kind === 'point' ? note.point : undefined;
+                  if (!rect && !point) return null;
 
-                    if (note.kind === 'point' && note.point) {
-                      return (
+                  const linked = Boolean(note.blockId || note.movement);
+                  const selected = selectedNoteId === note.id;
+                  const canResize = Boolean(rect && tool === 'select' && !linked);
+                  const showHandles = canResize && selected;
+                  const linkedHandles = tool === 'explode' && linked && selectedBlockId === note.blockId;
+                  const showPopover = !inspectorOpen && (inlineEditNoteId === note.id ||
+                    (!showHandles && !linkedHandles && hoveredNoteId === note.id));
+                  const outside = rect && !linked && !inspectorOpen &&
+                    Math.max(rect.x2 - rect.x1, rect.y2 - rect.y1) * pixelFitScale < 36 * window.devicePixelRatio;
+                  const x = rect?.x1 ?? point!.x;
+                  const y = rect?.y1 ?? point!.y;
+                  const nwOffset = outside ? 8 * handleScale : nwBadgeOffset(note.number);
+                  return (
+                    <Fragment key={note.id}>
+                      {rect && (
                         <div
-                          key={note.id}
-                          className={`inline-note-anchor ${showPopover ? 'has-popover' : ''}`}
-                          style={{ left: pctX(note.point.x), top: pctY(note.point.y) }}
-                        >
-                          <button
-                            className={`point-pin ${selectedNoteId === note.id ? 'selected' : ''} ${tool === 'select' ? 'draggable' : ''}`}
-                            style={{ left: 0, top: 0 }}
-                            onPointerEnter={() => {
-                              if (!inspectorOpen) scheduleHoverOpen(note.id);
-                            }}
-                            onPointerLeave={() => {
-                              if (!inspectorOpen && inlineEditNoteId !== note.id) {
-                                scheduleHoverClose(note.id);
-                              }
-                            }}
-                            onPointerDown={(e) => startAnnotationDrag(e, note)}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSelectedNoteId(note.id);
-                              setInspectorTab('page');
-                              if (!inspectorOpen) {
-                                scheduleHoverOpen(note.id);
-                                setInlineEditNoteId(note.id);
-                              }
-                            }}
-                          >
-                            {note.number}
-                          </button>
-                          {showPopover && renderInlinePopover(note, note.point.x)}
-                        </div>
-                      );
-                    }
-                    if (note.kind === 'region' && note.rect) {
-                      if (tool === 'explode' && note.blockId) return null;
-                      const canResize = tool === 'select' && !note.blockId && !note.movement;
-                      const showHandles = canResize && selectedNoteId === note.id;
-                      const showRegionPopover = showPopover && !showHandles;
-                      const rect = annotationResizePreview?.pageId === activePage.id && annotationResizePreview.noteId === note.id
-                        ? annotationResizePreview.rect : note.rect;
-                      const handleScale = 100 / zoom;
-                      const placeBadgeOutside = canResize && !inspectorOpen &&
-                        Math.max(rect.x2 - rect.x1, rect.y2 - rect.y1) * pixelFitScale < 36 * window.devicePixelRatio;
-                      return (
-                        <div
-                          key={note.id}
-                          className={`box-annotation-rect ${selectedNoteId === note.id ? 'selected' : ''} ${tool === 'select' ? 'draggable' : ''} ${showHandles ? 'resizable' : ''} ${showRegionPopover ? 'has-popover' : ''}`}
+                          className={`box-annotation-rect ${selected ? 'selected' : ''} ${canResize ? 'draggable' : ''} ${showHandles ? 'resizable' : ''}`}
+                          data-note-id={note.id}
                           style={rectStyle(rect)}
                           onPointerDown={(e) => startAnnotationDrag(e, note)}
                           onClick={(e) => {
@@ -2510,51 +2503,54 @@ export default function WorkspaceView({
                             setInspectorTab('page');
                           }}
                         >
-                          {showHandles ? (
+                          {showHandles && (
                             <div className="annotation-resize-handles" style={{ minWidth: 36 * handleScale, minHeight: 36 * handleScale }}>
                               {RESIZE_HANDLES.map((h) => (
                                 <div
                                   key={h.id}
                                   className={`explode-handle handle-${h.id}`}
-                                  style={{ cursor: h.cursor, transform: `translate(-50%, -50%) scale(${handleScale})` }}
+                                  style={{ cursor: h.cursor, transform: `translate(-50%, -50%) scale(${handleScale})`,
+                                    ...(h.id === 'nw' ? { left: nwOffset, top: nwOffset } : {}) }}
                                   onPointerDown={(e) => startAnnotationDrag(e, note, h.id)}
                                   onClick={(e) => e.stopPropagation()}
                                 />
                               ))}
                             </div>
-                          ) : (
-                            <span
-                              className={`corner-badge ${!inspectorOpen ? 'interactive' : ''} ${placeBadgeOutside ? 'outside-small-box' : ''}`}
-                              style={placeBadgeOutside ? { scale: handleScale } : undefined}
-                              onPointerEnter={() => {
-                                if (!inspectorOpen) scheduleHoverOpen(note.id);
-                              }}
-                              onPointerLeave={() => {
-                                if (!inspectorOpen && inlineEditNoteId !== note.id) {
-                                  scheduleHoverClose(note.id);
-                                }
-                              }}
-                              onPointerDown={(e) => {
-                                if (!inspectorOpen) e.stopPropagation();
-                              }}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setSelectedNoteId(canResize ? '' : note.id);
-                                if (!inspectorOpen) {
-                                  scheduleHoverOpen(note.id);
-                                  setInlineEditNoteId(note.id);
-                                }
-                              }}
-                            >
-                              {note.number}
-                            </span>
                           )}
-                          {showRegionPopover && renderInlinePopover(note, note.rect.x1)}
                         </div>
-                      );
-                    }
-                    return null;
-                  })}
+                      )}
+                      <div className={`annotation-badge-anchor ${showPopover ? 'has-popover' : ''}`}
+                        data-note-id={note.id} style={{ left: pctX(x), top: pctY(y) }}>
+                        <button
+                          type="button"
+                          className={point ? `point-pin ${selected ? 'selected' : ''} ${tool === 'select' ? 'draggable' : ''}`
+                            : `corner-badge ${linked ? 'explode' : ''} ${outside ? 'outside-small-box' : ''}`}
+                          style={outside ? { scale: handleScale } : undefined}
+                          onPointerEnter={() => { if (!inspectorOpen) scheduleHoverOpen(note.id); }}
+                          onPointerLeave={() => {
+                            if (!inspectorOpen && inlineEditNoteId !== note.id) scheduleHoverClose(note.id);
+                          }}
+                          onPointerDown={(e) => {
+                            if (point) startAnnotationDrag(e, note);
+                            e.stopPropagation();
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedNoteId(note.id);
+                            setInspectorTab('page');
+                            if (!inspectorOpen) {
+                              scheduleHoverOpen(note.id);
+                              setInlineEditNoteId(note.id);
+                            }
+                          }}
+                        >
+                          {note.number}
+                        </button>
+                        {showPopover && renderInlinePopover(note, x)}
+                      </div>
+                    </Fragment>
+                  );
+                })}
 
                 {/* Interactive Crop Overlay */}
                 {tool === 'crop' && cropRect && (
@@ -2809,7 +2805,7 @@ export default function WorkspaceView({
                 className="button ghost sm"
                 onClick={() => {
                   setCropRect(null);
-                  setTool('box');
+                  selectTool('box');
                 }}
               >{t("app.cancel")}</button>
               <button className="button primary sm" onClick={() => void confirmCrop()}>{t("workspace.applyCrop")}</button>
@@ -2886,7 +2882,7 @@ export default function WorkspaceView({
             </button>
             <button
               className={`dock-tool icon-only ${tool === 'pan' ? 'active' : ''}`}
-              onClick={() => setTool('pan')}
+              onClick={() => selectTool('pan')}
               aria-label={t("workspace.pan")}
               {...tipProps(t("workspace.panSpace"))}
             >
@@ -2898,7 +2894,7 @@ export default function WorkspaceView({
             {/* Group 2: Image Edit & Annotations */}
             <button
               className={`dock-tool icon-only ${tool === 'smart' ? 'active' : ''}`}
-              onClick={() => setTool('smart')}
+              onClick={() => selectTool('smart')}
               aria-label={t("settings.smartSelect")}
               {...tipProps(shortcutLabel(t("workspace.smartSelect"), 'smart'))}
             >
@@ -2906,7 +2902,7 @@ export default function WorkspaceView({
             </button>
             <button
               className={`dock-tool icon-only ${tool === 'point' ? 'active' : ''}`}
-              onClick={() => setTool('point')}
+              onClick={() => selectTool('point')}
               aria-label={t("settings.pointAnnotation")}
               {...tipProps(shortcutLabel(t("workspace.pointAnnotation"), 'point'))}
             >
@@ -2914,7 +2910,7 @@ export default function WorkspaceView({
             </button>
             <button
               className={`dock-tool icon-only ${tool === 'box' ? 'active' : ''}`}
-              onClick={() => setTool('box')}
+              onClick={() => selectTool('box')}
               aria-label={t("workspace.boxAnnotation")}
               {...tipProps(shortcutLabel(t("workspace.boxAnnotationTooltip"), 'rectangle'))}
             >
@@ -2923,7 +2919,7 @@ export default function WorkspaceView({
             <button
               ref={brushBtnRef}
               className={`dock-tool icon-only ${tool === 'brush' ? 'active' : ''}`}
-              onClick={() => setTool((t) => (t === 'brush' ? 'box' : 'brush'))}
+              onClick={() => selectTool(tool === 'brush' ? 'box' : 'brush')}
               aria-label={t("workspace.brush")}
               {...tipProps(t("workspace.brushAndHighlighter"))}
             >
@@ -2940,7 +2936,7 @@ export default function WorkspaceView({
             <button
               ref={mosaicBtnRef}
               className={`dock-tool icon-only ${tool === 'mosaic' ? 'active' : ''}`}
-              onClick={() => setTool((t) => (t === 'mosaic' ? 'box' : 'mosaic'))}
+              onClick={() => selectTool(tool === 'mosaic' ? 'box' : 'mosaic')}
               aria-label={t("workspace.mosaic")}
               {...tipProps(t("workspace.pixelateOrBlur"))}
             >
@@ -2949,7 +2945,7 @@ export default function WorkspaceView({
             <button
               ref={cropBtnRef}
               className={`dock-tool icon-only ${tool === 'crop' ? 'active' : ''}`}
-              onClick={() => (tool === 'crop' ? (setCropRect(null), setTool('box')) : enterCropMode())}
+              onClick={() => (tool === 'crop' ? (setCropRect(null), selectTool('box')) : enterCropMode())}
               aria-label={t("workspace.crop")}
               {...tipProps(t("workspace.cropCanvas"))}
             >
@@ -3033,10 +3029,11 @@ export default function WorkspaceView({
         {/* Multi-Page Gallery Strip */}
         <div className="gallery-strip" role="group" aria-label={t("workspace.projectPages")}>
           <span className="badge neutral">{t("workspace.projectPageCount", { count: pages.length })}</span>
-          {pages.map((page, index) => {
+          {orderedGalleryPages.map(({ page, originalIndex }) => {
             const count = page.annotations.length;
+            const favoriteLabel = t(page.favorite ? "workspace.unfavoritePage" : "workspace.favoritePage", { name: page.name });
             return (
-              <div className="gallery-thumb" key={page.id}>
+              <div className="gallery-thumb" key={page.id} data-page-id={page.id}>
                 <button
                   className={`gallery-thumb-btn ${page.id === activePage.id ? 'active' : ''}`}
                   aria-pressed={page.id === activePage.id}
@@ -3046,7 +3043,21 @@ export default function WorkspaceView({
                   <span>{page.name}</span>
                   <span className="gallery-count-pill">{count}</span>
                 </button>
-                <DropdownMenu.Root>
+                <button
+                  type="button"
+                  className="gallery-remove-btn gallery-favorite-btn"
+                  aria-label={favoriteLabel}
+                  aria-pressed={Boolean(page.favorite)}
+                  title={favoriteLabel}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    favoriteFocusRef.current = event.currentTarget;
+                    void onFavoritePage(page.id, !page.favorite);
+                  }}
+                >
+                  <StarIcon size={13} />
+                </button>
+                <DropdownMenu.Root modal={false}>
                   <DropdownMenu.Trigger asChild>
                     <button className="gallery-remove-btn gallery-page-menu"
                       aria-label={t("workspace.pageActions", { name: page.name })}>
@@ -3059,9 +3070,9 @@ export default function WorkspaceView({
                         setPageNameDraft(page.name);
                         setRenamePageId(page.id);
                       }}>{t("workspace.renamePage")}</DropdownMenu.Item>
-                      <DropdownMenu.Item className="dropdown-item" disabled={index === 0}
+                      <DropdownMenu.Item className="dropdown-item" disabled={originalIndex === 0}
                         onSelect={() => void onChangePage(page.id, { offset: -1 })}>{t("workspace.movePageEarlier")}</DropdownMenu.Item>
-                      <DropdownMenu.Item className="dropdown-item" disabled={index === pages.length - 1}
+                      <DropdownMenu.Item className="dropdown-item" disabled={originalIndex === pages.length - 1}
                         onSelect={() => void onChangePage(page.id, { offset: 1 })}>{t("workspace.movePageLater")}</DropdownMenu.Item>
                     </DropdownMenu.Content>
                   </DropdownMenu.Portal>

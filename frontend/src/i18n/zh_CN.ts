@@ -479,6 +479,8 @@ const messages = {
   "workspace.keepChildNote": "作为子批注",
   "workspace.keepStandaloneNote": "保持独立",
   "workspace.pageActions": "{name} 的页面操作",
+  "workspace.favoritePage": "收藏 {name}",
+  "workspace.unfavoritePage": "取消收藏 {name}",
   "workspace.renamePage": "重命名页面",
   "workspace.movePageEarlier": "前移一页",
   "workspace.movePageLater": "后移一页",

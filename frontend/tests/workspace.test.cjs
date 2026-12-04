@@ -52,7 +52,7 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
   page.setDefaultTimeout(8000);
   const errors = [];
   page.on('pageerror', (err) => errors.push(err.message));
-  await page.addInitScript(() => {
+  const mockBridge = () => {
     const events = new EventTarget();
     const source = document.createElement('canvas');
     source.width = 960;
@@ -64,6 +64,39 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     const firstPage = { id: 'one', name: 'Fixture', routeHint: 'fixture.png',
       imageUrl, width: 960, height: 480, blocks: [], annotations: [] };
     const pages = [firstPage];
+    if (location.search.startsWith('?explode-')) {
+      ctx.fillStyle = '#2050c0';
+      ctx.fillRect(100, 100, 100, 80);
+      firstPage.imageUrl = source.toDataURL();
+      const rect = { x1: 100, y1: 100, x2: 200, y2: 180 };
+      firstPage.blocks = [{ id: 'blue', source: rect, dest: rect }];
+      for (const id of ['two', 'three', 'four']) pages.push({ ...firstPage, id, name: id, blocks: [] });
+      if (location.search === '?explode-edits') {
+        ctx.fillStyle = '#ffffff';
+        for (let x = 102; x < 136; x += 2) ctx.fillRect(x, 102, 1, 32);
+        firstPage.imageUrl = source.toDataURL();
+        firstPage.annotations = [
+          { id: 'child', kind: 'region', number: 10, text: 'Child', rect: { x1: 145, y1: 140, x2: 160, y2: 160 },
+            parent: { source: rect, confirmed: true } },
+          { id: 'pin', kind: 'point', number: 11, text: 'Point', point: { x: 500, y: 100 } },
+          { id: 'small', kind: 'region', number: 12, text: 'Small', rect: { x1: 550, y1: 130, x2: 571, y2: 150 } },
+        ];
+      }
+      if (location.search === '?explode-geometry') {
+        const dest = { x1: 320.25, y1: 100.5, x2: 420.25, y2: 180.5 };
+        const missing = { x1: 520.5, y1: 130.25, x2: 572.5, y2: 172.25 };
+        const gold = { x1: 230, y1: 50, x2: 300, y2: 140 };
+        firstPage.blocks[0].dest = dest;
+        firstPage.blocks.push({ id: 'gold', source: gold, dest: { x1: 395, y1: 124, x2: 465, y2: 214 } });
+        firstPage.annotations = [
+          { id: 'linked', kind: 'region', number: 10, text: 'Fractional', blockId: 'blue', rect },
+          { id: 'missing', kind: 'region', number: 11, text: 'Missing block', blockId: 'gone', rect,
+            movement: { source: rect, rect: missing, dx: missing.x1 - rect.x1, dy: missing.y1 - rect.y1 } },
+          { id: 'pin', kind: 'point', number: 12, text: 'Point', point: { x: 585, y: 150 } },
+          { id: 'small', kind: 'region', number: 13, text: 'Small', rect: { x1: 640, y1: 150, x2: 651, y2: 162 } },
+        ];
+      }
+    }
     const messages = [];
     let activePageId = firstPage.id;
     let providerId = 'openai';
@@ -75,7 +108,7 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     const publishPages = () => queueMicrotask(() => send({ type: 'event', event: 'session.state',
       data: { pages, activePageId, workspaceGeneration: 1, hasDesktopPages: true } }));
     const send = (data) => events.dispatchEvent(new MessageEvent('message', { data }));
-    Object.assign(window, { testMessages: messages, fixtureImage: imageUrl, testPages: pages });
+    Object.assign(window, { testMessages: messages, fixtureImage: imageUrl, testPages: pages, testPublishPages: publishPages });
     window.chrome ??= {};
     window.chrome.webview = {
       addEventListener: (...args) => events.addEventListener(...args),
@@ -140,6 +173,34 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
             reply({});
             publishPages();
             break;
+          case 'page.select':
+            activePageId = params.pageId;
+            reply({});
+            break;
+          case 'page.remove': {
+            const index = pages.findIndex((item) => item.id === params.pageId);
+            pages.splice(index, 1);
+            if (activePageId === params.pageId) activePageId = pages[Math.min(pages.length - 1, index)].id;
+            reply({});
+            publishPages();
+            break;
+          }
+          case 'page.favorite': {
+            const commit = () => {
+              const item = pages.find((entry) => entry.id === params.pageId);
+              item.favorite = params.favorite;
+              send({ type: 'event', event: 'page.favoriteUpdated', data: { generation: 1, ...params } });
+              reply({ ...params, changed: true });
+            };
+            if (window.testRejectFavorite) {
+              queueMicrotask(() => send({ type: 'rpcResult', id, ok: false, error: 'Favorite update rejected' }));
+            } else if (window.testDelayFavorite) {
+              window.testCommitFavorite = commit;
+            } else {
+              queueMicrotask(commit);
+            }
+            break;
+          }
           case 'page.move': {
             const index = pages.findIndex((item) => item.id === params.pageId);
             const [item] = pages.splice(index, 1);
@@ -159,7 +220,8 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
         }
       },
     };
-  });
+  };
+  await page.addInitScript(mockBridge);
 
   await page.goto(url);
   const dockExport = page.locator('.workspace-export').filter({ has: page.locator('.copy-cta') });
@@ -276,7 +338,7 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
   await page.mouse.move(1, 1);
   await loupe.waitFor({ state: 'hidden' });
 
-  await t.test('rectangle selection switches between its number and usable resize handles', async () => {
+  await t.test('rectangle selection keeps its number and all eight resize handles usable', async () => {
     await magnifier.click();
     await page.getByRole('button', { name: 'Collapse Annotation Panel' }).click();
     await page.getByRole('button', { name: 'Box Annotation', exact: true }).click();
@@ -289,15 +351,22 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     const image = await artboard.boundingBox();
     await drag(image.x + 110, image.y + 105, image.x + 260, image.y + 200);
     const rect = artboard.locator('.box-annotation-rect').first();
-    const badge = rect.locator('.corner-badge');
-    const editor = rect.locator('.inline-note-popover textarea');
+    const anchor = artboard.locator('.annotation-badge-anchor').first();
+    const badge = anchor.locator('.corner-badge');
+    const editor = anchor.locator('.inline-note-popover textarea');
     await editor.fill('Keep this feedback');
     await editor.press('Enter');
     await drag(image.x + 12, image.y + image.height - 35, image.x + 32, image.y + image.height - 15);
     const smallRect = artboard.locator('.box-annotation-rect').nth(1);
-    await smallRect.locator('.corner-badge').waitFor();
+    const smallBadge = artboard.locator('.annotation-badge-anchor .corner-badge').nth(1);
+    await smallBadge.waitFor();
 
     const boxStyle = (box) => box.evaluate(({ style }) => [style.left, style.top, style.width, style.height]);
+    const center = (locator) => locator.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      return [rect.x + rect.width / 2, rect.y + rect.height / 2];
+    });
+    const normalCenter = await center(badge);
     const initial = await boxStyle(rect);
     await page.getByRole('button', { name: 'Select and Move' }).click();
     await rect.click();
@@ -305,8 +374,10 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     const nw = rect.locator('.handle-nw');
     await nw.waitFor();
     assert.equal(await handles.count(), 8);
-    assert.equal(await badge.count(), 0);
-    assert.equal(await smallRect.locator('.corner-badge').textContent(), '2');
+    assert.equal(await badge.count(), 1);
+    const selectedCenter = await center(badge);
+    assert.ok(Math.hypot(selectedCenter[0] - normalCenter[0], selectedCenter[1] - normalCenter[1]) < 1);
+    assert.equal(await smallBadge.textContent(), '2');
 
     const corner = await nw.boundingBox();
     await drag(corner.x + corner.width / 2, corner.y + corner.height / 2, corner.x - 30, corner.y - 18);
@@ -330,7 +401,7 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     assert.equal(await handles.count(), 0);
     await badge.click();
     assert.equal(await editor.inputValue(), 'Keep this feedback');
-    assert.equal(await handles.count(), 0);
+    assert.equal(await handles.count(), 8);
 
     await page.getByRole('button', { name: 'Zoom Out', exact: true }).click();
     await page.waitForFunction((width) =>
@@ -348,7 +419,7 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     await drag(west.x + west.width / 2, west.y + west.height / 2, zoomedImage.x - 12, west.y + west.height / 2);
     assert.equal((await boxStyle(smallRect))[0], '0%');
     await page.mouse.click(zoomedImage.x + zoomedImage.width / 2, zoomedImage.y + zoomedImage.height / 2);
-    await smallRect.locator('.corner-badge').waitFor();
+    await smallBadge.waitFor();
     assert.equal(await smallHandles.count(), 0);
   });
   await t.test('image fallback limits, resources, and native paste ordering', async (t) => {
@@ -550,6 +621,266 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
       await web.locator('.artboard img').last().waitFor();
       assert.equal(await web.locator('.artboard img').last().evaluate((image) => image.naturalWidth), 2);
     });
+  });
+  await page.goto(url + '?explode-gallery');
+  const explode = page.locator('.explode-btn');
+  await explode.click();
+  const board = await artboard.boundingBox();
+  const projectPoint = (x, y) => [board.x + x * board.width / 960, board.y + y * board.height / 480];
+  const explodeBlock = artboard.locator('.explode-block');
+  await explodeBlock.waitFor();
+  await page.mouse.move(...projectPoint(150, 140));
+  await page.mouse.down();
+  await page.mouse.move(...projectPoint(450, 240), { steps: 4 });
+  await page.mouse.up();
+  const movedBadge = artboard.locator('.corner-badge.explode');
+  await movedBadge.waitFor();
+  const movedBounds = await movedBadge.boundingBox();
+  await explode.click();
+  await t.test('moving a component preserves pixels when Explode closes', async () => {
+    if (!(await magnifier.evaluate((el) => el.classList.contains('active')))) await magnifier.click();
+    await page.mouse.move(...projectPoint(450, 240));
+    await page.locator('.pixel-loupe-meta').filter({ hasText: '#2050C0' }).waitFor({ timeout: 2500 });
+    const pixels = () => artboard.locator('.artboard-composite').evaluate((canvas) => {
+      const ctx = canvas.getContext('2d');
+      return [[150, 140], [450, 240]].map(([x, y]) => [...ctx.getImageData(x, y, 1, 1).data]);
+    });
+    assert.deepEqual(await pixels(), [[220, 223, 230, 255], [32, 80, 192, 255]]);
+    await page.getByRole('button', { name: 'Hide Annotations', exact: true }).click();
+    for (const key of ['v', 'b', 'p', 'r']) {
+      await page.keyboard.press(key);
+      assert.deepEqual(await pixels(), [[220, 223, 230, 255], [32, 80, 192, 255]]);
+    }
+    await page.getByRole('button', { name: 'Show Annotations', exact: true }).click();
+  });
+  await t.test('a moved note keeps its badge center when Explode closes', async () => {
+    const normal = await artboard.locator('.corner-badge').boundingBox();
+    assert.ok(Math.abs(normal.x + normal.width / 2 - movedBounds.x - movedBounds.width / 2) < 1);
+    assert.ok(Math.abs(normal.y + normal.height / 2 - movedBounds.y - movedBounds.height / 2) < 1);
+  });
+  await t.test('favorites group pages without selecting them', async () => {
+    const gallery = page.locator('.gallery-strip');
+    await gallery.getByRole('button', { name: 'Favorite four', exact: true }).click({ timeout: 2500 });
+    await gallery.getByRole('button', { name: 'Favorite two', exact: true }).press('Space');
+    const names = () => gallery.locator('.gallery-thumb-btn > span:first-child').allTextContents();
+    assert.deepEqual(await names(), ['two', 'four', 'Fixture', 'three']);
+    assert.equal(await gallery.locator('.gallery-thumb-btn.active > span').first().textContent(), 'Fixture');
+    await gallery.getByRole('button', { name: 'Unfavorite four', exact: true }).press('Enter');
+    assert.deepEqual(await names(), ['two', 'Fixture', 'three', 'four']);
+    assert.deepEqual(await page.evaluate(() => window.testPages.map((item) => item.id)), ['one', 'two', 'three', 'four']);
+
+    await page.evaluate(() => { window.testDelayFavorite = true; });
+    await gallery.getByRole('button', { name: 'Favorite three', exact: true }).click();
+    await gallery.getByRole('button', { name: 'four 0', exact: true }).click();
+    await page.evaluate(() => {
+      window.testCommitFavorite();
+      window.testDelayFavorite = false;
+    });
+    assert.equal(await gallery.locator('.gallery-thumb-btn.active > span').first().textContent(), 'four');
+    await page.evaluate(() => { window.testRejectFavorite = true; });
+    await gallery.getByRole('button', { name: 'Unfavorite two', exact: true }).click();
+    await page.locator('.toast').getByText('Favorite update rejected').waitFor();
+    assert.deepEqual(await names(), ['two', 'three', 'Fixture', 'four']);
+    const favorite = gallery.getByRole('button', { name: 'Unfavorite two', exact: true });
+    assert.equal(await favorite.evaluate((button) => document.activeElement === button), true);
+
+    await gallery.getByRole('button', { name: 'Actions for two' }).click();
+    await page.getByRole('menuitem', { name: 'Move earlier' }).click();
+    await page.getByRole('button', { name: 'Actions for two' }).click();
+    assert.equal(await page.getByRole('menuitem', { name: 'Move earlier' }).getAttribute('data-disabled'), '');
+    await page.keyboard.press('Escape');
+    await page.getByRole('menuitem', { name: 'Move earlier' }).waitFor({ state: 'hidden' });
+    await page.evaluate(() => {
+      window.testPages.splice(2, 1, { ...window.testPages[1], id: 'five', name: 'Fifth', blocks: [], annotations: [] });
+      window.testPublishPages();
+    });
+    await gallery.locator('[data-page-id="five"]').waitFor();
+    await gallery.locator('[data-page-id="one"] .gallery-thumb-btn').click();
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await artboard.locator('.artboard-composite').waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Redo', exact: true }).click();
+    await artboard.locator('.artboard-composite').waitFor();
+    assert.deepEqual(await names(), ['two', 'Fixture', 'Fifth', 'four']);
+    assert.equal(await favorite.getAttribute('aria-pressed'), 'true');
+  });
+
+  await t.test('pre- and post-move edits share the live, export, and project pixel coordinates', async () => {
+    await page.evaluate(() => localStorage.setItem('test-default', 'annotated'));
+    await page.goto(url + '?explode-edits');
+    const canvas = artboard.locator('.artboard-composite');
+    const bounds = await artboard.boundingBox();
+    const at = (x, y) => [bounds.x + x * bounds.width / 960, bounds.y + y * bounds.height / 480];
+    const drag = async (x1, y1, x2, y2, interrupt) => {
+      await page.mouse.move(...at(x1, y1));
+      await page.mouse.down();
+      await page.mouse.move(...at(x2, y2), { steps: 4 });
+      if (interrupt) await page.keyboard.press(interrupt);
+      await page.mouse.up();
+    };
+    const sample = (points) => canvas.evaluate((el, coords) => {
+      const ctx = el.getContext('2d');
+      return coords.map(([x, y]) => [...ctx.getImageData(x, y, 1, 1).data]);
+    }, points);
+    const pngSample = (base64, points) => page.evaluate(async ({ base64, points }) => {
+      const img = new Image();
+      img.src = 'data:image/png;base64,' + base64;
+      await img.decode();
+      const c = document.createElement('canvas');
+      c.width = img.width;
+      c.height = img.height;
+      const ctx = c.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      return points.map(([x, y]) => [...ctx.getImageData(x, y, 1, 1).data]);
+    }, { base64, points });
+    await page.getByRole('button', { name: 'Mosaic', exact: true }).click();
+    await drag(101, 101, 136, 134);
+    const pre = (await sample([[112, 115]]))[0];
+    assert.notDeepEqual(pre, [255, 255, 255, 255]);
+
+    await explode.click();
+    const child = artboard.locator('.annotation-badge-anchor[data-note-id="child"]');
+    await drag(180, 155, 480, 255, 'r');
+    assert.equal(await explode.getAttribute('class').then((value) => value.includes('active')), false);
+    assert.ok(Math.abs(parseFloat(await child.evaluate((el) => el.style.left)) - 445 * 100 / 960) < 0.001);
+    const preMoved = (await sample([[412, 215]]))[0];
+    assert.deepEqual(preMoved, pre);
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    assert.ok(Math.abs(parseFloat(await child.evaluate((el) => el.style.left)) - 145 * 100 / 960) < 0.001);
+    await page.getByRole('button', { name: 'Redo', exact: true }).click();
+    assert.deepEqual((await sample([[412, 215]]))[0], pre);
+
+    await page.getByRole('button', { name: 'Mosaic', exact: true }).click();
+    await drag(426, 203, 447, 232);
+    await page.getByRole('button', { name: 'Brush', exact: true }).click();
+    await drag(460, 223, 485, 223);
+    await page.getByRole('button', { name: 'Hide Annotations', exact: true }).click();
+    const locations = [[112, 115], [412, 215], [435, 214], [475, 223], [370, 213]];
+    const visible = await sample(locations);
+    assert.deepEqual(visible[1], pre);
+    assert.notDeepEqual(visible[3], [32, 80, 192, 255]);
+
+    const copyMessage = async (type, start) => {
+      await page.waitForFunction(({ type, start }) => window.testMessages.slice(start).some(({ method, params }) =>
+        method === 'clipboard.copyImage' && params[type]), { type, start });
+      return page.evaluate(({ type, start }) => window.testMessages.slice(start).find(({ method, params }) =>
+        method === 'clipboard.copyImage' && params[type]).params[type], { type, start });
+    };
+    let start = await page.evaluate(() => window.testMessages.length);
+    await page.keyboard.press('Control+c');
+    assert.deepEqual(await pngSample(await copyMessage('pngBase64', start), locations), visible);
+    await page.getByRole('button', { name: 'Show Annotations', exact: true }).click();
+    start = await page.evaluate(() => window.testMessages.length);
+    await page.keyboard.press('Control+c');
+    assert.notDeepEqual(await pngSample(await copyMessage('pngBase64', start), [[370, 213]]), [visible[4]]);
+    start = await page.evaluate(() => window.testMessages.length);
+    await dockExport.getByRole('button', { name: 'Copy Annotated Image' }).click();
+    const saved = await copyMessage('page', start);
+    assert.deepEqual(saved.mosaics.map((edit) => edit.layer), ['pre-explode', 'post-explode']);
+    assert.equal(saved.brushStrokes[0].layer, 'post-explode');
+    assert.deepEqual(await pngSample(saved.redactedPngBase64, [[112, 115], [135, 114], [175, 123], [475, 223]]),
+      [visible[1], visible[2], visible[3], [215, 150, 68, 255]]);
+
+    await page.getByRole('button', { name: 'Crop', exact: true }).click();
+    const crop = artboard.locator('.crop-window');
+    await crop.waitFor();
+    const corner = await crop.locator('.handle-se').boundingBox();
+    await page.mouse.move(corner.x + corner.width / 2, corner.y + corner.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(...at(650, 340), { steps: 4 });
+    await page.mouse.up();
+    await page.getByRole('button', { name: 'Apply Crop', exact: true }).click();
+    await page.waitForFunction(() => window.testMessages.some(({ method }) => method === 'image.updatePage'));
+    const cropped = await page.evaluate(() => window.testMessages.find(({ method }) => method === 'image.updatePage').params);
+    // The crop starts at the initial 8% inset, and bakes the translated pre-move redaction.
+    assert.deepEqual(await pngSample(cropped.pngBase64, [[412 - 77, 215 - 38]]), [pre]);
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await page.waitForFunction(() => window.testMessages.some(({ method, params }) => method === 'image.updatePage' && params.layoutPage));
+    await canvas.waitFor();
+    assert.deepEqual(await sample(locations), visible);
+  });
+
+  await t.test('fractional, missing-block, small and point badges stay anchored at high DPI', async (t) => {
+    const scaled = await browser.newPage({ deviceScaleFactor: 2, viewport: { width: 1400, height: 900 } });
+    t.after(() => scaled.close());
+    scaled.setDefaultTimeout(8000);
+    await scaled.addInitScript(mockBridge);
+    await scaled.goto(url + '?explode-geometry');
+    const board = scaled.locator('.artboard');
+    const toggle = scaled.locator('.explode-btn');
+    const linkedAnchor = board.locator('.annotation-badge-anchor[data-note-id="linked"]');
+    const measure = () => board.locator('.annotation-badge-anchor').evaluateAll((anchors) => {
+      const image = document.querySelector('.artboard').getBoundingClientRect();
+      return anchors.map((anchor) => {
+        const b = anchor.querySelector('button').getBoundingClientRect();
+        return [b.x + b.width / 2 - image.x, b.y + b.height / 2 - image.y];
+      });
+    });
+    await linkedAnchor.locator('button').waitFor();
+    const panel = scaled.locator('.inspector-toggle-btn');
+    const target = [[320.25, 100.5], [520.5, 130.25], [585, 150], [640, 150]];
+    for (const collapsed of [false, true]) {
+      if (await scaled.locator('.workspace-root.inspector-collapsed').count() !== Number(collapsed)) await panel.click();
+      const original = await measure();
+      const image = await board.boundingBox();
+      for (const [index, [x, y]] of target.entries()) {
+        if (!(collapsed && index === 3)) {
+          assert.ok(Math.hypot(original[index][0] - x * image.width / 960, original[index][1] - y * image.height / 480) < 1);
+        }
+      }
+      for (const key of ['e', 'p', 'v', 'b', 'r']) {
+        await scaled.keyboard.press(key);
+        const next = await measure();
+        for (const [index, [x, y]] of original.entries()) {
+          assert.ok(Math.hypot(next[index][0] - x, next[index][1] - y) < 1);
+        }
+      }
+    }
+    await toggle.click();
+    const block = board.locator('.explode-block').first();
+    await block.click({ position: { x: 45, y: 35 } });
+    assert.equal(await block.locator('.explode-handle').count(), 8);
+    const badge = linkedAnchor.locator('button');
+    const nw = await block.locator('.handle-nw').boundingBox();
+    const resizeStart = [nw.x + nw.width / 2, nw.y + nw.height / 2];
+    await scaled.mouse.move(...resizeStart);
+    await scaled.mouse.down();
+    await scaled.mouse.move(resizeStart[0] - 12, resizeStart[1] - 8, { steps: 3 });
+    await scaled.mouse.up();
+    assert.ok(parseFloat(await linkedAnchor.evaluate((el) => el.style.left)) < 320.25 * 100 / 960);
+    await scaled.getByRole('button', { name: 'Undo', exact: true }).click();
+
+    const imageScale = (await board.boundingBox()).width / 960;
+    const blockHeight = () => block.evaluate((el) => parseFloat(el.style.height) * 480 / 100);
+    for (const delta of [1, 2]) {
+      const south = await block.locator('.handle-s').boundingBox();
+      const x = south.x + south.width / 2;
+      const y = south.y + south.height / 2;
+      await scaled.mouse.move(x, y);
+      await scaled.mouse.down();
+      await scaled.mouse.move(x, y + delta * imageScale);
+      await scaled.mouse.up();
+      assert.ok(Math.abs(await blockHeight() - (80 + delta)) < 0.01);
+      await scaled.getByRole('button', { name: 'Undo', exact: true }).click();
+      assert.ok(Math.abs(await blockHeight() - 80) < 0.01);
+    }
+    await badge.click();
+    await linkedAnchor.locator('textarea').waitFor();
+    await scaled.keyboard.press('Escape');
+    const cutBoard = await board.boundingBox();
+    await scaled.mouse.move(cutBoard.x + 750 * imageScale, cutBoard.y + 270 * imageScale);
+    await scaled.mouse.down();
+    await scaled.mouse.move(cutBoard.x + 810 * imageScale, cutBoard.y + 320 * imageScale);
+    await board.locator('.box-draft-rect').waitFor();
+    await scaled.keyboard.press('Escape');
+    await scaled.mouse.up();
+    await board.locator('.box-draft-rect').waitFor({ state: 'hidden' });
+    await toggle.click();
+    assert.equal(await board.locator('.explode-block').count(), 2);
+    await scaled.getByRole('button', { name: 'Smart Select', exact: true }).click();
+    const image = await board.boundingBox();
+    await scaled.mouse.click(image.x + 408 * image.width / 960, image.y + 155 * image.height / 480);
+    const smartRect = board.locator('.box-annotation-rect').last();
+    assert.ok(Math.abs(parseFloat(await smartRect.evaluate((el) => el.style.left)) - 395 * 100 / 960) < 0.001);
   });
   assert.deepEqual(errors, []);
 });

@@ -481,6 +481,8 @@ const messages = {
   "workspace.keepChildNote": "Keep as child note",
   "workspace.keepStandaloneNote": "Keep separate",
   "workspace.pageActions": "Actions for {name}",
+  "workspace.favoritePage": "Favorite {name}",
+  "workspace.unfavoritePage": "Unfavorite {name}",
   "workspace.renamePage": "Rename page",
   "workspace.movePageEarlier": "Move earlier",
   "workspace.movePageLater": "Move later",

@@ -481,6 +481,8 @@ const messages = {
   "workspace.keepChildNote": "作為子批註",
   "workspace.keepStandaloneNote": "保持獨立",
   "workspace.pageActions": "{name} 的頁面操作",
+  "workspace.favoritePage": "收藏 {name}",
+  "workspace.unfavoritePage": "取消收藏 {name}",
   "workspace.renamePage": "重新命名頁面",
   "workspace.movePageEarlier": "往前移一頁",
   "workspace.movePageLater": "往後移一頁",
