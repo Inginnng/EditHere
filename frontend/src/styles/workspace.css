@@ -1418,3 +1418,9 @@
     box-shadow: var(--shadow-dialog);
   }
 }
+
+.explode-block.passive,
+.explode-block.passive .explode-handle {
+  pointer-events: none;
+  cursor: inherit;
+}

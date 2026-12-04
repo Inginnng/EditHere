@@ -2189,6 +2189,11 @@
         <source>待确认：%1</source>
         <translation>To clarify: %1</translation>
     </message>
+    <message>
+        <location filename="../model.cpp" line="2092"/>
+        <source>项目页面收藏格式不正确</source>
+        <translation>Invalid page favorite format</translation>
+    </message>
 </context>
 <context>
     <name>h2d::AiCredentials</name>
@@ -3713,9 +3718,14 @@ The previous shortcut could not be restored. Please set the new annotation short
         <translation>A new version, %1, is available.</translation>
     </message>
     <message>
-        <location filename="../controller.cpp" line="665"/>
-        <source>跳过</source>
-        <translation>Skip</translation>
+        <location filename="../controller.cpp" line="673"/>
+        <source>跳过此版本</source>
+        <translation>Skip This Version</translation>
+    </message>
+    <message>
+        <location filename="../controller.cpp" line="675"/>
+        <source>稍后提醒</source>
+        <translation>Remind Me Later</translation>
     </message>
     <message>
         <location filename="../controller.cpp" line="715"/>

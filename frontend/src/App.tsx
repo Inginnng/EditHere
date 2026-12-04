@@ -1201,6 +1201,7 @@ export default function App() {
           {view === 'workspace' && pages.length > 0 && (
             <WorkspaceView
               key={workspaceGeneration.current}
+              getWorkspaceGeneration={() => workspaceGeneration.current}
               prepareWorkspaceSnapshot={prepareWorkspaceSnapshot}
               pages={pages}
               activePageId={activePageId}
@@ -1218,10 +1219,11 @@ export default function App() {
               onFavoritePage={favoritePage}
               onChangePage={changePage}
               onHydratePageBlocks={hydratePageBlocks}
-              onUpdatePages={(update) => {
-                reportWorkspaceChange();
-                setPages(update);
-              }}
+              onUpdatePages={(update) => setPages((prev) => {
+                const next = update(prev);
+                if (next !== prev) reportWorkspaceChange();
+                return next;
+              })}
               onUpdateGroupNotes={(update) => {
                 reportWorkspaceChange();
                 setGroupNotes(update);

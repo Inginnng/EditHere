@@ -262,19 +262,19 @@ class StartupFlowTests : public QObject {
                                   QString("current"), 4000);
     }
 #endif
-    void startupUpdateWaitsForFirstUserInteractionAndSchedulesOnce() {
+    void startupUpdateSchedulesOnceEvenWhenStartingInTheTray() {
         QTemporaryDir directory;
         auto settings = quietSettings();
         settings.checkUpdatesOnStartup = true;
         Controller controller(nullptr, settings, directory.filePath("settings.ini"));
         controller.start(false, {}, true);
-        QVERIFY(!controller.findChild<UpdateChecker *>("startupUpdateChecker"));
+        auto checker = controller.findChild<UpdateChecker *>("startupUpdateChecker");
+        QVERIFY(checker);
+        QVERIFY(!checker->busy()); // The startup delay keeps launching non-blocking.
         auto shortcut = controller.findChild<GlobalShortcut *>("annotateShortcut");
         QVERIFY(shortcut);
         QVERIFY(QMetaObject::invokeMethod(shortcut, "triggered", Qt::DirectConnection));
-        auto checker = controller.findChild<UpdateChecker *>("startupUpdateChecker");
-        QVERIFY(checker);
-        QVERIFY(!checker->busy()); // Check runs after the startup delay, not in the user action.
+        QCOMPARE(controller.findChild<UpdateChecker *>("startupUpdateChecker"), checker);
         controller.activate();
         controller.start(false);
         QCOMPARE(controller.findChildren<UpdateChecker *>("startupUpdateChecker").size(), 1);
@@ -332,8 +332,8 @@ class StartupFlowTests : public QObject {
             if (closeWindow)
                 prompt->close();
             else
-                for (auto button : prompt->buttons())
-                    if (prompt->buttonRole(button) == QMessageBox::RejectRole) button->click();
+                if (auto skip = prompt->findChild<QPushButton *>("skipStartupUpdateVersion")) skip->click();
+                else prompt->reject();
         });
         StartupFlowTestAccess::deliver(controller, offeredRelease());
         QVERIFY(prompted);
@@ -341,11 +341,51 @@ class StartupFlowTests : public QObject {
         QCOMPARE(editor->document().id, document.id);
         QVERIFY(editor->document().notes == document.notes);
         QVERIFY(editor->document().dirty);
+        QSettings preferences(directory.filePath("settings.ini"), QSettings::IniFormat);
+        QCOMPARE(preferences.value("updates/skippedVersion").toString(), closeWindow ? QString() : QString("0.11.0"));
         controller.start(false);
         StartupFlowTestAccess::present(controller);
         QCOMPARE(controller.findChildren<UpdateChecker *>("startupUpdateChecker").size(), 1);
         QVERIFY(!QApplication::activeModalWidget());
         editor->hide();
+    }
+    void skippedStartupVersionStaysSkippedAcrossLaunchesAndNewVersionPrompts() {
+        QTemporaryDir directory;
+        const auto settingsFile = directory.filePath("settings.ini");
+        auto settings = quietSettings();
+        settings.checkUpdatesOnStartup = true;
+        {
+            Controller first(nullptr, settings, settingsFile);
+            QTimer::singleShot(0, [] {
+                auto prompt = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+                QVERIFY(prompt);
+                auto skip = prompt->findChild<QPushButton *>("skipStartupUpdateVersion");
+                if (!skip) prompt->reject();
+                QVERIFY(skip);
+                skip->click();
+            });
+            StartupFlowTestAccess::deliver(first, offeredRelease());
+        }
+        Controller restarted(nullptr, settings, settingsFile);
+        StartupFlowTestAccess::setCapture(restarted, true);
+        auto same = offeredRelease();
+        same.tagName = "0.11.0";
+        StartupFlowTestAccess::deliver(restarted, same);
+        QVERIFY(!StartupFlowTestAccess::pending(restarted));
+        StartupFlowTestAccess::setCapture(restarted, false);
+        bool shown = false;
+        QTimer::singleShot(0, [&] {
+            auto prompt = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            QVERIFY(prompt);
+            shown = prompt->objectName() == "startupUpdatePrompt" && prompt->text().contains("v0.11.1");
+            prompt->reject();
+        });
+        auto next = offeredRelease();
+        next.tagName = "v0.11.1";
+        StartupFlowTestAccess::deliver(restarted, next);
+        QVERIFY(shown);
+        QSettings preferences(settingsFile, QSettings::IniFormat);
+        QCOMPARE(preferences.value("updates/skippedVersion").toString(), QString("0.11.0"));
     }
     void startupUpdateDefersDuringActiveWork_data() {
         QTest::addColumn<QString>("activity");
