@@ -287,7 +287,10 @@ B2Window::B2Window(const AppSettings &settings, const QString &settingsFile, QWi
     webview_->navigate(server_.indexUrl());
 }
 
-B2Window::~B2Window() = default;
+B2Window::~B2Window() {
+    // Close WebView2 before QWidget tears down its parent HWND.
+    delete webview_;
+}
 
 bool B2Window::isEffectiveDark() const {
     if (hasDarkOverride_) return uiDarkOverride_;

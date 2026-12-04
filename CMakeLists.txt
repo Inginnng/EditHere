@@ -491,6 +491,10 @@ if(WIN32)
   set_target_properties(i18n_tests PROPERTIES WIN32_EXECUTABLE FALSE)
   if(TARGET edithere_sync_b2_ui)
     add_dependencies(startup_flow_tests edithere_sync_b2_ui)
+    add_test(NAME windows-startup-opt-out COMMAND startup_flow_tests -platform windows
+      startupUpdateDefaultPreservesExplicitOptOut
+      -o "${CMAKE_CURRENT_BINARY_DIR}/windows-startup-opt-out-test.log,txt")
+    set_tests_properties(windows-startup-opt-out PROPERTIES TIMEOUT 35)
     add_test(NAME windows-capture-workbench COMMAND startup_flow_tests -platform windows
       windowsCaptureHandsSelectionToLiveWorkbench liveWorkbenchSavesAndReopensPageFavorites
       -o "${CMAKE_CURRENT_BINARY_DIR}/windows-capture-workbench-test.log,txt")
