@@ -1579,10 +1579,6 @@ class StartupFlowTests : public QObject {
         stalePage["redactedPngBase64"] = QString::fromLatin1(encodePng(projected).toBase64());
         stalePage["blocks"] = QJsonArray{QJsonObject{{"source", rect(20, 40)}, {"dest", rect(220.25, 40)}}};
         stale["pages"] = QJsonArray{stalePage};
-        StartupFlowTestAccess::rpc(window, "clipboard.copyImage", {{"page", stalePage}});
-        const auto preview = QGuiApplication::clipboard()->image();
-        QVERIFY(!preview.isNull());
-        QCOMPARE(preview.pixelColor(286, 120), QColor(Qt::red));
         const auto single = fixture.filePath("single.edithere");
         QVERIFY(save(single, stale));
         const auto document = loadDocument(single);
@@ -1591,6 +1587,7 @@ class StartupFlowTests : public QObject {
         QCOMPARE(document.image.pixelColor(262, 96), QColor(Qt::yellow));
         QCOMPARE(layoutMovements(*document.layout).first().destination.x(), 220.25);
         QCOMPARE(renderLayout(document.image, *document.layout).pixelColor(262, 96), QColor(Qt::red));
+        QCOMPARE(previewImage(document).pixelColor(286, 120), QColor(Qt::red));
         rpc("page.favorite", firstId, true);
         QVERIFY(!window.hasUnsavedChanges());
         QVERIFY(window.openMediaPath(single));
