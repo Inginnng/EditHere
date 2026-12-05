@@ -84,6 +84,7 @@ struct Document {
     std::optional<LayoutState> layout;
     QHash<QString, QString> feedbackObjectIds;
     bool dirty = false;
+    bool favorite = false;
 };
 QByteArray encodePng(const QImage &image);
 // Opaque images, such as decoded video frames, trade a little size for speed.

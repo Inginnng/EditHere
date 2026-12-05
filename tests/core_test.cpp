@@ -1748,6 +1748,31 @@ class CoreTests : public QObject {
                       QJsonDocument(exportDocument(doc, true)).toJson());
         }
     }
+    void projectFavoriteRoundTrip() {
+        QImage image(64, 48, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        auto document = fromImage(image, "file", "Favorite page");
+        const auto readObject = [&] {
+            return QJsonDocument::fromJson(serializeDocument(document, true)).object();
+        };
+        auto project = readObject();
+        QVERIFY(!project.contains("favorite"));
+        QVERIFY(!loadDocumentObject(project, {}).favorite);
+        document.favorite = true;
+        project = readObject();
+        QCOMPARE(project["favorite"].toBool(), true);
+        QVERIFY(loadDocumentObject(project, {}).favorite);
+        const auto artifacts = qEnvironmentVariable("H2D_TEST_ARTIFACTS");
+        if (!artifacts.isEmpty()) {
+            QVERIFY(QDir().mkpath(artifacts));
+            saveBytes(QDir(artifacts).filePath("project-favorite.json"), serializeDocument(document, true));
+        }
+        project["favorite"] = false;
+        QVERIFY(!loadDocumentObject(project, {}).favorite);
+        project["favorite"] = 1;
+        QVERIFY_EXCEPTION_THROWN(loadDocumentObject(project, {}), std::runtime_error);
+    }
+
     void legacyFeedbackStillImports() {
         // The compact feedback moved to the object structure in 0.9.0, but the parallel
         // annotations/changes arrays stay importable (docs/AGENT-CLI.md). Nothing writes that

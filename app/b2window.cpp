@@ -287,7 +287,10 @@ B2Window::B2Window(const AppSettings &settings, const QString &settingsFile, QWi
     webview_->navigate(server_.indexUrl());
 }
 
-B2Window::~B2Window() = default;
+B2Window::~B2Window() {
+    // Close WebView2 before QWidget tears down its parent HWND.
+    delete webview_;
+}
 
 bool B2Window::isEffectiveDark() const {
     if (hasDarkOverride_) return uiDarkOverride_;
@@ -792,7 +795,7 @@ QJsonArray B2Window::buildPagesJson() const {
         const auto writeMovement = [&page, &markers](QJsonObject &annotation, int index) {
             const auto &marker = markers[index];
             annotation["kind"] = "region";
-            annotation["rect"] = rectToJson(marker.destination.toAlignedRect());
+            annotation["rect"] = rectToJson(marker.destination);
             annotation["blockId"] = savedMovementId(page, index);
             annotation["movement"] = QJsonObject{
                 {"source", rectToJson(marker.source)}, {"rect", rectToJson(marker.destination)},
@@ -821,7 +824,7 @@ QJsonArray B2Window::buildPagesJson() const {
                 a["parent"] = QJsonObject{{"source", rectToJson(note.parent->source)},
                                           {"confirmed", note.parent->state == ParentState::Child}};
             for (int index = 0; index < markers.size(); ++index)
-                if (markers[index].noteIndex == noteIndex) {
+                if (markers[index].noteIndex == noteIndex || note.movementSource == markers[index].source) {
                     writeMovement(a, index);
                     break;
                 }
@@ -838,6 +841,7 @@ QJsonArray B2Window::buildPagesJson() const {
             {"id", page.id},
             {"name", page.name},
             {"routeHint", page.routeHint},
+            {"favorite", page.document.favorite},
             {"width", page.document.image.width()},
             {"height", page.document.image.height()},
             {"imageUrl", page.mediaUrl},
@@ -1217,7 +1221,8 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
         return;
     }
 
-    if (method == "page.select" || method == "page.remove" || method == "page.rename" || method == "page.move") {
+    if (method == "page.select" || method == "page.remove" || method == "page.rename" ||
+        method == "page.move" || method == "page.favorite") {
         const QString pageId = params.value("pageId").toString();
         const auto page = std::find_if(pages_.cbegin(), pages_.cend(),
                                        [&pageId](const B2Page &p) { return p.id == pageId; });
@@ -1232,6 +1237,22 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
         }
 
         const auto index = page - pages_.cbegin();
+        if (method == "page.favorite") {
+            const auto favorite = params.value("favorite");
+            if (!favorite.isBool()) {
+                sendRpcResult(id, false, {}, QStringLiteral("Favorite must be a boolean"));
+                return;
+            }
+            const bool changed = page->document.favorite != favorite.toBool();
+            if (changed) {
+                pages_[index].document.favorite = favorite.toBool();
+                markWorkspaceDirty();
+                pushEvent("page.favoriteUpdated", {{"generation", workspaceGeneration_},
+                                                 {"pageId", pageId}, {"favorite", favorite}});
+            }
+            sendRpcResult(id, true, QJsonObject{{"pageId", pageId}, {"favorite", favorite}, {"changed", changed}});
+            return;
+        }
         if (method == "page.rename" || method == "page.move") {
             const auto name = params.value("name").toString().trimmed();
             const auto offset = params.value("offset").toInt();
@@ -1758,13 +1779,29 @@ Document B2Window::buildDocumentFromJsPage(const B2Page &basePage, const QJsonOb
     doc.layout.reset();
 
     QVector<LayoutSequence> sequences;
-    QSet<QString> seenSequenceSources;
     const QSizeF imgBoundsF(doc.image.size());
     const auto clipping = QRectF(QPointF(), imgBoundsF);
     const auto readRect = [&clipping](const QJsonObject &r) {
         return QRectF(QPointF(r.value("x1").toDouble(), r.value("y1").toDouble()),
                       QPointF(r.value("x2").toDouble(), r.value("y2").toDouble())).intersected(clipping);
     };
+    const auto addMovement = [&sequences](const QRectF &source, const QRectF &destination) {
+        if (source.width() < 1 || source.height() < 1 || destination.width() < 1 || destination.height() < 1)
+            return;
+        if (std::any_of(sequences.cbegin(), sequences.cend(),
+                        [&source](const LayoutSequence &item) { return item.source == source; })) return;
+        sequences.append(LayoutSequence{source, {destination}});
+    };
+    // The block order determines which moved slice is visible at an overlap.
+    for (const auto &value : jsPage.value("blocks").toArray()) {
+        const auto block = value.toObject();
+        const auto source = readRect(block.value("source").toObject());
+        const auto dest = readRect(block.value("dest").toObject());
+        if (std::abs(dest.x() - source.x()) >= 1 || std::abs(dest.y() - source.y()) >= 1 ||
+            std::abs(dest.right() - source.right()) >= 1 || std::abs(dest.bottom() - source.bottom()) >= 1 ||
+            std::abs(dest.width() - source.width()) >= 1 || std::abs(dest.height() - source.height()) >= 1)
+            addMovement(source, dest);
+    }
     const QJsonArray anns = jsPage.value("annotations").toArray();
     for (const auto &val : anns) {
         const QJsonObject ann = val.toObject();
@@ -1808,12 +1845,7 @@ Document B2Window::buildDocumentFromJsPage(const B2Page &basePage, const QJsonOb
         } else {
             note.isPoint = false;
             const QJsonObject r = ann.value("rect").toObject();
-            const int x1 = r.value("x1").toInt();
-            const int y1 = r.value("y1").toInt();
-            const int x2 = std::max(x1 + 1, r.value("x2").toInt());
-            const int y2 = std::max(y1 + 1, r.value("y2").toInt());
-            note.rect = QRect(x1, y1, x2 - x1, y2 - y1)
-                            .intersected(QRect(QPoint(0, 0), doc.image.size()));
+            note.rect = readRect(r).toAlignedRect();
             if (note.rect.isEmpty()) continue;
 
             if (ann.contains("movement") && ann.value("movement").isObject() && !doc.image.isNull()) {
@@ -1824,13 +1856,7 @@ Document B2Window::buildDocumentFromJsPage(const B2Page &basePage, const QJsonOb
                     dstRect.width() >= 1.0 && dstRect.height() >= 1.0) {
                     note.movementSource = srcRect;
                     note.rect = dstRect.toAlignedRect();
-                    const QString srcKey = QString("%1,%2,%3,%4")
-                                               .arg(srcRect.x()).arg(srcRect.y())
-                                               .arg(srcRect.width()).arg(srcRect.height());
-                    if (!seenSequenceSources.contains(srcKey)) {
-                        seenSequenceSources.insert(srcKey);
-                        sequences.append(LayoutSequence{srcRect, {dstRect}});
-                    }
+                    addMovement(srcRect, dstRect);
                 }
             }
         }
@@ -1951,12 +1977,18 @@ void B2Window::handleUpdatePageImage(const QJsonValue &rpcId, const QJsonObject 
     }
     for (auto &page : pages_) {
         if (page.id == pageId) {
-            page.document.image = img;
-            page.document.png = bytes;
-            page.document.candidates = detectBlocks(page.document.image);
+            auto replacement = page;
+            replacement.document.image = img;
+            replacement.document.png = bytes;
+            replacement.document.candidates = detectBlocks(img);
+            try {
+                replacement.document = buildDocumentFromJsPage(replacement, params.value("layoutPage").toObject());
+            } catch (const std::exception &e) {
+                sendRpcResult(rpcId, false, {}, QString::fromUtf8(e.what()));
+                return;
+            }
+            page.document = std::move(replacement.document);
             page.blocksDetected = true;
-            page.document.notes.clear();
-            page.document.layout.reset();
             page.mediaUrl = server_.registerImage(page.id, page.document.image, page.document.png);
             markWorkspaceDirty();
             sendRpcResult(rpcId, true, QJsonObject{

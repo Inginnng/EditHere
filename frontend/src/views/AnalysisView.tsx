@@ -18,9 +18,10 @@ import { generateAnalysisText } from '../bridge/mockBridge';
 import type { GalleryPage, GroupNote, ProviderConfig } from '../bridge/types';
 import {
   attachRedactedPagesToPayload,
-  composeBaseWithEditsToPng,
+  composePageToPng,
   loadBitmapForPage,
 } from '../utils/canvasCompose';
+import { isBlockTransformed } from '../utils/workspaceGeometry';
 
 interface AnalysisViewProps {
   pages: GalleryPage[];
@@ -89,13 +90,13 @@ export default function AnalysisView({
 
   useEffect(() => {
     let cancelled = false;
-    if (!selectedPage || (mosaicCount === 0 && brushCount === 0)) {
+    if (!selectedPage || (mosaicCount === 0 && brushCount === 0 && !selectedPage.blocks.some(isBlockTransformed))) {
       setRedactedPreviewUrl(null);
       return;
     }
     loadBitmapForPage(selectedPage).then((img) => {
       if (cancelled || !img) return;
-      const rendered = composeBaseWithEditsToPng(selectedPage, img);
+      const rendered = composePageToPng(selectedPage, img, false);
       if (rendered.dataUrl) {
         setRedactedPreviewUrl(rendered.dataUrl);
       }
@@ -103,7 +104,7 @@ export default function AnalysisView({
     return () => {
       cancelled = true;
     };
-  }, [selectedPage?.id, selectedPage?.imageUrl, selectedPage?.mosaics, selectedPage?.brushStrokes, mosaicCount, brushCount]);
+  }, [selectedPage?.id, selectedPage?.imageUrl, selectedPage?.blocks, selectedPage?.mosaics, selectedPage?.brushStrokes, mosaicCount, brushCount]);
 
   const handleAnalyze = async () => {
     if (busy) {

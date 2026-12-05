@@ -553,8 +553,7 @@ void Controller::start(bool demo, const QString &path, bool background, bool fir
         showCurrentWindow();
         return;
     }
-    if (!background)
-        scheduleStartupUpdate();
+    scheduleStartupUpdate();
 #ifdef Q_OS_MACOS
     if (!tray_.isVisible())
         editor_.show();
@@ -649,27 +648,48 @@ void Controller::presentStartupUpdate() {
         pendingStartupUpdate_.reset();
         return;
     }
+    auto version = pendingStartupUpdate_->tagName.trimmed();
+    if (version.startsWith(QLatin1Char('v'), Qt::CaseInsensitive)) version.remove(0, 1);
+    const auto settingsPath = settingsFile_.isEmpty()
+                                  ? QDir(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation))
+                                        .filePath("settings.ini") : settingsFile_;
+    QSettings persisted(settingsPath, QSettings::IniFormat);
+    const auto skipKey = QStringLiteral("updates/skippedVersion");
+    if (!version.isEmpty() && persisted.value(skipKey).toString() == version) {
+        pendingStartupUpdate_.reset();
+        return;
+    }
+
     if (capturing_ || !agentSessionId_.isEmpty() || QApplication::activeModalWidget() || editor_.guideActive()) {
         QTimer::singleShot(500, this, &Controller::presentStartupUpdate);
         return;
     }
     const auto release = std::move(*pendingStartupUpdate_);
     pendingStartupUpdate_.reset();
-    if (useB2Ui_) {
-        showCurrentWindow();
-        b2Window_->offerUpdate(release);
-        return;
-    }
+    QWidget *parent = b2Window_ && b2Window_->isVisible() ? static_cast<QWidget *>(b2Window_.get()) : &editor_;
     QMessageBox prompt(QMessageBox::Information, tr("EditHere 更新"),
-                       tr("发现新版本 %1。").arg(release.tagName), QMessageBox::NoButton, &editor_);
+                       tr("发现新版本 %1。").arg(release.tagName), QMessageBox::NoButton, parent);
     prompt.setObjectName("startupUpdatePrompt");
     auto update = prompt.addButton(tr("查看更新"), QMessageBox::AcceptRole);
-    auto skip = prompt.addButton(tr("跳过"), QMessageBox::RejectRole);
-    prompt.setDefaultButton(skip);
-    prompt.setEscapeButton(skip);
+    auto skip = prompt.addButton(tr("跳过此版本"), QMessageBox::ActionRole);
+    skip->setObjectName("skipStartupUpdateVersion");
+    auto later = prompt.addButton(tr("稍后提醒"), QMessageBox::RejectRole);
+    prompt.setDefaultButton(update);
+    prompt.setEscapeButton(later);
     prompt.exec();
-    if (prompt.clickedButton() == update)
-        openSettingsDialog(true, false, &release);
+    if (prompt.clickedButton() == skip && !version.isEmpty()) {
+        persisted.setValue(skipKey, version);
+        persisted.sync();
+        if (persisted.status() != QSettings::NoError)
+            diagnostics::write(diagnostics::Level::Warning, "updates.skip.persist", "Could not save the skipped update version");
+    } else if (prompt.clickedButton() == update) {
+        if (useB2Ui_) {
+            showCurrentWindow();
+            b2Window_->offerUpdate(release);
+        } else {
+            openSettingsDialog(true, false, &release);
+        }
+    }
 }
 void Controller::readInstallationReceipt(int retries) {
     // An explicit settings file keeps test/development instances isolated from

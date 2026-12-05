@@ -53,6 +53,7 @@ SCHEMAS = (
     "feedback-v1.1.schema.json",
     "feedback-v2.schema.json",
     "project-v3.schema.json",
+    "image-set-project-v1.schema.json",
     "video-feedback-v1.schema.json",
     "video-project-v1.schema.json",
 )
@@ -68,6 +69,8 @@ def export(name):
 
 def retrieve_schema(uri):
     # Resolve only bundled schemas; validation must never fetch a network URL.
+    if uri == "urn:edithere:project:3.0.0":
+        return Resource.from_contents(schema("project-v3.schema.json"))
     if uri == "urn:edithere:feedback-minimal:4":
         return Resource.from_contents(schema("feedback-minimal-v4.schema.json"))
     if uri == "urn:edithere:feedback-minimal:3":
@@ -389,6 +392,17 @@ for version, artifact in (("v1", "feedback-v1.json"), ("v1.1", "feedback-v1.1.js
 # The current project format, including a region made by hand.
 validate("project-v3.schema.json", export("project-v3.json"))
 print("PASS: project export project-v3.json")
+favorite_project = export("project-favorite.json")
+validate("project-v3.schema.json", favorite_project)
+assert favorite_project["favorite"] is True
+favorite_set = export("image-set-project-v1.json")
+validate("image-set-project-v1.schema.json", favorite_set)
+assert all("favorite" not in page for page in favorite_set["pages"])
+assert [page["document"].get("favorite", False) for page in favorite_set["pages"]] == [False, True]
+manifest = {"schemaVersion": favorite_set["schemaVersion"], "name": "Manifest",
+            "pages": [{"id": "home", "name": "Home", "path": "home.png", "favorite": True}]}
+validate("image-set-project-v1.schema.json", manifest)
+print("PASS: single-page and embedded image set favorites, and an external manifest")
 parent_project = copy.deepcopy(export("project-v3.json"))
 parent_note = next(note for note in parent_project["annotations"]
                    if note["kind"] == "rectangle" and "movementSource" not in note)

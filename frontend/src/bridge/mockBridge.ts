@@ -1,4 +1,5 @@
 import type { Translate } from '../i18n';
+import { isBlockTransformed } from '../utils/workspaceGeometry';
 import { version as productVersion } from '../../package.json';
 import type {
   DiagnosticsInfo,
@@ -19,15 +20,6 @@ import type {
 
 function makeBlock(id: string, source: PixelRect): ExplodeBlock {
   return { id, source, dest: { ...source } };
-}
-
-export function isBlockTransformed(block: ExplodeBlock): boolean {
-  return (
-    block.dest.x1 !== block.source.x1 ||
-    block.dest.y1 !== block.source.y1 ||
-    block.dest.x2 !== block.source.x2 ||
-    block.dest.y2 !== block.source.y2
-  );
 }
 
 export const providerPresets = (t: Translate): ProviderPreset[] => [

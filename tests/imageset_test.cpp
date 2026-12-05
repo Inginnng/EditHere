@@ -40,22 +40,45 @@ class ImageSetTests : public QObject {
         try {
         TestDirectory dir;
         auto set = sample(); set.groupNotes.append(QJsonObject{{"text", "Consistent spacing"}});
-        saveBytes(dir.filePath("project.edithere"), serializeImageSet(set));
+        set.pages[1].document.favorite = true;
+        const auto project = serializeImageSet(set);
+        saveBytes(dir.filePath("project.edithere"), project);
+        const auto artifacts = qEnvironmentVariable("H2D_TEST_ARTIFACTS");
+        if (!artifacts.isEmpty()) {
+            QVERIFY(QDir().mkpath(artifacts));
+            saveBytes(QDir(artifacts).filePath("image-set-project-v1.json"), project);
+        }
         QVERIFY(isImageSetFile(dir.filePath("project.edithere")));
         const auto restored = loadImageSet(dir.filePath("project.edithere"));
         QCOMPARE(restored.pages.size(), 2);
         QCOMPARE(restored.pages[1].id, QString("settings"));
+        QVERIFY(!restored.pages[0].document.favorite);
+        QVERIFY(restored.pages[1].document.favorite);
         QCOMPARE(restored.pages[1].document.notes[0].comment, QString("Use a larger title"));
         QCOMPARE(imageSetAnnotationCount(restored), 2);
+        auto external = QJsonDocument::fromJson(project).object();
+        auto pages = external["pages"].toArray();
+        auto second = pages[1].toObject();
+        second["favorite"] = false;
+        pages[1] = second;
+        external["pages"] = pages;
+        saveBytes(dir.filePath("project.edithere"), QJsonDocument(external).toJson());
+        QVERIFY(!loadImageSet(dir.filePath("project.edithere")).pages[1].document.favorite);
+        second["favorite"] = "true";
+        pages[1] = second;
+        external["pages"] = pages;
+        saveBytes(dir.filePath("project.edithere"), QJsonDocument(external).toJson());
+        QVERIFY_EXCEPTION_THROWN(loadImageSet(dir.filePath("project.edithere")), std::runtime_error);
         } catch (const std::exception &error) { QFAIL(error.what()); }
     }
     void manifestReplacementKeepsPageIdentityAndRejectsStaleHash() {
         TestDirectory dir; auto set = sample();
         const auto image = dir.filePath("home.png"); saveBytes(image, set.pages[0].document.png);
         const auto manifest = dir.filePath("set.json");
-        QJsonObject value{{"schemaVersion", ImageSetVersion}, {"name", "Project"}, {"pages", QJsonArray{QJsonObject{{"id", "home"}, {"name", "Home"}, {"path", "home.png"}}}}};
+        QJsonObject value{{"schemaVersion", ImageSetVersion}, {"name", "Project"}, {"pages", QJsonArray{QJsonObject{{"id", "home"}, {"name", "Home"}, {"path", "home.png"}, {"favorite", true}}}}};
         saveBytes(manifest, QJsonDocument(value).toJson());
         QCOMPARE(loadImageSet(manifest).pages[0].id, QString("home"));
+        QVERIFY(loadImageSet(manifest).pages[0].document.favorite);
         QImage next(200, 100, QImage::Format_ARGB32); next.fill(Qt::red); saveBytes(image, encodePng(next));
         const auto updated = loadImageSet(manifest);
         QCOMPARE(updated.pages[0].id, QString("home")); QCOMPARE(updated.pages[0].document.image.size(), QSize(200, 100));

@@ -1224,6 +1224,7 @@ static QJsonObject documentObject(const Document &input, bool embed, bool curren
     }
     if (current) {
         result.insert("annotationSpace", "result");
+        if (d.favorite) result.insert("favorite", true);
         if (!d.layout)
             result.insert("layout", QJsonValue::Null);
     }
@@ -2087,6 +2088,10 @@ Document loadDocumentObject(QJsonObject root, const QString &path) {
         fields.append("layout");
     if (current) {
         fields.append("annotationSpace");
+        if (root.contains("favorite")) {
+            if (!root["favorite"].isBool()) fail(tr("项目页面收藏格式不正确"));
+            fields.append("favorite");
+        }
         if (root["annotationSpace"] != "result" ||
             (!root["layout"].isNull() && !root["layout"].isObject()))
             fail(tr("项目坐标或布局格式不正确"));
@@ -2141,6 +2146,7 @@ Document loadDocumentObject(QJsonObject root, const QString &path) {
     if (image.size() != QSize(w, h))
         fail(tr("原图尺寸与项目不一致"));
     Document d = fromImage(image, c["source"].toString(), c["title"].toString());
+    d.favorite = current && root["favorite"].toBool();
     d.png = png;
     d.id = c["id"].toString();
     d.createdAt = c["createdAt"].toString();

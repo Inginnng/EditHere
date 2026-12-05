@@ -2189,6 +2189,11 @@
         <source>待确认：%1</source>
         <translation>待確認：%1</translation>
     </message>
+    <message>
+        <location filename="../model.cpp" line="2092"/>
+        <source>项目页面收藏格式不正确</source>
+        <translation>專案頁面收藏格式不正確</translation>
+    </message>
 </context>
 <context>
     <name>h2d::AiCredentials</name>
@@ -3713,9 +3718,14 @@
         <translation>發現新版本 %1。</translation>
     </message>
     <message>
-        <location filename="../controller.cpp" line="665"/>
-        <source>跳过</source>
-        <translation>跳過</translation>
+        <location filename="../controller.cpp" line="673"/>
+        <source>跳过此版本</source>
+        <translation>略過此版本</translation>
+    </message>
+    <message>
+        <location filename="../controller.cpp" line="675"/>
+        <source>稍后提醒</source>
+        <translation>稍後提醒</translation>
     </message>
     <message>
         <location filename="../controller.cpp" line="715"/>

@@ -80,6 +80,10 @@ ImageSet loadImageSet(const QString &path) {
             }
             document = loadDocument(filePath);
         }
+        if (!feedback && page.contains("favorite")) {
+            if (!page["favorite"].isBool()) fail("Invalid page favorite.");
+            document.favorite = page["favorite"].toBool();
+        }
         pixels += qint64(document.image.width()) * document.image.height();
         if (pixels > MaxSetPixels) fail("Image set exceeds 128 million pixels.");
         document.title = page["name"].toString();

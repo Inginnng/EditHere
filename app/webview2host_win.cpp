@@ -20,6 +20,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 
 namespace h2d {
 
@@ -256,6 +257,7 @@ class WebView2Host::Impl {
     std::int64_t processFailedToken = 0;
     bool initialized = false;
     bool comInitialized = false;
+    const std::shared_ptr<QPointer<WebView2Host>> callbackTarget = std::make_shared<QPointer<WebView2Host>>();
     QUrl pendingUrl;
     QList<QJsonObject> outboundQueue;
 
@@ -302,6 +304,8 @@ WebView2Host::WebView2Host(QWidget *parent)
 }
 
 WebView2Host::~WebView2Host() {
+    // WebView2 can call back while Qt destroys the HWND, before QPointer would clear itself.
+    impl_->callbackTarget->clear();
     delete impl_;
     impl_ = nullptr;
 }
@@ -322,11 +326,13 @@ void WebView2Host::initialize() {
     QDir().mkpath(userDataDir);
     const std::wstring wUserData = QDir::toNativeSeparators(userDataDir).toStdWString();
 
-    QPointer<WebView2Host> self(this);
+    const auto host = impl_->callbackTarget;
+    *host = this;
 
     auto *envHandler = new ComCallback(
         kIidEnvCompletedHandler,
-        [self](std::uintptr_t resultArg, void *envPtr) -> HRESULT {
+        [host](std::uintptr_t resultArg, void *envPtr) -> HRESULT {
+            const auto &self = *host;
             const HRESULT result = static_cast<HRESULT>(resultArg);
             if (!self) return S_OK;
             if (FAILED(result) || !envPtr) {
@@ -348,7 +354,8 @@ void WebView2Host::initialize() {
 
             auto *ctrlHandler = new ComCallback(
                 kIidControllerCompletedHandler,
-                [self](std::uintptr_t ctrlResultArg, void *ctrlPtr) -> HRESULT {
+                [host](std::uintptr_t ctrlResultArg, void *ctrlPtr) -> HRESULT {
+                    const auto &self = *host;
                     const HRESULT ctrlResult = static_cast<HRESULT>(ctrlResultArg);
                     if (!self) return S_OK;
                     if (FAILED(ctrlResult) || !ctrlPtr) {
@@ -373,7 +380,8 @@ void WebView2Host::initialize() {
 
                     auto *processHandler = new ComCallback(
                         kIidProcessFailedHandler,
-                        [self](std::uintptr_t, void *argsPtr) -> HRESULT {
+                        [host](std::uintptr_t, void *argsPtr) -> HRESULT {
+                            const auto &self = *host;
                             if (!self || !self->ready_) return S_OK;
                             auto kind = ProcessFailedKind::Unknown;
                             if (auto *args = static_cast<ICoreWebView2ProcessFailedEventArgs *>(argsPtr))
@@ -385,8 +393,8 @@ void WebView2Host::initialize() {
                                 kind == ProcessFailedKind::Unknown) {
                                 self->ready_ = false;
                                 // Let the COM callback return before the controller switches editors.
-                                QTimer::singleShot(0, self.data(), [self, msg]() {
-                                    if (self) emit self->failed(msg);
+                                QTimer::singleShot(0, self.data(), [host, msg]() {
+                                    if (*host) emit (*host)->failed(msg);
                                 });
                             }
                             return S_OK;
@@ -414,7 +422,8 @@ void WebView2Host::initialize() {
 
                     auto *msgHandler = new ComCallback(
                         kIidWebMessageReceivedHandler,
-                        [self](std::uintptr_t, void *argsPtr) -> HRESULT {
+                        [host](std::uintptr_t, void *argsPtr) -> HRESULT {
+                            const auto &self = *host;
                             if (!self || !argsPtr) return S_OK;
                             auto *args = static_cast<ICoreWebView2WebMessageReceivedEventArgs *>(argsPtr);
                             LPWSTR jsonStr = nullptr;
@@ -433,7 +442,8 @@ void WebView2Host::initialize() {
 
                     auto *navHandler = new ComCallback(
                         kIidNavigationCompletedHandler,
-                        [self](std::uintptr_t, void *) -> HRESULT {
+                        [host](std::uintptr_t, void *) -> HRESULT {
+                            const auto &self = *host;
                             if (!self) return S_OK;
                             const auto queued = self->impl_->outboundQueue;
                             self->impl_->outboundQueue.clear();
@@ -515,7 +525,9 @@ void WebView2Host::initialize() {
         const QString msg = QString("WebView2 runtime failed to initialize (HRESULT 0x%1)")
                                 .arg(quint32(hr), 8, 16, QChar('0'));
         diagnostics::write(diagnostics::Level::Error, "b2.webview2_bootstrap_failed", msg);
-        QTimer::singleShot(0, this, [this, msg]() { emit failed(msg); });
+        QTimer::singleShot(0, this, [host, msg]() {
+            if (*host) emit (*host)->failed(msg);
+        });
     }
 }
 

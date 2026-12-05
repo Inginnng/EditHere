@@ -101,6 +101,7 @@ export default function App() {
   const [activePageId, setActivePageId] = useState(() => isDesktopWebView() ? '' : 'home');
   const workspaceGeneration = useRef(-1);
   const workspaceDirty = useRef(false);
+  const pendingFavorites = useRef(new Map<string, { favorite: boolean; committed: boolean }>());
   const workspace = useRef(workspaceState);
   const updateWorkspace = (update: (current: typeof workspaceState) => typeof workspaceState) => {
     workspace.current = update(workspace.current);
@@ -341,15 +342,23 @@ export default function App() {
       if (Array.isArray(state.pages) && typeof state.workspaceGeneration === 'number') {
         const reset = workspaceGeneration.current !== state.workspaceGeneration;
         workspaceGeneration.current = state.workspaceGeneration;
-        if (reset) workspaceDirty.current = false;
-        const nextPages = state.pages as GalleryPage[];
+        if (reset) {
+          workspaceDirty.current = false;
+          pendingFavorites.current.clear();
+        }
+        const nextPages = (state.pages as GalleryPage[]).map((page) => {
+          const pending = pendingFavorites.current.get(page.id);
+          const favorite = Boolean(page.favorite);
+          if (pending) pending.committed = favorite;
+          return { ...page, favorite: pending?.favorite ?? favorite };
+        });
         const requestedActive = typeof state.activePageId === 'string' ? state.activePageId : '';
         setPages((current) => {
           if (reset) return nextPages;
           const previous = new Map(current.map((page) => [page.id, page]));
           return nextPages.map((page) => {
             const edited = previous.get(page.id);
-            return edited ? { ...page, ...edited, name: page.name, routeHint: page.routeHint,
+            return edited ? { ...page, ...edited, name: page.name, routeHint: page.routeHint, favorite: page.favorite,
               blocks: edited.blocks.length > 0 ? edited.blocks : page.blocks } : page;
           });
         });
@@ -369,6 +378,14 @@ export default function App() {
         applyDesktopState(data);
       } else if (eventName === 'agent.state') {
         applyAgentSession(data.active, data.reason);
+      } else if (eventName === 'page.favoriteUpdated') {
+        if (data.generation !== workspaceGeneration.current ||
+            typeof data.pageId !== 'string' || typeof data.favorite !== 'boolean') return;
+        const { pageId, favorite } = data;
+        const pending = pendingFavorites.current.get(pageId);
+        if (pending) pending.committed = favorite;
+        setPages((current) => current.map((page) =>
+          page.id === pageId ? { ...page, favorite: pending?.favorite ?? favorite } : page));
       } else if (eventName === 'page.blocksUpdated') {
         const targetId = typeof data.pageId === 'string' ? data.pageId : '';
         const nextBlocks = Array.isArray(data.blocks) ? (data.blocks as ExplodeBlock[]) : [];
@@ -633,6 +650,29 @@ export default function App() {
     const removedUrl = current[index].imageUrl;
     if (removedUrl?.startsWith('blob:')) URL.revokeObjectURL(removedUrl);
     return true;
+  };
+
+  const favoritePage = async (pageId: string, favorite: boolean) => {
+    const page = workspace.current.pages.find((item) => item.id === pageId);
+    if (!page || pendingFavorites.current.has(pageId)) return;
+    const setFavorite = (value: boolean) => setPages((current) => current.map((item) =>
+      item.id === pageId ? { ...item, favorite: value } : item));
+    setFavorite(favorite);
+    if (!isDesktopWebView()) return;
+
+    const pending = { favorite, committed: Boolean(page.favorite) };
+    pendingFavorites.current.set(pageId, pending);
+    try {
+      const result = await desktopRpc<{ favorite: boolean }>('page.favorite', { pageId, favorite });
+      if (pendingFavorites.current.get(pageId) === pending) setFavorite(result.favorite);
+    } catch (err) {
+      if (pendingFavorites.current.get(pageId) === pending) {
+        setFavorite(pending.committed);
+        notify(err instanceof Error ? err.message : t("workspace.couldNotUpdateThePage"));
+      }
+    } finally {
+      if (pendingFavorites.current.get(pageId) === pending) pendingFavorites.current.delete(pageId);
+    }
   };
 
   const changePage = async (pageId: string, change: { name: string } | { offset: -1 | 1 }) => {
@@ -1161,6 +1201,7 @@ export default function App() {
           {view === 'workspace' && pages.length > 0 && (
             <WorkspaceView
               key={workspaceGeneration.current}
+              getWorkspaceGeneration={() => workspaceGeneration.current}
               prepareWorkspaceSnapshot={prepareWorkspaceSnapshot}
               pages={pages}
               activePageId={activePageId}
@@ -1175,12 +1216,14 @@ export default function App() {
               onClose={closeWorkspace}
               onSelectPage={selectPage}
               onRemovePage={removePage}
+              onFavoritePage={favoritePage}
               onChangePage={changePage}
               onHydratePageBlocks={hydratePageBlocks}
-              onUpdatePages={(update) => {
-                reportWorkspaceChange();
-                setPages(update);
-              }}
+              onUpdatePages={(update) => setPages((prev) => {
+                const next = update(prev);
+                if (next !== prev) reportWorkspaceChange();
+                return next;
+              })}
               onUpdateGroupNotes={(update) => {
                 reportWorkspaceChange();
                 setGroupNotes(update);

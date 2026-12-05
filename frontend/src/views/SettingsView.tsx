@@ -1075,6 +1075,7 @@ export default function SettingsView({
                 </span>
               </div>
 
+              <p style={{ margin: 0, color: 'var(--muted)' }}>{t("settings.githubStarRequest")}</p>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
                 <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                   {[

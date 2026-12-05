@@ -13,6 +13,7 @@ export interface MosaicRegion {
   rect: PixelRect;
   style: 'pixelate' | 'blur';
   strength: number;
+  layer?: 'pre-explode' | 'post-explode';
 }
 
 export interface BrushStroke {
@@ -21,6 +22,7 @@ export interface BrushStroke {
   color: string;
   width: number;
   opacity?: number;
+  layer?: MosaicRegion['layer'];
 }
 
 export interface PixelRect {
@@ -84,6 +86,7 @@ export interface GalleryPage {
   sceneId?: 'home' | 'inventory' | 'settings';
   imageUrl?: string;
   isVideo?: boolean;
+  favorite?: boolean;
   blocks: ExplodeBlock[];
   annotations: AnnotationItem[];
   mosaics?: MosaicRegion[];

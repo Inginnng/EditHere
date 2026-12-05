@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.24)
 if(APPLE)
   set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0" CACHE STRING "Minimum macOS version")
 endif()
-project(EditHere VERSION 0.14.11 LANGUAGES C CXX)
+project(EditHere VERSION 0.14.13 LANGUAGES C CXX)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/skills-src/skill-version.json")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/skills-src/skill-version.json" EDITHERE_SKILL_VERSION_JSON)
 string(JSON EDITHERE_SKILL_VERSION GET "${EDITHERE_SKILL_VERSION_JSON}" "skillVersion")
@@ -491,8 +491,13 @@ if(WIN32)
   set_target_properties(i18n_tests PROPERTIES WIN32_EXECUTABLE FALSE)
   if(TARGET edithere_sync_b2_ui)
     add_dependencies(startup_flow_tests edithere_sync_b2_ui)
+    add_test(NAME windows-startup-opt-out COMMAND startup_flow_tests -platform windows
+      startupUpdateDefaultPreservesExplicitOptOut skippedStartupVersionStaysSkippedAcrossLaunchesAndNewVersionPrompts
+      -o "${CMAKE_CURRENT_BINARY_DIR}/windows-startup-opt-out-test.log,txt")
+    set_tests_properties(windows-startup-opt-out PROPERTIES TIMEOUT 35)
     add_test(NAME windows-capture-workbench COMMAND startup_flow_tests -platform windows
-      windowsCaptureHandsSelectionToLiveWorkbench -o "${CMAKE_CURRENT_BINARY_DIR}/windows-capture-workbench-test.log,txt")
+      windowsCaptureHandsSelectionToLiveWorkbench liveWorkbenchSavesAndReopensPageFavorites
+      -o "${CMAKE_CURRENT_BINARY_DIR}/windows-capture-workbench-test.log,txt")
     set_tests_properties(windows-capture-workbench PROPERTIES TIMEOUT 35)
   endif()
   qt_add_executable(platform_tests tests/platform_test.cpp)
