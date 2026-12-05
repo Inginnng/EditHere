@@ -28,6 +28,7 @@ class WebView2Host final : public QWidget {
     void ready();
     void failed(const QString &reason);
     void messageReceived(const QJsonObject &message);
+    void filePathsReceived(const QJsonObject &message, const QStringList &paths);
 
   protected:
     void resizeEvent(QResizeEvent *event) override;

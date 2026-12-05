@@ -212,6 +212,7 @@ interface WorkspaceViewProps {
   onRemovePage: (pageId: string) => Promise<boolean>;
   onFavoritePage: (pageId: string, favorite: boolean) => Promise<void>;
   onChangePage: (pageId: string, change: { name: string } | { offset: -1 | 1 }) => Promise<void>;
+  onReorderPage: (pageId: string, targetIndex: number) => void;
   prepareWorkspaceSnapshot: (media: HTMLElement | null) => Promise<
     Awaited<ReturnType<typeof attachRedactedPagesToPayload>> & { generation: number; changedSinceSnapshot: boolean }
   >;
@@ -335,6 +336,7 @@ export default function WorkspaceView({
   onRemovePage,
   onFavoritePage,
   onChangePage,
+  onReorderPage,
   prepareWorkspaceSnapshot,
   getWorkspaceGeneration,
   onUpdatePages,
@@ -375,6 +377,72 @@ export default function WorkspaceView({
     if (await onRemovePage(removePageTarget.id)) setRemovePageId(null);
     setRemovingPage(false);
   };
+
+  // Right-click context menu anchored at the pointer.
+  const [pageMenu, setPageMenu] = useState<{ pageId: string; x: number; y: number } | null>(null);
+  const pageMenuTarget = pageMenu ? pages.find((page) => page.id === pageMenu.pageId) : undefined;
+
+  // Drag-to-reorder card sorting.
+  const galleryStripRef = useRef<HTMLDivElement | null>(null);
+  const [dragSort, setDragSort] = useState<{ pageId: string; fromIndex: number; overIndex: number } | null>(null);
+  const dragSortRef = useRef<{
+    pageId: string; pointerId: number; startX: number; startY: number; index: number; dragging: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+  const computeOverIndex = (clientX: number, draggedId: string): number => {
+    const strip = galleryStripRef.current;
+    if (!strip) return 0;
+    let index = 0;
+    for (const thumb of Array.from(strip.querySelectorAll<HTMLElement>('.gallery-thumb[data-page-id]'))) {
+      if (thumb.getAttribute('data-page-id') === draggedId) continue;
+      const rect = thumb.getBoundingClientRect();
+      if (clientX > rect.left + rect.width / 2) index++;
+    }
+    return index;
+  };
+  const startCardDrag = (event: React.PointerEvent<HTMLDivElement>, pageId: string, index: number) => {
+    if (event.button !== 0) return;
+    const target = event.target as Element;
+    if (target.closest('.gallery-favorite-btn, .gallery-remove-btn, [role="menu"]')) return;
+    dragSortRef.current = { pageId, pointerId: event.pointerId, startX: event.clientX,
+      startY: event.clientY, index, dragging: false };
+    suppressClickRef.current = false;
+  };
+  const moveCardDrag = (event: PointerEvent) => {
+    const session = dragSortRef.current;
+    if (!session || session.pointerId !== event.pointerId) return;
+    if (!session.dragging) {
+      if (Math.hypot(event.clientX - session.startX, event.clientY - session.startY) < 6) return;
+      session.dragging = true;
+      suppressClickRef.current = true;
+    }
+    setDragSort({ pageId: session.pageId, fromIndex: session.index, overIndex: computeOverIndex(event.clientX, session.pageId) });
+  };
+  const endCardDrag = (event: PointerEvent) => {
+    const session = dragSortRef.current;
+    if (!session || session.pointerId !== event.pointerId) return;
+    dragSortRef.current = null;
+    if (!session.dragging) return;
+    const overIndex = computeOverIndex(event.clientX, session.pageId);
+    setDragSort(null);
+    suppressClickRef.current = true;
+    if (overIndex !== session.index) onReorderPage(session.pageId, overIndex);
+  };
+  const cardDragRef = useRef({ move: moveCardDrag, end: endCardDrag });
+  cardDragRef.current = { move: moveCardDrag, end: endCardDrag };
+  useEffect(() => {
+    const move = (event: PointerEvent) => cardDragRef.current.move(event);
+    const end = (event: PointerEvent) => cardDragRef.current.end(event);
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+    return () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+    };
+  }, []);
+
   const [tool, setTool] = useState<ToolMode>(() => DEFAULT_TOOLS[defaultTool] ?? 'smart');
   const [explodeActive, setExplodeActive] = useState(false);
   const explodeActiveRef = useRef(false);
@@ -2372,8 +2440,7 @@ export default function WorkspaceView({
   const pageMosaics = activePage?.mosaics ?? [];
   const pageStrokes = activePage?.brushStrokes ?? [];
   const hasTransformedBlocks = Boolean(activePage?.blocks.some(isBlockTransformed));
-  const orderedGalleryPages = pages.map((page, originalIndex) => ({ page, originalIndex }))
-    .sort((a, b) => Number(Boolean(b.page.favorite)) - Number(Boolean(a.page.favorite)) || a.originalIndex - b.originalIndex);
+  const orderedGalleryPages = pages.map((page, originalIndex) => ({ page, originalIndex }));
   const handleScale = 100 / zoom;
   const nwBadgeOffset = (number: number) => {
     const width = inspectorOpen ? 22 : 28;
@@ -3263,18 +3330,38 @@ export default function WorkspaceView({
         </div>
 
         {/* Multi-Page Gallery Strip */}
-        <div className="gallery-strip" role="group" aria-label={t("workspace.projectPages")}>
+        <div className="gallery-strip" role="group" aria-label={t("workspace.projectPages")} ref={galleryStripRef}>
           <span className="badge neutral">{t("workspace.projectPageCount", { count: pages.length })}</span>
           {orderedGalleryPages.map(({ page, originalIndex }) => {
             const count = page.annotations.length;
             const favoriteLabel = t(page.favorite ? "workspace.unfavoritePage" : "workspace.favoritePage", { name: page.name });
+            const isDragging = dragSort?.pageId === page.id;
+            const dropBefore = dragSort && !isDragging && dragSort.overIndex < pages.length - 1 &&
+              originalIndex === (dragSort.overIndex < dragSort.fromIndex ? dragSort.overIndex : dragSort.overIndex + 1);
+            const dropAfter = dragSort && !isDragging && dragSort.overIndex === pages.length - 1 &&
+              originalIndex === pages.length - 1;
             return (
-              <div className="gallery-thumb" key={page.id} data-page-id={page.id}>
+              <div
+                className={`gallery-thumb ${isDragging ? 'is-dragging' : ''} ${dropBefore ? 'drop-before' : ''} ${dropAfter ? 'drop-after' : ''}`}
+                key={page.id}
+                data-page-id={page.id}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  setPageMenu({ pageId: page.id, x: event.clientX, y: event.clientY });
+                }}
+                onPointerDown={(event) => startCardDrag(event, page.id, originalIndex)}
+              >
                 <button
                   className={`gallery-thumb-btn ${page.id === activePage.id ? 'active' : ''}`}
                   aria-pressed={page.id === activePage.id}
                   title={page.name}
-                  onClick={() => onSelectPage(page.id)}
+                  onClick={() => {
+                    if (suppressClickRef.current) {
+                      suppressClickRef.current = false;
+                      return;
+                    }
+                    onSelectPage(page.id);
+                  }}
                 >
                   <span>{page.name}</span>
                   <span className="gallery-count-pill">{count}</span>
@@ -3293,28 +3380,8 @@ export default function WorkspaceView({
                 >
                   <StarIcon size={13} />
                 </button>
-                <DropdownMenu.Root modal={false}>
-                  <DropdownMenu.Trigger asChild>
-                    <button className="gallery-remove-btn gallery-page-menu"
-                      aria-label={t("workspace.pageActions", { name: page.name })}>
-                      <MoreIcon size={13} />
-                    </button>
-                  </DropdownMenu.Trigger>
-                  <DropdownMenu.Portal>
-                    <DropdownMenu.Content className="dropdown-menu" side="top" align="end">
-                      <DropdownMenu.Item className="dropdown-item" onSelect={() => {
-                        setPageNameDraft(page.name);
-                        setRenamePageId(page.id);
-                      }}>{t("workspace.renamePage")}</DropdownMenu.Item>
-                      <DropdownMenu.Item className="dropdown-item" disabled={originalIndex === 0}
-                        onSelect={() => void onChangePage(page.id, { offset: -1 })}>{t("workspace.movePageEarlier")}</DropdownMenu.Item>
-                      <DropdownMenu.Item className="dropdown-item" disabled={originalIndex === pages.length - 1}
-                        onSelect={() => void onChangePage(page.id, { offset: 1 })}>{t("workspace.movePageLater")}</DropdownMenu.Item>
-                    </DropdownMenu.Content>
-                  </DropdownMenu.Portal>
-                </DropdownMenu.Root>
                 <button
-                  className="gallery-remove-btn"
+                  className="gallery-remove-btn gallery-card-remove-btn"
                   aria-label={t("workspace.removePageLabel", { name: page.name })}
                   aria-haspopup="dialog"
                   onClick={(event) => {
@@ -3361,6 +3428,46 @@ export default function WorkspaceView({
             </Dialog.Portal>
           </Dialog.Root>
         </div>
+
+        {/* Card context menu anchored at the right-click position. */}
+        <DropdownMenu.Root open={pageMenu !== null} onOpenChange={(open) => { if (!open) setPageMenu(null); }}>
+          <DropdownMenu.Trigger asChild>
+            <button
+              className="gallery-context-trigger"
+              style={{ left: pageMenu?.x ?? 0, top: pageMenu?.y ?? 0 }}
+              aria-hidden="true"
+              tabIndex={-1}
+            />
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content className="dropdown-menu" side="bottom" align="start" sideOffset={2}>
+              {pageMenuTarget && (() => {
+                const index = pages.findIndex((p) => p.id === pageMenuTarget.id);
+                const menuFavoriteLabel = t(pageMenuTarget.favorite ? "workspace.unfavoritePage" : "workspace.favoritePage", { name: pageMenuTarget.name });
+                return (
+                  <>
+                    <DropdownMenu.Item className="dropdown-item"
+                      onSelect={() => void onFavoritePage(pageMenuTarget.id, !pageMenuTarget.favorite)}>
+                      {menuFavoriteLabel}
+                    </DropdownMenu.Item>
+                    <DropdownMenu.Item className="dropdown-item" onSelect={() => {
+                      setPageNameDraft(pageMenuTarget.name);
+                      setRenamePageId(pageMenuTarget.id);
+                    }}>{t("workspace.renamePage")}</DropdownMenu.Item>
+                    <DropdownMenu.Item className="dropdown-item" disabled={index === 0}
+                      onSelect={() => void onChangePage(pageMenuTarget.id, { offset: -1 })}>{t("workspace.movePageEarlier")}</DropdownMenu.Item>
+                    <DropdownMenu.Item className="dropdown-item" disabled={index === pages.length - 1}
+                      onSelect={() => void onChangePage(pageMenuTarget.id, { offset: 1 })}>{t("workspace.movePageLater")}</DropdownMenu.Item>
+                    <DropdownMenu.Separator className="dropdown-separator" />
+                    <DropdownMenu.Item className="dropdown-item" onSelect={() => setRemovePageId(pageMenuTarget.id)}>
+                      {t("workspace.removePageLabel", { name: pageMenuTarget.name })}
+                    </DropdownMenu.Item>
+                  </>
+                );
+              })()}
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
       </section>
 
       {/* Right Inspector */}

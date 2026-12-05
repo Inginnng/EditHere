@@ -89,6 +89,7 @@ class B2Window final : public QMainWindow {
   private:
     friend class StartupFlowTestAccess;
     void handleWebMessage(const QJsonObject &message);
+    void handleDropFilePaths(const QJsonObject &message, const QStringList &paths);
     void sendRpcResult(const QJsonValue &id, bool ok, const QJsonValue &data = {},
                        const QString &error = {}, const QString &errorCode = {});
     static QJsonObject buildRpcResult(const QJsonValue &id, bool ok, const QJsonValue &data,
@@ -125,6 +126,7 @@ class B2Window final : public QMainWindow {
     ImageSet buildImageSetFromPayload(const QJsonObject &payload) const;
     void buildBundleFromPayload(const QJsonObject &payload, const FeedbackExportOptions &options,
                                 FeedbackBundle *outBundle, int *outCount, QString *outSchema) const;
+    bool openVideoByPath(const QString &path);
     void handleOpenFilesDialog(const QJsonValue &rpcId);
     void handleSaveTextDialog(const QJsonValue &rpcId, const QJsonObject &params);
     void handleUpdatePageImage(const QJsonValue &rpcId, const QJsonObject &params);
