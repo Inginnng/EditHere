@@ -37,6 +37,12 @@ const IID kIidNavigationCompletedHandler = {
     0xd33a35bf, 0x1c49, 0x4f98, {0x93, 0xab, 0x00, 0x6e, 0x05, 0x33, 0xfe, 0x1c}};
 const IID kIidProcessFailedHandler = {
     0x79e0aea4, 0x990b, 0x42d9, {0xaa, 0x1d, 0x0f, 0xcc, 0x2e, 0x5b, 0xc7, 0xf1}};
+const IID kIidWebMessageReceivedEventArgs2 = {
+    0x06fc7ab7, 0xc90c, 0x4297, {0x93, 0x89, 0x33, 0xca, 0x01, 0xcf, 0x6d, 0x5e}};
+const IID kIidObjectCollectionView = {
+    0x0f36fd96, 0x4b03, 0x45f2, {0x8b, 0x73, 0x1f, 0x2d, 0xed, 0xe5, 0xb2, 0xb2}};
+const IID kIidFile = {
+    0xf2c19559, 0x6bc1, 0x4583, {0xa7, 0x57, 0x90, 0x02, 0x1b, 0xe9, 0xaf, 0xec}};
 
 } // namespace
 
@@ -51,6 +57,22 @@ struct ICoreWebView2WebMessageReceivedEventArgs : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE get_Source(LPWSTR *source) = 0;
     virtual HRESULT STDMETHODCALLTYPE get_WebMessageAsJson(LPWSTR *webMessageAsJson) = 0;
     virtual HRESULT STDMETHODCALLTYPE TryGetWebMessageAsString(LPWSTR *webMessageAsString) = 0;
+};
+
+// Minimal hand-written declarations for the WebView2 "additional objects" path used
+// by postMessageWithAdditionalObjects (drop of real files). Vtable order and IIDs
+// follow the official WebView2 headers.
+struct ICoreWebView2ObjectCollectionView : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE get_Count(UINT32 *count) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetValueAtIndex(UINT32 index, IUnknown **value) = 0;
+};
+
+struct ICoreWebView2File : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE get_Path(LPWSTR *path) = 0;
+};
+
+struct ICoreWebView2WebMessageReceivedEventArgs2 : public ICoreWebView2WebMessageReceivedEventArgs {
+    virtual HRESULT STDMETHODCALLTYPE get_AdditionalObjects(ICoreWebView2ObjectCollectionView **value) = 0;
 };
 
 enum class ProcessFailedKind : int {
@@ -427,14 +449,53 @@ void WebView2Host::initialize() {
                             if (!self || !argsPtr) return S_OK;
                             auto *args = static_cast<ICoreWebView2WebMessageReceivedEventArgs *>(argsPtr);
                             LPWSTR jsonStr = nullptr;
-                            if (SUCCEEDED(args->get_WebMessageAsJson(&jsonStr)) && jsonStr) {
-                                const QByteArray utf8 = QString::fromWCharArray(jsonStr).toUtf8();
-                                CoTaskMemFree(jsonStr);
-                                const QJsonDocument doc = QJsonDocument::fromJson(utf8);
-                                if (doc.isObject()) {
-                                    emit self->messageReceived(doc.object());
+                            if (FAILED(args->get_WebMessageAsJson(&jsonStr)) || !jsonStr) return S_OK;
+                            const QByteArray utf8 = QString::fromWCharArray(jsonStr).toUtf8();
+                            CoTaskMemFree(jsonStr);
+                            const QJsonDocument doc = QJsonDocument::fromJson(utf8);
+                            if (!doc.isObject()) return S_OK;
+
+                            // A postMessageWithAdditionalObjects drop carries real file paths
+                            // only through EventArgs2; without that interface the paths are lost.
+                            QStringList paths;
+                            const bool wantsFiles = doc.object().value("type").toString() == QLatin1String("drop-files");
+                            if (wantsFiles) {
+                                auto *args2 = static_cast<ICoreWebView2WebMessageReceivedEventArgs2 *>(nullptr);
+                                if (SUCCEEDED(args->QueryInterface(kIidWebMessageReceivedEventArgs2,
+                                                                   reinterpret_cast<void **>(&args2))) &&
+                                    args2) {
+                                    ICoreWebView2ObjectCollectionView *objects = nullptr;
+                                    if (SUCCEEDED(args2->get_AdditionalObjects(&objects)) && objects) {
+                                        UINT32 count = 0;
+                                        if (SUCCEEDED(objects->get_Count(&count))) {
+                                            for (UINT32 i = 0; i < count; ++i) {
+                                                IUnknown *item = nullptr;
+                                                if (FAILED(objects->GetValueAtIndex(i, &item)) || !item) continue;
+                                                ICoreWebView2File *file = nullptr;
+                                                if (SUCCEEDED(item->QueryInterface(
+                                                        kIidFile, reinterpret_cast<void **>(&file))) &&
+                                                    file) {
+                                                    LPWSTR pathStr = nullptr;
+                                                    if (SUCCEEDED(file->get_Path(&pathStr)) && pathStr) {
+                                                        const QString path = QString::fromWCharArray(pathStr);
+                                                        CoTaskMemFree(pathStr);
+                                                        if (!path.isEmpty()) paths.append(path);
+                                                    }
+                                                    file->Release();
+                                                }
+                                                item->Release();
+                                            }
+                                        }
+                                        objects->Release();
+                                    }
+                                    args2->Release();
                                 }
                             }
+
+                            if (wantsFiles)
+                                emit self->filePathsReceived(doc.object(), paths);
+                            else
+                                emit self->messageReceived(doc.object());
                             return S_OK;
                         });
                     wv->add_WebMessageReceived(msgHandler, &self->impl_->webMessageToken);

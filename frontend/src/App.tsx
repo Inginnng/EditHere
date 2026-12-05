@@ -14,6 +14,7 @@ import {
 import {
   desktopRpc,
   isDesktopWebView,
+  postMessageWithAdditionalObjects,
   subscribeDesktopEvents,
   DesktopRpcError,
 } from './bridge/desktopBridge';
@@ -57,6 +58,21 @@ const VIEW_TITLES = {
   analysis: 'app.aiAnalysis',
   settings: 'app.settings',
 } as const;
+
+const VIDEO_EXTENSIONS = ['mp4', 'mov', 'm4v', 'webm', 'mkv', 'avi', 'wmv', 'mpg', 'mpeg', 'ogv', 'ts', 'mts', 'm2ts'];
+
+function isVideoFile(file: File): boolean {
+  if (file.type.startsWith('video/')) return true;
+  const dot = file.name.lastIndexOf('.');
+  if (dot === -1) return false;
+  return VIDEO_EXTENSIONS.includes(file.name.slice(dot + 1).toLowerCase());
+}
+
+function isVideoPath(path: string): boolean {
+  const dot = path.lastIndexOf('.');
+  if (dot === -1) return false;
+  return VIDEO_EXTENSIONS.includes(path.slice(dot + 1).toLowerCase());
+}
 
 export default function App() {
   const isDesktop = isDesktopWebView();
@@ -698,6 +714,27 @@ export default function App() {
     });
   };
 
+  const reorderPage = async (pageId: string, targetIndex: number) => {
+    if (isDesktopWebView()) {
+      try {
+        await desktopRpc('page.reorder', { pageId, targetIndex });
+      } catch (err) {
+        notify(err instanceof Error ? err.message : t("workspace.couldNotUpdateThePage"));
+      }
+      return;
+    }
+    updateWorkspace((state) => {
+      const index = state.pages.findIndex((page) => page.id === pageId);
+      if (index < 0) return state;
+      const clamped = Math.max(0, Math.min(targetIndex, state.pages.length - 1));
+      if (clamped === index) return state;
+      const pages = [...state.pages];
+      const [page] = pages.splice(index, 1);
+      pages.splice(clamped, 0, page);
+      return { ...state, pages };
+    });
+  };
+
   const handleRequestOpenFiles = async (): Promise<boolean> => {
     if (!isDesktopWebView()) return false;
     try {
@@ -779,6 +816,25 @@ export default function App() {
 
   const pasteDesktopImage = () => desktopRpc<{ pasted: boolean }>('clipboard.pasteImage');
 
+  // Resolves clipboard file paths natively and opens the first video it finds.
+  // Returns true when a video path was found and submitted; false otherwise.
+  const openVideoFromClipboard = async (): Promise<boolean> => {
+    try {
+      const res = await desktopRpc<{ paths?: string[] }>('clipboard.readFilePaths');
+      const videoPath = (res.paths ?? []).find(isVideoPath);
+      if (!videoPath) return false;
+      const opened = await desktopRpc<{ opened?: boolean }>('video.openPath', { path: videoPath });
+      if (!opened.opened) {
+        notify(t("app.couldNotOpenTheFile"));
+        return false;
+      }
+      return true;
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t("app.couldNotOpenTheFile"));
+      return false;
+    }
+  };
+
   const importDesktopImages = async (files: File[], reportError?: (message: string) => void) => {
     const batch = { succeeded: 0, firstError: undefined as string | undefined, canPasteNative: files.length > 0 };
     for (const file of files) {
@@ -822,6 +878,7 @@ export default function App() {
   const pasteImage = async () => {
     try {
       if (isDesktopWebView()) {
+        if (await openVideoFromClipboard()) return;
         const result = await pasteDesktopImage();
         if (result.pasted) return;
       } else {
@@ -857,16 +914,31 @@ export default function App() {
       const files = Array.from(event.dataTransfer?.files ?? []);
       if (!files.length) return;
       event.preventDefault();
+      const video = files.find(isVideoFile);
+      if (video) {
+        // WebView2 resolves real paths via postMessageWithAdditionalObjects and
+        // opens the first video; other files in the drop are ignored (P0-3).
+        if (!isDesktopWebView() || !postMessageWithAdditionalObjects({ type: 'drop-files' }, files)) {
+          void importImageFilesRef.current(files.filter((file) => !isVideoFile(file)));
+        }
+        return;
+      }
       void importImageFilesRef.current(files);
     };
     const handlePaste = (event: ClipboardEvent) => {
       if (event.defaultPrevented ||
           (event.target instanceof Element && event.target.closest(TEXT_INPUT_SELECTOR))) return;
-      const files = Array.from(event.clipboardData?.files ?? []).filter((file) => file.type.startsWith('image/'));
-      if (files.length) {
+      const clipboardFiles = Array.from(event.clipboardData?.files ?? []);
+      const hasVideo = clipboardFiles.some(isVideoFile);
+      const imageFiles = clipboardFiles.filter((file) => file.type.startsWith('image/'));
+      if (!hasVideo && imageFiles.length) {
         event.preventDefault();
-        void importImageFilesRef.current(files, true);
-      } else if (isDesktopWebView()) {
+        void importImageFilesRef.current(imageFiles, true);
+        return;
+      }
+      if (isDesktopWebView()) {
+        // A video in the clipboard, or a file-manager copy whose files are not
+        // exposed to clipboardData.files, is resolved natively by path.
         event.preventDefault();
         void pasteImageRef.current();
       }
@@ -1218,6 +1290,7 @@ export default function App() {
               onRemovePage={removePage}
               onFavoritePage={favoritePage}
               onChangePage={changePage}
+              onReorderPage={reorderPage}
               onHydratePageBlocks={hydratePageBlocks}
               onUpdatePages={(update) => setPages((prev) => {
                 const next = update(prev);

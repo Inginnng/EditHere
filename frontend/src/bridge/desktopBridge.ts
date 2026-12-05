@@ -11,6 +11,7 @@ export class DesktopRpcError extends Error {
 
 interface WebViewApi {
   postMessage: (message: unknown) => void;
+  postMessageWithAdditionalObjects?: (message: unknown, additionalObjects: unknown[]) => void;
   addEventListener: (type: 'message', listener: (ev: { data: unknown }) => void) => void;
   removeEventListener: (type: 'message', listener: (ev: { data: unknown }) => void) => void;
 }
@@ -73,6 +74,25 @@ function ensureListener(): WebViewApi | null {
 
 export function isDesktopWebView(): boolean {
   return typeof window !== 'undefined' && Boolean(window.chrome?.webview?.postMessage);
+}
+
+/**
+ * Posts a message together with real File objects using the WebView2
+ * `postMessageWithAdditionalObjects` API so the native host can read actual
+ * filesystem paths (e.g. for drag-and-drop video import). Returns false on any
+ * non-WebView2 host (mock/preview) where the API is unavailable.
+ */
+export function postMessageWithAdditionalObjects(message: unknown, files: File[]): boolean {
+  const webview = ensureListener();
+  const send = webview?.postMessageWithAdditionalObjects;
+  if (!webview || typeof send !== 'function') return false;
+  try {
+    send(message, files);
+    return true;
+  } catch (error) {
+    console.error('[EditHere Bridge] postMessageWithAdditionalObjects error:', error);
+    return false;
+  }
 }
 
 export function desktopRpc<T = Record<string, unknown>>(

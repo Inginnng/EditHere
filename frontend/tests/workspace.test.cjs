@@ -142,6 +142,9 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     window.chrome.webview = {
       addEventListener: (...args) => events.addEventListener(...args),
       removeEventListener: (...args) => events.removeEventListener(...args),
+      postMessageWithAdditionalObjects: (message, files) => {
+        messages.push({ method: 'drop-files', params: { message, fileNames: files.map((file) => file.name) } });
+      },
       postMessage: ({ id, method, params }) => {
         messages.push({ method, params });
         const preferences = () => ({
@@ -245,6 +248,21 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
             publishPages();
             break;
           }
+          case 'page.reorder': {
+            const index = pages.findIndex((item) => item.id === params.pageId);
+            const [item] = pages.splice(index, 1);
+            const clamped = Math.max(0, Math.min(params.targetIndex, pages.length));
+            pages.splice(clamped, 0, item);
+            reply({ pageId: params.pageId, targetIndex: clamped });
+            publishPages();
+            break;
+          }
+          case 'clipboard.readFilePaths':
+            reply({ paths: window.testClipboardPaths ?? [] });
+            break;
+          case 'video.openPath':
+            reply({ opened: true });
+            break;
           case 'clipboard.pasteImage':
             reply({ pasted: false });
             break;
@@ -337,11 +355,11 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     method === 'image.import' && params.name === 'Pasted.png' && params.base64.startsWith('iVBOR')));
 
   const gallery = page.locator('.gallery-strip');
-  await gallery.getByRole('button', { name: 'Actions for Dropped' }).click();
+  await gallery.locator('[data-page-id="Dropped"]').click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Rename page' }).click();
   await page.getByRole('textbox', { name: 'Rename page' }).fill('Renamed fixture');
   await page.getByRole('button', { name: 'Save name' }).click();
-  await gallery.getByRole('button', { name: 'Actions for Renamed fixture' }).click();
+  await gallery.locator('[data-page-id="Dropped"]').click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Move earlier' }).click();
   await page.waitForFunction(() => document.querySelector('.gallery-thumb-btn')?.textContent.includes('Renamed fixture'));
   await page.keyboard.press('F11');
@@ -694,15 +712,17 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     assert.ok(Math.abs(normal.x + normal.width / 2 - movedBounds.x - movedBounds.width / 2) < 1);
     assert.ok(Math.abs(normal.y + normal.height / 2 - movedBounds.y - movedBounds.height / 2) < 1);
   });
-  await t.test('favorites group pages without selecting them', async () => {
+  await t.test('favorites toggle without selecting and cards keep authored order', async () => {
     const gallery = page.locator('.gallery-strip');
+    const names = () => gallery.locator('.gallery-thumb-btn > span:first-child').allTextContents();
+    // Favorites are a per-card marker now; order stays as authored (no auto-grouping).
+    assert.deepEqual(await names(), ['Fixture', 'two', 'three', 'four']);
     await gallery.getByRole('button', { name: 'Favorite four', exact: true }).click({ timeout: 2500 });
     await gallery.getByRole('button', { name: 'Favorite two', exact: true }).press('Space');
-    const names = () => gallery.locator('.gallery-thumb-btn > span:first-child').allTextContents();
-    assert.deepEqual(await names(), ['two', 'four', 'Fixture', 'three']);
+    assert.deepEqual(await names(), ['Fixture', 'two', 'three', 'four']);
     assert.equal(await gallery.locator('.gallery-thumb-btn.active > span').first().textContent(), 'Fixture');
     await gallery.getByRole('button', { name: 'Unfavorite four', exact: true }).press('Enter');
-    assert.deepEqual(await names(), ['two', 'Fixture', 'three', 'four']);
+    assert.deepEqual(await names(), ['Fixture', 'two', 'three', 'four']);
     assert.deepEqual(await page.evaluate(() => window.testPages.map((item) => item.id)), ['one', 'two', 'three', 'four']);
 
     await page.evaluate(() => { window.testDelayFavorite = true; });
@@ -716,13 +736,14 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     await page.evaluate(() => { window.testRejectFavorite = true; });
     await gallery.getByRole('button', { name: 'Unfavorite two', exact: true }).click();
     await page.locator('.toast').getByText('Favorite update rejected').waitFor();
-    assert.deepEqual(await names(), ['two', 'three', 'Fixture', 'four']);
+    assert.deepEqual(await names(), ['Fixture', 'two', 'three', 'four']);
     const favorite = gallery.getByRole('button', { name: 'Unfavorite two', exact: true });
     assert.equal(await favorite.evaluate((button) => document.activeElement === button), true);
 
-    await gallery.getByRole('button', { name: 'Actions for two' }).click();
+    // The removed ellipsis button is replaced by a right-click context menu.
+    await gallery.locator('[data-page-id="two"]').click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Move earlier' }).click();
-    await page.getByRole('button', { name: 'Actions for two' }).click();
+    await gallery.locator('[data-page-id="two"]').click({ button: 'right' });
     assert.equal(await page.getByRole('menuitem', { name: 'Move earlier' }).getAttribute('data-disabled'), '');
     await page.keyboard.press('Escape');
     await page.getByRole('menuitem', { name: 'Move earlier' }).waitFor({ state: 'hidden' });
@@ -738,6 +759,69 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     await artboard.locator('.artboard-composite').waitFor();
     assert.deepEqual(await names(), ['two', 'Fixture', 'Fifth', 'four']);
     assert.equal(await favorite.getAttribute('aria-pressed'), 'true');
+  });
+
+  await t.test('cards reorder by drag and delete from the context menu', async () => {
+    await page.goto(url + '?explode-gallery');
+    const gallery = page.locator('.gallery-strip');
+    const names = () => gallery.locator('.gallery-thumb-btn > span:first-child').allTextContents();
+    await gallery.locator('[data-page-id="four"]').waitFor();
+    assert.deepEqual(await names(), ['Fixture', 'two', 'three', 'four']);
+
+    const fourThumb = gallery.locator('[data-page-id="four"]');
+    const oneThumb = gallery.locator('[data-page-id="one"]');
+    const fb = await fourThumb.boundingBox();
+    const oneBox = await oneThumb.boundingBox();
+    await page.mouse.move(fb.x + fb.width / 2, fb.y + fb.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(oneBox.x - 12, fb.y + fb.height / 2, { steps: 10 });
+    await page.mouse.up();
+    await page.waitForFunction(() => window.testMessages.some(({ method, params }) =>
+      method === 'page.reorder' && params.pageId === 'four' && params.targetIndex === 0));
+    await page.waitForFunction(() => {
+      const first = document.querySelector('.gallery-strip .gallery-thumb-btn > span:first-child');
+      return first?.textContent === 'four';
+    });
+    assert.deepEqual(await names(), ['four', 'Fixture', 'two', 'three']);
+
+    await gallery.locator('[data-page-id="two"]').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Remove two' }).click();
+    await page.getByRole('button', { name: 'Confirm removal' }).click();
+    await gallery.locator('[data-page-id="two"]').waitFor({ state: 'detached' });
+  });
+
+  await t.test('mixed video+image drop opens the video path and skips images', async () => {
+    await page.goto(url);
+    await page.locator('.gallery-strip').waitFor();
+    await page.evaluate(() => {
+      const video = new File(['video'], 'clip.mp4', { type: 'video/mp4' });
+      const image = new File(['img'], 'photo.png', { type: 'image/png' });
+      const transfer = new DataTransfer();
+      transfer.items.add(video);
+      transfer.items.add(image);
+      document.body.dispatchEvent(new DragEvent('dragover', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+      document.body.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+    });
+    await page.waitForFunction(() => window.testMessages.some(({ method, params }) =>
+      method === 'drop-files' && params.fileNames?.length === 2));
+    assert.equal(await page.evaluate(() => window.testMessages.some(({ method }) => method === 'image.import')), false);
+  });
+
+  await t.test('Ctrl+V opens a copied video in the empty workbench', async () => {
+    await page.goto(url);
+    await page.locator('.gallery-strip').waitFor();
+    const videoPath = 'C:\\Example\\clip.mp4';
+    await page.evaluate((path) => {
+      window.testPages.splice(0);
+      window.testNewWorkspace();
+      window.testClipboardPaths = [path];
+    }, videoPath);
+    await page.locator('.workspace-empty').waitFor();
+    await page.evaluate(() => {
+      document.body.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true }));
+    });
+    await page.waitForFunction((path) => window.testMessages.some(({ method, params }) =>
+      method === 'video.openPath' && params.path === path), videoPath);
   });
 
   await t.test('pre- and post-move edits share the live, export, and project pixel coordinates', async () => {

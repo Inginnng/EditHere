@@ -190,6 +190,7 @@ B2Window::B2Window(const AppSettings &settings, const QString &settingsFile, QWi
     connect(fullscreen, &QShortcut::activated, this, &B2Window::toggleFullscreen);
 
     connect(webview_, &WebView2Host::messageReceived, this, &B2Window::handleWebMessage, Qt::QueuedConnection);
+    connect(webview_, &WebView2Host::filePathsReceived, this, &B2Window::handleDropFilePaths, Qt::QueuedConnection);
     connect(webview_, &WebView2Host::failed, this, [this](const QString &reason) {
         diagnostics::write(diagnostics::Level::Warning, "b2.window_webview_failed", reason);
         emit webviewFailed(reason);
@@ -1208,6 +1209,29 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
         return;
     }
 
+    if (method == "clipboard.readFilePaths") {
+        QStringList paths;
+        const auto *mime = QGuiApplication::clipboard()->mimeData();
+        if (mime) {
+            for (const auto &url : mime->urls()) {
+                if (!url.isLocalFile()) continue;
+                const QFileInfo file(url.toLocalFile());
+                if (file.isFile()) paths.append(file.absoluteFilePath());
+            }
+        }
+        QJsonArray pathArr;
+        for (const auto &path : paths) pathArr.append(QDir::toNativeSeparators(path));
+        sendRpcResult(id, true, QJsonObject{{"paths", pathArr}});
+        return;
+    }
+
+    if (method == "video.openPath") {
+        const QString path = params.value("path").toString();
+        const bool opened = openVideoByPath(path);
+        sendRpcResult(id, true, QJsonObject{{"opened", opened}});
+        return;
+    }
+
     if (method == "window.fullscreen") {
         toggleFullscreen();
         sendRpcResult(id, true);
@@ -1222,7 +1246,7 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
     }
 
     if (method == "page.select" || method == "page.remove" || method == "page.rename" ||
-        method == "page.move" || method == "page.favorite") {
+        method == "page.move" || method == "page.favorite" || method == "page.reorder") {
         const QString pageId = params.value("pageId").toString();
         const auto page = std::find_if(pages_.cbegin(), pages_.cend(),
                                        [&pageId](const B2Page &p) { return p.id == pageId; });
@@ -1237,6 +1261,21 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
         }
 
         const auto index = page - pages_.cbegin();
+        if (method == "page.reorder") {
+            const int targetIndex = params.value("targetIndex").toInt(-1);
+            if (targetIndex < 0) {
+                sendRpcResult(id, false, {}, QStringLiteral("targetIndex is required"));
+                return;
+            }
+            const int clamped = qBound(0, targetIndex, int(pages_.size()) - 1);
+            if (clamped != index) {
+                pages_.move(index, clamped);
+                markWorkspaceDirty();
+                pushSessionState();
+            }
+            sendRpcResult(id, true, QJsonObject{{"pageId", pageId}, {"targetIndex", clamped}});
+            return;
+        }
         if (method == "page.favorite") {
             const auto favorite = params.value("favorite");
             if (!favorite.isBool()) {
@@ -1587,6 +1626,22 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
     }
 
     sendRpcResult(id, false, {}, QString("Unsupported RPC method: %1").arg(method));
+}
+
+bool B2Window::openVideoByPath(const QString &path) {
+    if (!isVideoFile(path) && !isVideoProjectFile(path))
+        return false;
+    const auto canonical = QFileInfo(path).absoluteFilePath();
+    QTimer::singleShot(0, this, [this, canonical] { emit openVideoRequested(canonical); });
+    return true;
+}
+
+void B2Window::handleDropFilePaths(const QJsonObject &message, const QStringList &paths) {
+    Q_UNUSED(message);
+    for (const auto &path : paths) {
+        if (openVideoByPath(path))
+            return;
+    }
 }
 
 void B2Window::handleOpenFilesDialog(const QJsonValue &rpcId) {

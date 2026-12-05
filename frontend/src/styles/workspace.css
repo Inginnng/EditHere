@@ -1037,9 +1037,34 @@
 }
 
 .gallery-thumb {
+  position: relative;
   display: flex;
   align-items: center;
   flex: 0 0 auto;
+}
+
+.gallery-thumb.is-dragging {
+  opacity: 0.45;
+}
+
+.gallery-thumb.drop-before {
+  box-shadow: inset 3px 0 0 var(--accent);
+  border-radius: var(--r-control);
+}
+
+.gallery-thumb.drop-after {
+  box-shadow: inset -3px 0 0 var(--accent);
+  border-radius: var(--r-control);
+}
+
+.gallery-context-trigger {
+  position: fixed;
+  width: 0;
+  height: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  pointer-events: none;
 }
 
 .gallery-strip > .button {
@@ -1051,7 +1076,7 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 0 7px 0 9px;
+  padding: 0 26px 0 26px;
   border-radius: var(--r-control);
   border: 1px solid var(--line);
   background: var(--surface);
@@ -1126,6 +1151,13 @@
   font-size: 11px;
 }
 
+.gallery-favorite-btn {
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
 .gallery-favorite-btn:hover,
 .gallery-favorite-btn:focus-visible,
 .gallery-favorite-btn[aria-pressed="true"] {
@@ -1137,10 +1169,11 @@
   fill: currentColor;
 }
 
-.gallery-page-menu:hover,
-.gallery-page-menu:focus-visible {
-  background: var(--accent-soft);
-  color: var(--accent);
+.gallery-card-remove-btn {
+  position: absolute;
+  right: 2px;
+  top: 50%;
+  transform: translateY(-50%);
 }
 
 .gallery-dialog {
