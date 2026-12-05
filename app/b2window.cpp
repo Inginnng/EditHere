@@ -1228,9 +1228,7 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
     if (method == "video.openPath") {
         const QString path = params.value("path").toString();
         const bool opened = openVideoByPath(path);
-        sendRpcResult(id, true, QJsonObject{{"opened", opened}},
-                      opened ? QString() : tr("无法读取视频或项目文件"),
-                      opened ? QString() : QStringLiteral("video_unsupported_format"));
+        sendRpcResult(id, true, QJsonObject{{"opened", opened}});
         return;
     }
 
