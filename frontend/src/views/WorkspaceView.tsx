@@ -3,7 +3,7 @@ import type { WorkspaceExportAction } from '../bridge/types';
 import { createPortal } from 'react-dom';
 import { useI18n } from '../i18n';
 import { canHandleShortcut, createShortcutMatcher, TEXT_INPUT_SELECTOR } from '../utils/shortcuts';
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import * as Tabs from '@radix-ui/react-tabs';
@@ -80,7 +80,7 @@ import {
   sampleLoupeGrid,
   strokeToSvgPath,
 } from '../utils/canvasCompose';
-import { blockAtPoint, hasBlockTransform, isBlockTransformed, resolveAnnotationRect } from '../utils/workspaceGeometry';
+import { blocksAtPoint, hasBlockTransform, isBlockTransformed, mapRectBetween, resolveAnnotationRect, smartSelectionBlocks } from '../utils/workspaceGeometry';
 import { detectImageRegions } from '../utils/regionDetector';
 
 type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
@@ -101,7 +101,7 @@ const BRUSH_COLORS = ['#FF453A', '#FF9F0A', '#30D158', '#0A84FF', '#BF5AF2', '#F
 const MIN_ZOOM = 25;
 const MAX_ZOOM = 1000;
 const ZOOM_STEP = 1.2;
-const SMART_DRAG_THRESHOLD_PX = 6;
+const ANNOTATION_DRAG_THRESHOLD_PX = 6;
 const WORKSPACE_SHORTCUT_IDS = [
   'open', 'paste', 'save', 'export', 'copy', 'copyJson', 'saveImage', 'hideAnnotations', 'addGlobalNote',
   'undo', 'redo', 'fit', 'delete', 'close', 'smart', 'point', 'rectangle', 'adjust', 'explode', 'component',
@@ -249,11 +249,7 @@ function moveBlock(page: GalleryPage, block: ExplodeBlock, dest: PixelRect, orig
     if (note.blockId === block.id || originalLinked.some((link) => link.id === note.id)) return updateLinked(note);
     if (note.parent?.confirmed && sameRect(note.parent.source, source)) {
       const rect = originalNotes.find((original) => original.id === note.id)?.rect;
-      if (rect) {
-        const x = (value: number) => dest.x1 + (value - from.x1) * (dest.x2 - dest.x1) / (from.x2 - from.x1);
-        const y = (value: number) => dest.y1 + (value - from.y1) * (dest.y2 - dest.y1) / (from.y2 - from.y1);
-        return [{ ...note, rect: { x1: x(rect.x1), y1: y(rect.y1), x2: x(rect.x2), y2: y(rect.y2) } }];
-      }
+      if (rect) return [{ ...note, rect: mapRectBetween(rect, from, dest) }];
     }
     return [note];
   });
@@ -413,6 +409,7 @@ export default function WorkspaceView({
     typeof window !== 'undefined' ? window.innerWidth > 960 : true
   );
   const [hoverBlockId, setHoverBlockId] = useState<string | null>(null);
+  const smartLevelRef = useRef(0);
   const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
   const [explosionWaveKey, setExplosionWaveKey] = useState(0);
   const [showExplosionWave, setShowExplosionWave] = useState(false);
@@ -748,6 +745,7 @@ export default function WorkspaceView({
     cancelBoxDraw();
     cancelBrushStroke();
     setHoverBlockId(null);
+    smartLevelRef.current = 0;
     toolRef.current = next;
     setTool(next);
   };
@@ -878,6 +876,7 @@ export default function WorkspaceView({
     setSelectedMosaicId(null);
     setEditingNoteId(null);
     setHoverBlockId(null);
+    smartLevelRef.current = 0;
     setSelectedBlockId(null);
     setLoupe(null);
     setCropRect(null);
@@ -1114,14 +1113,44 @@ export default function WorkspaceView({
     setCanvasView({ ...FIT_VIEW, zoom: 100 / pixelFitScale });
   };
 
-  const hasActivePage = Boolean(activePage);
+  const clientToPixel = (clientX: number, clientY: number) => {
+    const el = artboardRef.current;
+    if (!el || !activePage) return { x: 0, y: 0 };
+    const rect = el.getBoundingClientRect();
+    const x = Math.round(
+      Math.max(0, Math.min(activePage.width, ((clientX - rect.left) / rect.width) * activePage.width))
+    );
+    const y = Math.round(
+      Math.max(0, Math.min(activePage.height, ((clientY - rect.top) / rect.height) * activePage.height))
+    );
+    return { x, y };
+  };
+
+  const blocks = activePage?.blocks;
+  const smartBlocks = useMemo(() => smartSelectionBlocks(blocks ?? []), [blocks]);
+  const smartCandidatesAt = (pt: PixelPoint) => blocksAtPoint(smartBlocks, pt);
+  const smartCandidate = (candidates: ExplodeBlock[]) =>
+    candidates[Math.min(smartLevelRef.current, candidates.length - 1)];
+
   useEffect(() => {
     const stage = stageRef.current;
-    const inner = artboardRef.current?.parentElement;
-    if (!stage || !inner) return;
+    const artboard = artboardRef.current;
+    const inner = artboard?.parentElement;
+    if (!activePage || !stage || !artboard || !inner) return;
 
     const onWheel = (event: WheelEvent) => {
-      if (!event.ctrlKey && !event.metaKey) return;
+      if (!event.ctrlKey && !event.metaKey) {
+        if (tool !== 'smart' || spacePressed || drawSessionRef.current || panDragRef.current ||
+            !event.deltaY || !(event.target instanceof Element) || !artboard.contains(event.target) ||
+            event.target.closest('.inline-note-popover')) return;
+        const candidates = smartCandidatesAt(clientToPixel(event.clientX, event.clientY));
+        if (candidates.length < 2) return;
+        event.preventDefault();
+        const currentLevel = Math.min(smartLevelRef.current, candidates.length - 1);
+        smartLevelRef.current = Math.max(0, Math.min(candidates.length - 1, currentLevel - Math.sign(event.deltaY)));
+        setHoverBlockId(smartCandidate(candidates).id);
+        return;
+      }
       event.preventDefault();
 
       const bounds = inner.getBoundingClientRect();
@@ -1149,7 +1178,7 @@ export default function WorkspaceView({
 
     stage.addEventListener('wheel', onWheel, { passive: false });
     return () => stage.removeEventListener('wheel', onWheel);
-  }, [hasActivePage]);
+  }, [activePage, tool, spacePressed, smartBlocks]);
 
   useEffect(() => {
     if (!videoMode || !videoPlaying) return;
@@ -1384,19 +1413,6 @@ export default function WorkspaceView({
     };
   }, []);
 
-  const clientToPixel = (clientX: number, clientY: number) => {
-    const el = artboardRef.current;
-    if (!el || !activePage) return { x: 0, y: 0 };
-    const rect = el.getBoundingClientRect();
-    const x = Math.round(
-      Math.max(0, Math.min(activePage.width, ((clientX - rect.left) / rect.width) * activePage.width))
-    );
-    const y = Math.round(
-      Math.max(0, Math.min(activePage.height, ((clientY - rect.top) / rect.height) * activePage.height))
-    );
-    return { x, y };
-  };
-
   const appendAnnotation = (partial: Omit<AnnotationItem, 'id' | 'number'>) => {
     const targetPageId = activePage.id;
     const newId = `n-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -1518,8 +1534,8 @@ export default function WorkspaceView({
     }
   };
 
-  const smartDragStarted = (draw: DrawSession, event: React.PointerEvent) =>
-    Math.hypot(event.clientX - draw.startClientX, event.clientY - draw.startClientY) >= SMART_DRAG_THRESHOLD_PX;
+  const exceedsDragThreshold = (draw: DrawSession, event: React.PointerEvent) =>
+    Math.hypot(event.clientX - draw.startClientX, event.clientY - draw.startClientY) >= ANNOTATION_DRAG_THRESHOLD_PX;
 
   const hideLoupe = () => {
     if (loupeRafRef.current !== null) cancelAnimationFrame(loupeRafRef.current);
@@ -1577,7 +1593,7 @@ export default function WorkspaceView({
 
     const draw = drawSessionRef.current;
     if (draw?.pointerId === event.pointerId) {
-      if (!draw.dragging && smartDragStarted(draw, event)) {
+      if (!draw.dragging && exceedsDragThreshold(draw, event)) {
         draw.dragging = true;
         setHoverBlockId(null);
       }
@@ -1588,13 +1604,13 @@ export default function WorkspaceView({
     }
 
     if (tool === 'smart' && !draw?.dragging) {
-      const hit = blockAtPoint(activePage.blocks, pt);
+      const hit = smartCandidate(smartCandidatesAt(pt));
       setHoverBlockId(hit?.id ?? null);
     }
   };
 
-  const commitBoxAnnotation = (rect: PixelRect) => {
-    if (rect.x2 - rect.x1 >= 14 && rect.y2 - rect.y1 >= 14) {
+  const commitBoxAnnotation = (rect: PixelRect, draw: DrawSession, event: React.PointerEvent) => {
+    if (rect.x2 > rect.x1 && rect.y2 > rect.y1 && exceedsDragThreshold(draw, event)) {
       appendAnnotation({ kind: 'region', text: '', rect: clampRect(rect, activePage.width, activePage.height) });
     }
   };
@@ -1633,17 +1649,17 @@ export default function WorkspaceView({
     if (draw.pageId !== activePage?.id) return;
     const rect = rectBetween(draw.startPt, pt);
     if (draw.mode === 'smart') {
-      if (draw.dragging || smartDragStarted(draw, event)) {
-        commitBoxAnnotation(rect);
+      if (draw.dragging || exceedsDragThreshold(draw, event)) {
+        commitBoxAnnotation(rect, draw, event);
       } else {
-        const hit = blockAtPoint(activePage.blocks, draw.startPt);
+        const hit = smartCandidate(smartCandidatesAt(draw.startPt));
         if (hit) appendAnnotation({ kind: 'region', text: '', rect: { ...hit.dest } });
         else onToast(t("workspace.noDetectedRegionHereSwitchToBox"));
       }
       return;
     }
     if (draw.mode === 'box') {
-      commitBoxAnnotation(rect);
+      commitBoxAnnotation(rect, draw, event);
       return;
     }
     if (rect.x2 - rect.x1 >= 10 && rect.y2 - rect.y1 >= 10) {
@@ -2257,8 +2273,8 @@ export default function WorkspaceView({
         : item) }));
     return <div className="note-parent-choice">
       <span>{t("workspace.confirmParentNote")}</span>
-      <button className="button secondary sm" onClick={() => update(true)}>{t("workspace.keepChildNote")}</button>
-      <button className="button secondary sm" onClick={() => update(false)}>{t("workspace.keepStandaloneNote")}</button>
+      <button className="button secondary sm" onMouseDown={(e) => e.preventDefault()} onClick={() => update(true)}>{t("workspace.keepChildNote")}</button>
+      <button className="button secondary sm" onMouseDown={(e) => e.preventDefault()} onClick={() => update(false)}>{t("workspace.keepStandaloneNote")}</button>
     </div>;
   };
 
@@ -2352,7 +2368,7 @@ export default function WorkspaceView({
     );
   };
 
-  const hoveredBlock = activePage?.blocks.find((b) => b.id === hoverBlockId) ?? null;
+  const hoveredBlock = smartBlocks.find((block) => block.id === hoverBlockId);
   const pageMosaics = activePage?.mosaics ?? [];
   const pageStrokes = activePage?.brushStrokes ?? [];
   const hasTransformedBlocks = Boolean(activePage?.blocks.some(isBlockTransformed));
@@ -2496,6 +2512,7 @@ export default function WorkspaceView({
                 onPointerCancel={handleArtboardPointerInterrupted}
                  onLostPointerCapture={handleArtboardPointerInterrupted}
                 onPointerLeave={() => {
+                  smartLevelRef.current = 0;
                   setHoverBlockId(null);
                   hideLoupe();
                 }}
@@ -2698,7 +2715,7 @@ export default function WorkspaceView({
                     <Fragment key={note.id}>
                       {rect && (
                         <div
-                          className={`box-annotation-rect ${selected ? 'selected' : ''} ${canResize ? 'draggable' : ''} ${showHandles ? 'resizable' : ''}`}
+                          className={`box-annotation-rect ${note.parent && !note.parent.confirmed ? 'pending-parent' : ''} ${selected ? 'selected' : ''} ${canResize ? 'draggable' : ''} ${showHandles ? 'resizable' : ''}`}
                           data-note-id={note.id}
                           style={rectStyle(rect)}
                           onPointerDown={(e) => startAnnotationDrag(e, note)}

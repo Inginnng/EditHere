@@ -86,6 +86,11 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
           { id: 'small', kind: 'region', number: 12, text: 'Small', rect: { x1: 550, y1: 130, x2: 571, y2: 150 } },
         ];
       }
+      if (location.search === '?explode-nested') {
+        firstPage.blocks[0].dest = { x1: 300, y1: 100, x2: 400, y2: 180 };
+        const inner = { x1: 120, y1: 120, x2: 160, y2: 152 };
+        firstPage.blocks.push({ id: 'inner', source: inner, dest: inner });
+      }
       if (location.search === '?explode-geometry') {
         const dest = { x1: 320.25, y1: 100.5, x2: 420.25, y2: 180.5 };
         const missing = { x1: 520.5, y1: 130.25, x2: 572.5, y2: 172.25 };
@@ -1043,6 +1048,63 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
     await interaction.keyboard.press('Escape');
     await interaction.waitForFunction(() => window.testMessages.some(({ method }) => method === 'window.close'));
+  });
+
+  await t.test('Smart Select cycles overlapping boxes and narrow boxes retain their moved parent', async (t) => {
+    const nested = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => nested.close());
+    nested.setDefaultTimeout(8000);
+    await nested.addInitScript(mockBridge);
+    await nested.goto(url + '?explode-nested');
+    const board = nested.locator('.artboard');
+    await nested.getByRole('button', { name: 'Smart Select', exact: true }).click();
+    const bounds = await board.boundingBox();
+    const at = (x, y) => [bounds.x + x * bounds.width / 960, bounds.y + y * bounds.height / 480];
+    const highlight = board.locator('.smart-block-hover');
+    await nested.mouse.move(...at(340, 135));
+    await highlight.getByText('40 × 32', { exact: true }).waitFor();
+    await nested.mouse.wheel(0, -100);
+    await highlight.getByText('100 × 80', { exact: true }).waitFor();
+    await nested.mouse.move(...at(345, 134));
+    await highlight.getByText('100 × 80', { exact: true }).waitFor();
+    await nested.mouse.wheel(0, 100);
+    await highlight.getByText('40 × 32', { exact: true }).waitFor();
+    await nested.mouse.click(...at(345, 134));
+
+    await nested.getByRole('button', { name: 'Box Annotation', exact: true }).click();
+    const drag = async (x1, y1, x2, y2) => {
+      await nested.mouse.move(...at(x1, y1));
+      await nested.mouse.down();
+      await nested.mouse.move(...at(x2, y2), { steps: 3 });
+      await nested.mouse.up();
+    };
+    await drag(367, 150, 379, 162);
+    await drag(394, 152, 422, 170);
+    await board.locator('.box-annotation-rect.pending-parent').waitFor();
+    await nested.getByRole('button', { name: 'Keep as child note', exact: true }).click();
+    await board.locator('.box-annotation-rect.pending-parent').waitFor({ state: 'hidden' });
+
+    const menu = nested.locator('.workspace-export').filter({ has: nested.locator('.copy-cta') });
+    await menu.locator('button').last().click();
+    await nested.getByRole('menuitemradio', { name: 'Copy JSON & Original Image' }).click();
+    await menu.getByRole('button', { name: 'Copy JSON & Original Image' }).click();
+    const sent = await nested.waitForFunction(() => window.testMessages
+      .find(({ method }) => method === 'clipboard.copyFeedbackBundle'));
+    const { params } = await sent.jsonValue();
+    const notes = params.payload.pages[0].annotations;
+    const source = { x1: 100, y1: 100, x2: 200, y2: 180 };
+    assert.equal(notes.length, 3);
+    assert.deepEqual(notes[0].rect, { x1: 320, y1: 120, x2: 360, y2: 152 });
+    assert.ok(notes[1].rect.x2 - notes[1].rect.x1 < 14);
+    assert.deepEqual(notes.map(({ parent }) => parent), Array(3).fill({ source, confirmed: true }));
+
+    await nested.getByRole('button', { name: 'Settings and About', exact: true }).click();
+    await nested.getByRole('button', { name: 'Diagnostics and About', exact: true }).click();
+    const about = nested.locator('section').filter({ has: nested.getByRole('heading', { name: 'About EditHere' }) });
+    await about.getByText('If EditHere helps you, please give the project a star on GitHub.').waitFor();
+    await about.getByRole('button', { name: 'GitHub', exact: true }).click();
+    await nested.waitForFunction(() => window.testMessages.some(({ method, params }) =>
+      method === 'shell.openExternal' && params.url === 'https://github.com/Inginnng/EditHere'));
   });
 
   await t.test('Escape rolls back the active drag without changing annotation order or other pages', async (t) => {

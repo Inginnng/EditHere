@@ -230,6 +230,7 @@ const messages = {
   "providers.timeoutSeconds": "Timeout (seconds)",
   "providers.visionModel": "Vision Model",
   "settings.aboutEdithere": "About EditHere",
+  "settings.githubStarRequest": "If EditHere helps you, please give the project a star on GitHub.",
   "settings.aiAssistantSkillVersionsAndSync": "AI Assistant Skill Versions and Sync",
   "settings.alsoFound": " · Also found {variants}",
   "settings.annotationExport": "Annotation Export",

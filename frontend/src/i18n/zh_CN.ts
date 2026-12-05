@@ -228,6 +228,7 @@ const messages = {
   "providers.timeoutSeconds": "超时（秒）",
   "providers.visionModel": "视觉模型",
   "settings.aboutEdithere": "关于 EditHere",
+  "settings.githubStarRequest": "如果 EditHere 对你有帮助，欢迎在 GitHub 给项目点个 Star。",
   "settings.aiAssistantSkillVersionsAndSync": "AI 助手 Skill 版本与同步",
   "settings.alsoFound": " · 另检测到 {variants}",
   "settings.annotationExport": "批注导出",
