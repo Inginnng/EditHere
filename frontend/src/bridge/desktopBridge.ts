@@ -1,9 +1,9 @@
 type WebViewMessage =
-  | { type: 'rpcResult'; id: number; ok: boolean; data?: unknown; error?: string; errorCode?: string }
+  | { type: 'rpcResult'; id: number; ok: boolean; data?: unknown; error?: string; errorCode?: string; errorDetails?: Record<string, unknown> }
   | { type: 'event'; event: string; data?: Record<string, unknown> };
 
 export class DesktopRpcError extends Error {
-  constructor(message: string, readonly code?: string) {
+  constructor(message: string, readonly code?: string, readonly details?: Record<string, unknown>) {
     super(message);
     this.name = 'DesktopRpcError';
   }
@@ -54,7 +54,7 @@ function ensureListener(): WebViewApi | null {
         pending.delete(msg.id);
         if (entry.timer) clearTimeout(entry.timer);
         if (msg.ok) entry.resolve(msg.data);
-        else if (msg.ok === false) entry.reject(new DesktopRpcError(msg.error || 'Desktop RPC error', msg.errorCode));
+        else if (msg.ok === false) entry.reject(new DesktopRpcError(msg.error || 'Desktop RPC error', msg.errorCode, msg.errorDetails));
         else entry.reject(new Error('Invalid Desktop RPC response'));
       } else if (msg.type === 'event' && typeof msg.event === 'string') {
         const payload = msg.data ?? {};

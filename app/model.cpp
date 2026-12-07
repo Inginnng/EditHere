@@ -231,7 +231,80 @@ QJsonObject exportCaptureContext(const QJsonObject &capture, bool includeWindowT
     if (!includeWindowTitle) value.remove("windowTitle");
     return value;
 }
-void validateDocument(const Document &d) {
+QJsonObject ValidationIssue::json() const {
+    QJsonObject result{{"scope", scope}, {"reason", reason}, {"field", field},
+                       {"expected", expected}, {"actual", actual}, {"message", message}};
+    if (pageIndex > 0) result["pageIndex"] = pageIndex;
+    if (!pageId.isEmpty()) result["pageId"] = pageId;
+    if (noteIndex > 0) {
+        result["noteIndex"] = noteIndex;
+        result["noteNumber"] = noteNumber;
+        result["noteId"] = noteId;
+        result["noteKind"] = noteKind;
+        result["hasMovement"] = hasMovement;
+    }
+    if (groupNoteIndex > 0) {
+        result["groupNoteIndex"] = groupNoteIndex;
+        result["groupNoteId"] = groupNoteId;
+    }
+    return result;
+}
+
+DocumentValidationError::DocumentValidationError(const QVector<ValidationIssue> &validationIssues)
+    : std::runtime_error(validationIssues.isEmpty() ? "Document validation failed" : validationIssues.first().message.toStdString()),
+      issues(validationIssues) {}
+
+static ValidationIssue noteIssue(const Note &note, int index, const QString &reason, const QString &field,
+                                 const QString &expected, const QJsonValue &actual, const QString &message) {
+    ValidationIssue issue{"page_note", reason, field, expected, actual, message};
+    issue.noteIndex = index;
+    issue.noteNumber = note.snapshotNumber > 0 ? note.snapshotNumber : index;
+    issue.noteId = note.id;
+    issue.noteKind = note.isGlobal ? "global" : note.isPoint ? "point" : "region";
+    issue.hasMovement = note.movementSource.has_value();
+    return issue;
+}
+
+QVector<ValidationIssue> collectDocumentValidationIssues(const Document &d) {
+    QVector<ValidationIssue> issues;
+    QSet<QString> ids;
+    for (int i = 0; i < d.notes.size(); ++i) {
+        const auto &n = d.notes[i];
+        const auto add = [&](const QString &reason, const QString &field, const QString &expected,
+                             const QJsonValue &actual, const QString &message) {
+            issues.append(noteIssue(n, i + 1, reason, field, expected, actual, message));
+        };
+        if (n.id.isEmpty())
+            add("empty_id", "id", "non_empty", "empty", tr("缺少批注编号。"));
+        else if (ids.contains(n.id))
+            add("duplicate_id", "id", "unique_id", "duplicate", tr("同一页有重复的批注编号。"));
+        ids.insert(n.id);
+        if (n.comment.size() > 10000)
+            add("text_too_long", "text", "<=10000", int(n.comment.size()), tr("批注文字超过 10000 个 UTF-16 码元。"));
+        else if (!n.movementSource && n.comment.trimmed().isEmpty())
+            add("empty_text", "text", "non_empty", 0, tr("请填写批注文字。"));
+        if (n.movementSource) {
+            const auto r = *n.movementSource;
+            if (n.isGlobal || n.isPoint || !std::isfinite(r.x()) || !std::isfinite(r.y()) ||
+                !std::isfinite(r.width()) || !std::isfinite(r.height()) || r.isEmpty() ||
+                r.x() < 0 || r.y() < 0 || r.right() > d.image.width() + 1e-7 ||
+                r.bottom() > d.image.height() + 1e-7)
+                add("invalid_geometry", "rect", "within_canvas", "invalid", tr("关联移动区域无效。"));
+        }
+        if (n.isGlobal) continue;
+        if (n.isPoint) {
+            if (!containsPixel(QRect(QPoint(0, 0), d.image.size()), n.point))
+                add("invalid_geometry", "point", "within_canvas", "invalid", tr("点标注超出画布。"));
+        } else if (n.rect.isEmpty() || n.rect.x() < 0 || n.rect.y() < 0 ||
+                   qint64(n.rect.x()) + n.rect.width() > d.image.width() ||
+                   qint64(n.rect.y()) + n.rect.height() > d.image.height()) {
+            add("invalid_geometry", "rect", "within_canvas", "invalid", tr("框选为空或超出画布。"));
+        }
+    }
+    return issues;
+}
+
+static void validateDocumentStructure(const Document &d) {
     if (d.image.isNull() || qint64(d.image.width()) * d.image.height() > MaxPixels ||
         d.image.width() > 32767 || d.image.height() > 32767 || d.notes.size() > MaxNotes)
         fail(tr("图片或批注数量超出限制"));
@@ -248,37 +321,11 @@ void validateDocument(const Document &d) {
         fail(tr("屏幕范围不正确"));
     if (d.layout)
         validateLayout(*d.layout, d.image.size());
-    QSet<QString> ids;
     for (const auto &n : d.notes) {
-        // A movement counts as an annotation on its own, so its text stays optional.
-        const bool textOptional = n.movementSource.has_value();
-        if (n.id.isEmpty() || ids.contains(n.id) || n.comment.size() > 10000 ||
-            (!textOptional && n.comment.trimmed().isEmpty()))
-            fail(tr("批注编号或文字不正确"));
-        ids.insert(n.id);
         if (!n.recognizedText.isEmpty()) {
             if (n.isGlobal) fail(tr("全局批注不能包含识别文字"));
             validateRecognizedText(n.recognizedText, true);
         }
-        if (n.isGlobal && n.movementSource)
-            fail(tr("全局批注不能关联移动区域"));
-        if (n.movementSource) {
-            const auto r = *n.movementSource;
-            if (n.isPoint || !std::isfinite(r.x()) || !std::isfinite(r.y()) ||
-                !std::isfinite(r.width()) || !std::isfinite(r.height()) || r.isEmpty() ||
-                r.x() < 0 || r.y() < 0 || r.right() > d.image.width() + 1e-7 ||
-                r.bottom() > d.image.height() + 1e-7)
-                fail(tr("关联移动区域不正确"));
-        }
-        if (n.isGlobal) {
-            // Global design feedback intentionally has no canvas position.
-        } else if (n.isPoint) {
-            if (!containsPixel(QRect(QPoint(0, 0), d.image.size()), n.point))
-                fail(tr("点标注超出画布"));
-        } else if (n.rect.isEmpty() || n.rect.x() < 0 || n.rect.y() < 0 ||
-                   n.rect.x() + n.rect.width() > d.image.width() ||
-                   n.rect.y() + n.rect.height() > d.image.height())
-            fail(tr("框选超出画布"));
         if (!QStringList{"manual", "vision", "uia", "accessibility"}.contains(
                 n.target["source"].toString()) ||
             !n.target["label"].isString() || !n.target["method"].isString() || !n.target["clipped"].isBool())
@@ -294,6 +341,18 @@ void validateDocument(const Document &d) {
             fail(tr("批注日期不正确"));
     }
 }
+
+void validateDocument(const Document &d) {
+    auto issues = collectDocumentValidationIssues(d);
+    if (!issues.isEmpty()) throw DocumentValidationError(issues);
+    try {
+        validateDocumentStructure(d);
+    } catch (const std::runtime_error &error) {
+        throw DocumentValidationError({{"document", "document_invalid", "document", "valid",
+                                        "invalid", QString::fromUtf8(error.what())}});
+    }
+}
+
 namespace {
 QJsonObject floatingRectJson(QRectF r) {
     return {{"x1", r.left()}, {"y1", r.top()}, {"x2", r.right()}, {"y2", r.bottom()}};
@@ -817,7 +876,7 @@ void groupChildNotes(QVector<Note> &notes) {
     }
     notes = std::move(ordered);
 }
-void normalizeNoteParents(Document &document) {
+static void normalizeParentLinks(Document &document) {
     const auto active = activeParentMovements(document.layout);
     for (auto &note : document.notes) {
         if (!note.parent) continue;
@@ -827,14 +886,24 @@ void normalizeNoteParents(Document &document) {
             note.parent.reset();
         else note.parent->source = movement->source;
     }
+}
+
+void normalizeNoteParents(Document &document) {
+    normalizeParentLinks(document);
     groupChildNotes(document.notes);
 }
+
 void requireConfirmedNoteParents(const Document &document) {
     auto normalized = document;
-    normalizeNoteParents(normalized);
-    for (const auto &note : normalized.notes)
+    normalizeParentLinks(normalized);
+    QVector<ValidationIssue> issues;
+    for (int i = 0; i < normalized.notes.size(); ++i) {
+        const auto &note = normalized.notes[i];
         if (note.parent && note.parent->state == ParentState::Unknown)
-            fail(tr("有批注还没确认归属，请先选择“是，作为子批注”或“否，独立对象”。"));
+            issues.append(noteIssue(note, i + 1, "unconfirmed_parent", "parent",
+                                    "confirmed_parent", "unknown", tr("有批注还没确认归属，请先选择“是，作为子批注”或“否，独立对象”。")));
+    }
+    if (!issues.isEmpty()) throw DocumentValidationError(issues);
 }
 static QJsonObject movementResult(const QJsonObject &source, const QJsonObject &destination, bool compact = true) {
     const auto number = [](const QJsonObject &rect, const char *key) { return rect[key].toDouble(); };

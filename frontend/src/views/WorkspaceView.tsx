@@ -196,7 +196,17 @@ interface LoupeState {
   rgb: string;
 }
 
+import {
+  collectPreviewIssues, resolveValidationTarget, validationMessage,
+  type ValidationErrorHandler, type ValidationIssue, type ValidationTarget,
+} from '../utils/annotationValidation';
+
 interface WorkspaceViewProps {
+  captureValidationContext: () => ValidationErrorHandler;
+  checkPreviewValidation: (confirmParents?: boolean) => boolean;
+  validationIssues: ValidationIssue[];
+  pendingFocusTarget: ValidationTarget | null;
+  onValidationFocused: () => void;
   exportAction: WorkspaceExportAction;
   onChangeExportAction: (action: WorkspaceExportAction) => void;
   pages: GalleryPage[];
@@ -324,6 +334,11 @@ export default function WorkspaceView({
   exportAction,
   onChangeExportAction,
   pages,
+  captureValidationContext,
+  checkPreviewValidation,
+  validationIssues,
+  pendingFocusTarget,
+  onValidationFocused,
   activePageId,
   groupNotes,
   fitImageOnOpen,
@@ -472,6 +487,9 @@ export default function WorkspaceView({
   const [inlineEditNoteId, setInlineEditNoteId] = useState<string | null>(null);
   const [selectedMosaicId, setSelectedMosaicId] = useState<string | null>(null);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [editingNoteIndex, setEditingNoteIndex] = useState<number | null>(null);
+  const [selectedNoteIndex, setSelectedNoteIndex] = useState<number | null>(null);
+  const newEmptyRegion = useRef<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<'page' | 'group'>('page');
   const [inspectorOpen, setInspectorOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth > 960 : true
@@ -938,6 +956,9 @@ export default function WorkspaceView({
 
 
   useEffect(() => {
+    newEmptyRegion.current = null;
+    setEditingNoteIndex(null);
+    setSelectedNoteIndex(null);
     setSelectedNoteId(activePage?.annotations[0]?.id ?? '');
     setHoveredNoteId(null);
     setInlineEditNoteId(null);
@@ -958,6 +979,34 @@ export default function WorkspaceView({
     endPanDrag();
     if (toolRef.current === 'crop') returnToCanvasTool();
   }, [activePage?.id, activePage?.isVideo]);
+
+  const focusPageId = pendingFocusTarget?.pageId;
+  const focusIndex = pendingFocusTarget?.index;
+  useEffect(() => {
+    if (focusIndex === undefined || (focusPageId && focusPageId !== activePage?.id)) return;
+    const note = (focusPageId ? activePage?.annotations : groupNotes)?.[focusIndex];
+    if (!note) return;
+    setInspectorOpen(true);
+    setInspectorTab(focusPageId ? 'page' : 'group');
+    setHideAnnotations(false);
+    setEditingNoteId(note.id);
+    setEditingNoteIndex(focusIndex);
+    if (focusPageId) {
+      setSelectedNoteId(note.id);
+      setSelectedNoteIndex(focusIndex);
+    }
+  }, [pendingFocusTarget, focusIndex, focusPageId, activePage?.id]);
+
+  useEffect(() => {
+    if (focusIndex === undefined || editingNoteIndex !== focusIndex || !inspectorOpen ||
+        (focusPageId && focusPageId !== activePage?.id) || inspectorTab !== (focusPageId ? 'page' : 'group')) return;
+    const textarea = inspectorRef.current?.querySelector<HTMLTextAreaElement>(
+      `[data-validation-index="${focusIndex}"] textarea`);
+    if (!textarea) return;
+    textarea.closest('article')?.scrollIntoView({ block: 'nearest' });
+    textarea.focus({ preventScroll: true });
+    onValidationFocused();
+  }, [pendingFocusTarget, focusIndex, focusPageId, editingNoteIndex, editingNoteId, inspectorTab, inspectorOpen, activePage?.id]);
 
   useLayoutEffect(() => {
     selectTool(DEFAULT_TOOLS[defaultTool] ?? 'smart');
@@ -1107,10 +1156,11 @@ export default function WorkspaceView({
         const base = annotationDrag?.moved && !annotationDrag.resize ? restoreAnnotationGeometry(page, annotationDrag) : page;
         const annotations = base.annotations
           .map((note): AnnotationItem | null => {
+            if (note.movement && !note.text.trim()) return null;
             if (note.kind === 'point' && note.point) {
               const x = note.point.x - crop.x1;
               const y = note.point.y - crop.y1;
-              if (x < 0 || y < 0 || x > cropped.width || y > cropped.height) return null;
+              if (x < 0 || y < 0 || x >= cropped.width || y >= cropped.height) return null;
               return { ...note, point: { x: Math.round(x), y: Math.round(y) } };
             }
             const rect = note.kind === 'region' && resolveAnnotationRect(note, base.blocks);
@@ -1493,6 +1543,9 @@ export default function WorkspaceView({
         return { ...page, annotations: [...page.annotations, created] };
       })
     );
+    newEmptyRegion.current = partial.kind === 'region' && !partial.text.trim() ? newId : null;
+    setEditingNoteIndex(null);
+    setSelectedNoteIndex(null);
     setInspectorTab('page');
     setSelectedNoteId(newId);
     if (inspectorOpen) {
@@ -1895,7 +1948,7 @@ export default function WorkspaceView({
     if (hoveredNoteId === note.id) setHoveredNoteId(null);
     commitPages((prev) => prev.map((page) => {
       if (page.id !== activePage.id) return page;
-      const annotations = page.annotations.filter((item) => item.id !== note.id);
+      const annotations = page.annotations.filter((item) => item !== note);
       const next = { ...page, annotations };
       const block = page.blocks.find((item) => item.id === note.blockId);
       if (block && !annotations.some((item) => item.blockId === block.id))
@@ -1904,17 +1957,28 @@ export default function WorkspaceView({
     }));
   };
 
-  const updateNoteText = (noteId: string, val: string) => {
+  const updateNoteText = (note: AnnotationItem, val: string) => {
     onUpdatePages((prev) =>
       prev.map((p) =>
         p.id !== activePage.id
           ? p
           : {
               ...p,
-              annotations: p.annotations.map((a) => (a.id === noteId ? { ...a, text: val } : a)),
+              annotations: p.annotations.map((a, index) => (index === activePage.annotations.indexOf(note)
+                ? { ...a, text: val } : a)),
             }
       )
     );
+  };
+
+  const closeNoteEditor = (note: AnnotationItem, cancel = false) => {
+    if (newEmptyRegion.current === note.id) {
+      newEmptyRegion.current = null;
+      if (cancel && !note.text.trim()) deleteNote(note);
+    }
+    setInlineEditNoteId(null);
+    setEditingNoteId(null);
+    setEditingNoteIndex(null);
   };
 
   const addGlobalGroupNote = () => {
@@ -1922,6 +1986,7 @@ export default function WorkspaceView({
     const nextNum = groupNotes.reduce((m, g) => Math.max(m, g.number), 0) + 1;
     onUpdateGroupNotes((prev) => [...prev, { id, number: nextNum, text: '' }]);
     setInspectorTab('group');
+    setEditingNoteIndex(null);
     setEditingNoteId(id);
   };
 
@@ -2043,6 +2108,8 @@ export default function WorkspaceView({
   };
 
   const handleSaveProject = async () => {
+    if (checkPreviewValidation(false)) return;
+    const handleValidation = captureValidationContext();
     const defaultName = `${activePage?.name || 'edithere-project'}.edithere`;
     if (isDesktopWebView()) {
       try {
@@ -2054,6 +2121,7 @@ export default function WorkspaceView({
         );
         if (res.saved) onToast(t("workspace.edithereProjectSaved"));
       } catch (err) {
+        if (handleValidation(err)) return;
         onToast(err instanceof Error ? err.message : t("workspace.couldNotSaveTheProject"));
       }
       return;
@@ -2071,6 +2139,8 @@ export default function WorkspaceView({
   const liveJson = JSON.stringify(buildFeedbackPayload(pages, groupNotes), null, 2);
 
   const copyJson = async () => {
+    if (checkPreviewValidation()) return;
+    const handleValidation = captureValidationContext();
     try {
       if (isDesktopWebView()) {
         const payload = await prepareWorkspaceSnapshot(artboardMediaRef.current);
@@ -2080,6 +2150,7 @@ export default function WorkspaceView({
       }
       onToast(t("workspace.feedbackJsonCopied"));
     } catch (err) {
+      if (handleValidation(err)) return;
       onToast(isDesktopWebView()
         ? (err instanceof Error ? err.message : t("workspace.copyJsonTextFailed"))
         : t("workspace.clipboardAccessWasBlockedUseExportTo"));
@@ -2087,6 +2158,8 @@ export default function WorkspaceView({
   };
 
   const handleCopyFeedbackBundle = async () => {
+    if (checkPreviewValidation()) return;
+    const handleValidation = captureValidationContext();
     if (!isDesktopWebView()) {
       try {
         const bmp = sourceBitmapRef.current ?? (await loadBitmapForPage(activePage, artboardMediaRef.current));
@@ -2099,6 +2172,7 @@ export default function WorkspaceView({
         })]);
         onToast(t("workspace.copiedJsonImageItems", { count: 2 }));
       } catch (err) {
+        if (handleValidation(err)) return;
         onToast(err instanceof Error ? err.message : t("workspace.couldNotCopyTheJsonBundle"));
       }
       return;
@@ -2111,11 +2185,14 @@ export default function WorkspaceView({
       );
       onToast(t("workspace.copiedJsonImageItems", { count: res.files ?? 2 }));
     } catch (err) {
+      if (handleValidation(err)) return;
       onToast(err instanceof Error ? err.message : t("workspace.couldNotCopyTheJsonBundle"));
     }
   };
 
   const downloadJson = async () => {
+    if (checkPreviewValidation()) return;
+    const handleValidation = captureValidationContext();
     if (isDesktopWebView()) {
       try {
         const payload = await prepareWorkspaceSnapshot(artboardMediaRef.current);
@@ -2126,6 +2203,7 @@ export default function WorkspaceView({
         );
         if (res.saved) onToast(t("workspace.feedbackJsonExported"));
       } catch (err) {
+        if (handleValidation(err)) return;
         onToast(err instanceof Error ? err.message : t("workspace.exportFailed"));
       }
       return;
@@ -2226,6 +2304,8 @@ export default function WorkspaceView({
       if (jsonOpen) {
         setJsonOpen(false);
       } else if (inlineEditNoteId || hoveredNoteId || editingNoteId) {
+        const draft = activePage.annotations.find(({ id }) => id === newEmptyRegion.current);
+        if (draft && (draft.id === inlineEditNoteId || draft.id === editingNoteId)) closeNoteEditor(draft, true);
         setInlineEditNoteId(null);
         setHoveredNoteId(null);
         setEditingNoteId(null);
@@ -2346,6 +2426,21 @@ export default function WorkspaceView({
     </div>;
   };
 
+  const notePlaceholder = (note: AnnotationItem) =>
+    t(note.movement ? 'workspace.clickToAddANoteAPosition' : 'validation.requiredText');
+  const localIssues = useMemo(
+    () => collectPreviewIssues([activePage].filter(Boolean), groupNotes, false),
+    [activePage?.annotations, activePage?.id, activePage?.width, activePage?.height, groupNotes],
+  );
+  const pageIssues = new Map<number, ValidationIssue>();
+  const groupIssues = new Map<number, ValidationIssue>();
+  for (const issue of [...validationIssues, ...localIssues]) {
+    const target = resolveValidationTarget(issue, pages, groupNotes);
+    if (!target || (target.pageId && target.pageId !== activePage?.id)) continue;
+    const index = target.pageId ? pageIssues : groupIssues;
+    if (!index.has(target.index)) index.set(target.index, issue);
+  }
+
   const renderInlinePopover = (note: AnnotationItem, anchorX: number) => {
     const placeLeft = anchorX > activePage.width * 0.58;
     const isEditing = inlineEditNoteId === note.id;
@@ -2408,26 +2503,26 @@ export default function WorkspaceView({
             autoFocus
             className="note-textarea"
             style={{ minHeight: 58 }}
-            placeholder={t("workspace.enterANotePressEnterOrClick")}
+            placeholder={notePlaceholder(note)}
             value={note.text}
-            onChange={(e) => updateNoteText(note.id, e.target.value)}
+            onChange={(e) => updateNoteText(note, e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
-                setInlineEditNoteId(null);
+                closeNoteEditor(note);
               } else if (e.key === 'Escape') {
                 e.stopPropagation();
-                setInlineEditNoteId(null);
+                closeNoteEditor(note, true);
               }
             }}
-            onBlur={() => setInlineEditNoteId(null)}
+            onBlur={() => closeNoteEditor(note)}
           />
         ) : (
           <button
             className={`inline-note-body ${!note.text ? 'placeholder' : ''}`}
             onClick={() => setInlineEditNoteId(note.id)}
           >
-            {note.text || t("workspace.clickToEnterFeedback")}
+            {note.text || notePlaceholder(note)}
           </button>
         )}
 
@@ -2759,7 +2854,7 @@ export default function WorkspaceView({
                   </>
                 )}
 
-                {!hideAnnotations && activePage.annotations.map((note) => {
+                {!hideAnnotations && activePage.annotations.map((note, index) => {
                   const preview = annotationResizePreview?.pageId === activePage.id && annotationResizePreview.noteId === note.id
                     ? annotationResizePreview.rect : undefined;
                   const rect = note.kind === 'region' ? resolveAnnotationRect(note, activePage.blocks, preview) : undefined;
@@ -2767,7 +2862,9 @@ export default function WorkspaceView({
                   if (!rect && !point) return null;
 
                   const linked = Boolean(note.blockId || note.movement);
-                  const selected = selectedNoteId === note.id;
+                  const selected = selectedNoteId === note.id && (selectedNoteIndex === null || selectedNoteIndex === index);
+                  const issue = pageIssues.get(index);
+                  const invalid = issue ? 'validation-error' : '';
                   const canResize = Boolean(rect && tool === 'select' && !linked);
                   const showHandles = canResize && selected;
                   const linkedHandles = explodeInteractive && !cropLocked && linked && selectedBlockId === note.blockId;
@@ -2779,16 +2876,17 @@ export default function WorkspaceView({
                   const y = rect?.y1 ?? point!.y;
                   const nwOffset = outside ? 8 * handleScale : nwBadgeOffset(note.number);
                   return (
-                    <Fragment key={note.id}>
+                    <Fragment key={`${index}:${note.id}`}>
                       {rect && (
                         <div
-                          className={`box-annotation-rect ${note.parent && !note.parent.confirmed ? 'pending-parent' : ''} ${selected ? 'selected' : ''} ${canResize ? 'draggable' : ''} ${showHandles ? 'resizable' : ''}`}
+                          className={`box-annotation-rect ${invalid} ${note.parent && !note.parent.confirmed ? 'pending-parent' : ''} ${selected ? 'selected' : ''} ${canResize ? 'draggable' : ''} ${showHandles ? 'resizable' : ''}`}
                           data-note-id={note.id}
                           style={rectStyle(rect)}
                           onPointerDown={(e) => startAnnotationDrag(e, note)}
                           onClick={(e) => {
                             e.stopPropagation();
                             setSelectedNoteId(note.id);
+                            setSelectedNoteIndex(index);
                             setInspectorTab('page');
                           }}
                         >
@@ -2812,8 +2910,9 @@ export default function WorkspaceView({
                         data-note-id={note.id} style={{ left: pctX(x), top: pctY(y) }}>
                         <button
                           type="button"
-                          className={point ? `point-pin ${selected ? 'selected' : ''} ${tool === 'select' ? 'draggable' : ''}`
-                            : `corner-badge ${linked ? 'explode' : ''} ${outside ? 'outside-small-box' : ''}`}
+                          title={issue && validationMessage(t, issue)}
+                          className={point ? `point-pin ${invalid} ${selected ? 'selected' : ''} ${tool === 'select' ? 'draggable' : ''}`
+                            : `corner-badge ${invalid} ${linked ? 'explode' : ''} ${outside ? 'outside-small-box' : ''}`}
                           style={outside ? { scale: handleScale } : undefined}
                           onPointerEnter={() => { if (!inspectorOpen) scheduleHoverOpen(note.id); }}
                           onPointerLeave={() => {
@@ -2826,6 +2925,7 @@ export default function WorkspaceView({
                           onClick={(e) => {
                             e.stopPropagation();
                             setSelectedNoteId(note.id);
+                            setSelectedNoteIndex(index);
                             setInspectorTab('page');
                             if (!inspectorOpen) {
                               scheduleHoverOpen(note.id);
@@ -3334,6 +3434,8 @@ export default function WorkspaceView({
           <span className="badge neutral">{t("workspace.projectPageCount", { count: pages.length })}</span>
           {orderedGalleryPages.map(({ page, originalIndex }) => {
             const count = page.annotations.length;
+            const hasValidationError = validationIssues.some((issue) => issue.pageId === page.id) ||
+              collectPreviewIssues([page], [], false).length > 0;
             const favoriteLabel = t(page.favorite ? "workspace.unfavoritePage" : "workspace.favoritePage", { name: page.name });
             const isDragging = dragSort?.pageId === page.id;
             const dropBefore = dragSort && !isDragging && dragSort.overIndex < pages.length - 1 &&
@@ -3364,7 +3466,10 @@ export default function WorkspaceView({
                   }}
                 >
                   <span>{page.name}</span>
-                  <span className="gallery-count-pill">{count}</span>
+                  <span className={`gallery-count-pill ${hasValidationError ? 'validation-error' : ''}`}
+                    title={hasValidationError ? t('validation.pageNeedsReview') : undefined}>
+                    {hasValidationError ? '! ' : ''}{count}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -3500,12 +3605,15 @@ export default function WorkspaceView({
               {activePage.annotations.length === 0 ? (
                 <div style={{ padding: '32px 16px', textAlign: 'center', color: 'var(--muted)', fontSize: 12, lineHeight: 1.7 }}>{t("workspace.thisPageHasNoAnnotationsYet")}<br />{t("workspace.useBoxAnnotationBrushMosaicOrCrop")}</div>
               ) : (
-                activePage.annotations.map((note) => (
+                activePage.annotations.map((note, index) => (
                   <article
-                    key={note.id}
-                    className={`note-card ${selectedNoteId === note.id ? 'selected' : ''}`}
+                    key={`${index}:${note.id}`}
+                    data-validation-index={index}
+                    className={`note-card ${pageIssues.has(index) ? 'validation-error' : ''} ${selectedNoteId === note.id &&
+                      (selectedNoteIndex === null || selectedNoteIndex === index) ? 'selected' : ''}`}
                     onClick={() => {
                       setSelectedNoteId(note.id);
+                      setSelectedNoteIndex(index);
                       if (explodeInteractive && note.blockId) {
                         setSelectedBlockId(note.blockId);
                       }
@@ -3550,14 +3658,20 @@ export default function WorkspaceView({
                       </div>
                     </div>
 
-                    {editingNoteId === note.id ? (
+                    {editingNoteId === note.id && (editingNoteIndex === null || editingNoteIndex === index) ? (
                       <textarea
                         autoFocus
                         className="note-textarea"
-                        placeholder={t("workspace.enterSpecificFeedback")}
+                        placeholder={notePlaceholder(note)}
+                        aria-invalid={pageIssues.has(index)}
                         value={note.text}
-                        onChange={(e) => updateNoteText(note.id, e.target.value)}
-                        onBlur={() => setEditingNoteId(null)}
+                        onChange={(e) => updateNoteText(note, e.target.value)}
+                        onBlur={() => closeNoteEditor(note)}
+                        onKeyDown={(e) => {
+                          if (e.key !== 'Escape') return;
+                          e.stopPropagation();
+                          closeNoteEditor(note, true);
+                        }}
                       />
                     ) : (
                       <button
@@ -3565,13 +3679,16 @@ export default function WorkspaceView({
                         onClick={(e) => {
                           e.stopPropagation();
                           setSelectedNoteId(note.id);
+                          setSelectedNoteIndex(index);
                           setEditingNoteId(note.id);
+                          setEditingNoteIndex(index);
                         }}
                       >
-                        {note.text || t("workspace.clickToAddANoteAPosition")}
+                        {note.text || notePlaceholder(note)}
                       </button>
                     )}
 
+                    {pageIssues.has(index) && <p className="validation-note-message">{validationMessage(t, pageIssues.get(index)!)}</p>}
                     {parentControls(note)}
                     {(note.rect || note.point) && (
                       <div className="note-meta-foot">
@@ -3597,8 +3714,10 @@ export default function WorkspaceView({
                 <PlusIcon size={14} />{t("workspace.addGroupNote")}</button>
             </div>
             <div className="inspector-list">
-              {groupNotes.map((g) => (
-                <article key={g.id} className="note-card">
+              {groupNotes.map((g, index) => (
+                <article key={`${index}:${g.id}`} data-validation-index={index}
+                  className={`note-card ${groupIssues.has(index) ? 'validation-error' : ''} ${editingNoteId === g.id &&
+                    (editingNoteIndex === null || editingNoteIndex === index) ? 'selected' : ''}`}>
                   <div className="note-card-head">
                     <span className="note-num">{g.number}</span>
                     <span className="badge accent">{t("workspace.groupGuidelines")}</span>
@@ -3606,22 +3725,23 @@ export default function WorkspaceView({
                       <button
                         className="icon-button"
                         title={t("workspace.deleteGroupNote")}
-                        onClick={() => onUpdateGroupNotes((prev) => prev.filter((item) => item.id !== g.id))}
+                        onClick={() => onUpdateGroupNotes((prev) => prev.filter((item) => item !== g))}
                       >
                         <DeleteIcon size={14} />
                       </button>
                     </div>
                   </div>
-                  {editingNoteId === g.id ? (
+                  {editingNoteId === g.id && (editingNoteIndex === null || editingNoteIndex === index) ? (
                     <textarea
                       autoFocus
                       className="note-textarea"
                       placeholder={t("workspace.enterFeedbackThatAppliesAcrossPages")}
+                      aria-invalid={groupIssues.has(index)}
                       value={g.text}
                       onChange={(e) => {
                         const val = e.target.value;
                         onUpdateGroupNotes((prev) =>
-                          prev.map((item) => (item.id === g.id ? { ...item, text: val } : item))
+                          prev.map((item) => (item === g ? { ...item, text: val } : item))
                         );
                       }}
                       onBlur={() => setEditingNoteId(null)}
@@ -3629,11 +3749,12 @@ export default function WorkspaceView({
                   ) : (
                     <button
                       className={`note-body-btn ${!g.text ? 'note-body-placeholder' : ''}`}
-                      onClick={() => setEditingNoteId(g.id)}
+                      onClick={() => { setEditingNoteId(g.id); setEditingNoteIndex(index); }}
                     >
                       {g.text || t("workspace.clickToEnterGroupDesignOrLayout")}
                     </button>
                   )}
+                  {groupIssues.has(index) && <p className="validation-note-message">{validationMessage(t, groupIssues.get(index)!)}</p>}
                 </article>
               ))}
             </div>

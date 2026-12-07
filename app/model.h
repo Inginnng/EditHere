@@ -9,6 +9,7 @@ class QMimeData;
 #include <QImage>
 #include <QHash>
 #include <QJsonObject>
+#include <QJsonArray>
 #include <QLineF>
 #include <QRect>
 #include <QString>
@@ -47,6 +48,7 @@ struct ParentLink {
 };
 struct Note {
     QString id = uniqueId();
+    int snapshotNumber = 0;
     // The feedback object identity is separate from the note identity. It is
     // populated when importing a feedback object so a re-export can retain
     // the caller-visible object ID without changing project note storage.
@@ -142,6 +144,24 @@ Document loadFeedbackFile(const QJsonObject &feedback, const QString &jsonPath, 
 QJsonObject exportDocument(const Document &doc, bool embed = false);
 void validateProjectStorageSize(qint64 jsonBytes, qint64 externalImageBytes = 0);
 QByteArray serializeDocument(const Document &doc, bool embed = false);
+struct ValidationIssue {
+    QString scope, reason, field, expected;
+    QJsonValue actual;
+    QString message;
+    QString pageId, noteId, noteKind, groupNoteId;
+    int pageIndex = 0, noteIndex = 0, noteNumber = 0, groupNoteIndex = 0;
+    bool hasMovement = false;
+
+    QJsonObject json() const;
+};
+
+class DocumentValidationError : public std::runtime_error {
+public:
+    explicit DocumentValidationError(const QVector<ValidationIssue> &validationIssues);
+    QVector<ValidationIssue> issues;
+};
+
+QVector<ValidationIssue> collectDocumentValidationIssues(const Document &doc);
 void validateDocument(const Document &doc);
 void validateRecognizedText(const QJsonObject &value, bool allowCleared = false);
 void validateCaptureContext(const QJsonObject &capture);

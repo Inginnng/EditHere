@@ -26,6 +26,30 @@ ImageSet sample() {
 class ImageSetTests : public QObject {
     Q_OBJECT
   private slots:
+    void groupNotesUseUtf16AndKeepSnapshotPositions() {
+        const auto emoji = QString::fromUcs4(U"\U0001F642");
+        auto set = sample();
+        const auto limit = emoji.repeated(5000);
+        set.groupNotes = {QJsonObject{{"text", limit}}};
+        validateImageSet(set);
+        QJsonArray snapshot{
+            QJsonObject{{"id", "blank"}, {"text", " "}},
+            QJsonObject{{"id", "long"}, {"text", limit + 'x'}},
+        };
+        auto issues = collectGroupNoteIssues(snapshot, true);
+        QCOMPARE(issues.size(), 1);
+        QCOMPARE(issues.first().reason, "group_note_too_long");
+        QCOMPARE(issues.first().actual.toInt(), 10001);
+        QCOMPARE(issues.first().groupNoteIndex, 2);
+        QCOMPARE(issues.first().groupNoteId, "long");
+        for (int i = 0; i < 1000; ++i)
+            snapshot.append(QJsonObject{{"text", "note"}});
+        issues = collectGroupNoteIssues(snapshot, true);
+        QCOMPARE(issues.size(), 2);
+        QCOMPARE(issues.last().reason, "too_many_group_notes");
+        QCOMPARE(issues.last().groupNoteIndex, 1002);
+    }
+
     void feedbackOnlyIncludesAnnotatedPages() {
         const auto value = QJsonDocument::fromJson(serializeImageSetFeedback(sample())).object();
         QCOMPARE(value["schemaVersion"].toString(), QString(ImageSetFeedbackVersion));

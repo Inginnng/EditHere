@@ -34,21 +34,88 @@ bool isImageSetFile(const QString &path) {
     const auto json = root(path);
     return json["schemaVersion"] == ImageSetVersion || json["schemaVersion"] == ImageSetFeedbackVersion;
 }
-void validateImageSet(const ImageSet &set) {
+QVector<ValidationIssue> collectGroupNoteIssues(const QJsonArray &notes, bool ignoreBlank) {
+    QVector<ValidationIssue> issues;
+    int count = 0;
+    for (int i = 0; i < notes.size(); ++i) {
+        const auto note = notes[i].toObject();
+        const auto text = note["text"].toString();
+        const bool blank = text.trimmed().isEmpty();
+        if (ignoreBlank && blank) continue;
+        ++count;
+        const auto add = [&](const QString &reason, const QString &field, const QString &expected,
+                             int actual, const char *message) {
+            ValidationIssue issue{"group_note", reason, field, expected, actual,
+                                  QCoreApplication::translate("h2d", message)};
+            issue.groupNoteId = note["id"].toString();
+            issue.groupNoteIndex = i + 1;
+            issues.append(std::move(issue));
+        };
+        if (count > 1000)
+            add("too_many_group_notes", "groupNotes", "<=1000", count, QT_TRANSLATE_NOOP("h2d", "图集最多允许 1000 条批注。"));
+        if (text.size() > 10000)
+            add("group_note_too_long", "text", "<=10000", int(text.size()), QT_TRANSLATE_NOOP("h2d", "图集批注文字超过 10000 个 UTF-16 码元。"));
+        else if (blank)
+            add("empty_text", "text", "non_empty", 0, QT_TRANSLATE_NOOP("h2d", "请填写图集批注文字。"));
+    }
+    return issues;
+}
+
+QVector<ValidationIssue> collectImageSetNoteIssues(const ImageSet &set, bool confirmParents) {
+    QVector<ValidationIssue> issues;
+    for (int i = 0; i < set.pages.size(); ++i) {
+        const auto &page = set.pages[i];
+        auto pageIssues = collectDocumentValidationIssues(page.document);
+        if (confirmParents && pageIssues.isEmpty()) {
+            try {
+                requireConfirmedNoteParents(page.document);
+            } catch (const DocumentValidationError &error) {
+                pageIssues = error.issues;
+            }
+        }
+        for (auto &issue : pageIssues) {
+            issue.pageId = page.id;
+            issue.pageIndex = page.snapshotPageIndex > 0 ? page.snapshotPageIndex : i + 1;
+        }
+        issues += pageIssues;
+    }
+    return issues;
+}
+
+static void validateImageSetStructure(const ImageSet &set) {
     if (set.name.trimmed().isEmpty() || set.name.size() > 200 || set.pages.isEmpty() || set.pages.size() > 64) fail("An image set needs a name and 1–64 pages.");
     QSet<QString> ids;
     qint64 pixels = 0, bytes = 0;
     for (const auto &page : set.pages) {
         if (page.id.isEmpty() || page.id.size() > 128 || ids.contains(page.id) || QRegularExpression("[^a-zA-Z0-9._-]").match(page.id).hasMatch() || page.name.trimmed().isEmpty() || page.name.size() > 200) fail("Invalid or duplicate image set page.");
-        ids.insert(page.id); validateDocument(page.document);
+        ids.insert(page.id);
+        try {
+            validateDocument(page.document);
+        } catch (DocumentValidationError &error) {
+            for (auto &issue : error.issues) {
+                issue.pageId = page.id;
+                issue.pageIndex = page.snapshotPageIndex > 0 ? page.snapshotPageIndex :
+                    int(&page - set.pages.constData()) + 1;
+            }
+            throw;
+        }
         pixels += qint64(page.document.image.width()) * page.document.image.height();
         bytes += page.document.png.size();
         if (pixels > MaxSetPixels || bytes > MaxSetBytes * 3 / 4) fail("Image set exceeds 128 million pixels or 384 MiB of images.");
     }
-    if (set.groupNotes.size() > 1000) fail("Too many group notes.");
-    for (const auto &value : set.groupNotes) {
-        const auto note = value.toObject();
-        if (!note["text"].isString() || note["text"].toString().trimmed().isEmpty() || note["text"].toString().size() > 10000) fail("Invalid group note.");
+}
+
+void validateImageSet(const ImageSet &set) {
+    auto issues = collectImageSetNoteIssues(set);
+    issues += collectGroupNoteIssues(set.groupNotes);
+    if (!issues.isEmpty()) throw DocumentValidationError(issues);
+    try {
+        validateImageSetStructure(set);
+    } catch (const DocumentValidationError &) {
+        throw;
+    } catch (const std::runtime_error &error) {
+        throw DocumentValidationError({{"image_set", "image_set_invalid", "imageSet", "valid",
+                                        "invalid", QString::fromUtf8(error.what())}});
     }
 }
 ImageSet loadImageSet(const QString &path) {

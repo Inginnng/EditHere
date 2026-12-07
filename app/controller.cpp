@@ -2018,7 +2018,7 @@ void Controller::openCaptureDocument(Document doc) {
         w->openCapturedDocument(std::move(doc), attachAgentSession || (!append && w->startsNewWorkspaceOnCapture()));
         if (attachAgentSession) {
             if (hasPendingContext) w->setPageContext(pendingContext);
-            w->setAgentSession(true, agentOutput_, agentExportOptions_);
+            w->setAgentSession(true, agentOutput_, agentExportOptions_, {}, agentSessionId_);
         }
     } else {
         editor_.setDocument(std::move(doc));
@@ -2305,7 +2305,7 @@ QJsonObject Controller::handleAgentRequest(const QJsonObject &request) {
                 auto *w = ensureB2Window();
                 w->openCapturedDocument(std::move(doc), true);
                 if (hasPageContext) w->setPageContext(pageContext);
-                w->setAgentSession(true, output, exportOptions);
+                w->setAgentSession(true, output, exportOptions, {}, agentSessionId_);
             } else {
                 editor_.setDocument(std::move(doc));
                 if (hasPageContext) editor_.setPageContext(pageContext);
@@ -2390,7 +2390,7 @@ QJsonObject Controller::handleAgentRequest(const QJsonObject &request) {
     agentSessionId_ = uniqueId();
     agentOutput_ = output;
     agentExportOptions_ = exportOptions;
-    if (routeToB2) ensureB2Window()->setAgentSession(true, output, exportOptions);
+    if (routeToB2) ensureB2Window()->setAgentSession(true, output, exportOptions, {}, agentSessionId_);
     else editor_.setAgentSession(true);
     const auto id = agentSessionId_;
     diagnostics::write(diagnostics::Level::Info, "agent.session_start", "Annotation session started",

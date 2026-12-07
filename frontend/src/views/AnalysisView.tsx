@@ -23,7 +23,11 @@ import {
 } from '../utils/canvasCompose';
 import { isBlockTransformed } from '../utils/workspaceGeometry';
 
+import type { ValidationErrorHandler } from '../utils/annotationValidation';
+
 interface AnalysisViewProps {
+  captureValidationContext: () => ValidationErrorHandler;
+  checkPreviewValidation: () => boolean;
   pages: GalleryPage[];
   groupNotes: GroupNote[];
   provider?: ProviderConfig;
@@ -42,6 +46,8 @@ export default function AnalysisView({
   providers,
   onChangeProvider,
   hasDesktopPages,
+  captureValidationContext,
+  checkPreviewValidation,
   onOpenProviders,
   onBack,
   onToast,
@@ -115,6 +121,8 @@ export default function AnalysisView({
       return;
     }
 
+    if (checkPreviewValidation()) return;
+    const handleValidation = captureValidationContext();
     if (usesApi) {
       if (!provider) {
         onOpenProviders();
@@ -146,7 +154,8 @@ export default function AnalysisView({
             : '';
         onToast(t("analysis.complete", { provider: providerName, tokens: tokHint }));
       } catch (err) {
-        onToast(err instanceof Error ? err.message : t("analysis.aiAnalysisFailedCheckTheModelSettings"));
+        if (!handleValidation(err))
+          onToast(err instanceof Error ? err.message : t("analysis.aiAnalysisFailedCheckTheModelSettings"));
       } finally {
         setBusy(false);
       }

@@ -3,6 +3,7 @@
 #include "agentserver.h"
 #include "autostart.h"
 #include "b2window.h"
+#include "diagnostics.h"
 #include "overlay.h"
 #include "guide.h"
 #include "localauth.h"
@@ -56,6 +57,9 @@ class StartupFlowTestAccess {
     static const auto &activePage(const B2Window &window) { return window.activePageId_; }
     static QJsonObject snapshot(B2Window &window) {
         return {{"generation", window.workspaceGeneration_}, {"pages", window.buildPagesJson()}};
+    }
+    static void observeRpcResult(B2Window &window, QJsonObject &result) {
+        window.rpcResultObserver_ = [&result](const QJsonObject &response) { result = response; };
     }
     static QJsonObject rpcResult(bool ok, const QJsonValue &data, const QString &message, const QString &code) {
         return B2Window::buildRpcResult(12, ok, data, message, code);
@@ -1421,6 +1425,125 @@ class StartupFlowTests : public QObject {
         QVERIFY(!StartupFlowTestAccess::rpcResult(false, {}, "other error", {}).contains("errorCode"));
     }
 
+    void invalidAgentSubmissionKeepsSessionAndDraftCanBeSaved() {
+        if (QGuiApplication::platformName() != "offscreen") QSKIP("Uses an isolated file dialog.");
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        QVERIFY(diagnostics::start({fixture.filePath("logs")}));
+        const auto stopLogs = qScopeGuard([] { diagnostics::stop(); });
+        B2Window window(quietSettings(), fixture.filePath("settings.ini"));
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        QImage image(160, 100, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        window.openCapturedDocument(fromImage(image, "file", "Private page name"));
+        window.openCapturedDocument(fromImage(image, "file", "Second private page name"));
+        const auto &pages = StartupFlowTestAccess::pages(window);
+        const auto output = fixture.filePath("feedback.json");
+        window.setAgentSession(true, output, {}, {}, "test-validation-session");
+        QSignalSpy completed(&window, &B2Window::agentSessionCompleted);
+        QJsonObject response;
+        StartupFlowTestAccess::observeRpcResult(window, response);
+
+        const QJsonObject rect{{"x1", 2}, {"y1", 2}, {"x2", 50}, {"y2", 40}};
+        QJsonObject first{{"id", "private-note-id"}, {"kind", "region"}, {"number", 4},
+                          {"rect", rect}, {"text", "first text"}};
+        QJsonObject second{{"id", "private-note-id"}, {"kind", "region"}, {"number", 12},
+                           {"rect", rect}, {"text", ""}};
+        QJsonArray parsedPages{
+            QJsonObject{{"id", pages[0].id}, {"annotations", QJsonArray{first}}},
+            QJsonObject{{"id", pages[1].id}, {"annotations", QJsonArray{second}}},
+        };
+        const auto call = [&](const QString &method) {
+            StartupFlowTestAccess::rpc(window, method, {{"payload", QJsonObject{{"pages", parsedPages}}}});
+        };
+        call("agent.complete");
+        QCOMPARE(response["ok"].toBool(), false);
+        QCOMPARE(response["errorCode"].toString(), "validation_failed");
+        const auto issues = response["errorDetails"].toObject()["issues"].toArray();
+        QCOMPARE(issues.size(), 1);
+        const auto issue = issues.first().toObject();
+        QCOMPARE(issue["reason"].toString(), "empty_text");
+        QCOMPARE(issue["pageId"].toString(), pages[1].id);
+        QCOMPARE(issue["pageIndex"].toInt(), 2);
+        QCOMPARE(issue["noteNumber"].toInt(), 12);
+        QCOMPARE(issue["noteIndex"].toInt(), 1);
+        QCOMPARE(issue["noteId"].toString(), "private-note-id");
+        QVERIFY(!QFileInfo::exists(output));
+        QVERIFY(completed.isEmpty());
+
+        QFile log(diagnostics::logFiles().last());
+        QVERIFY(log.open(QIODevice::ReadOnly));
+        QByteArray failure;
+        while (!log.atEnd()) {
+            const auto line = log.readLine();
+            if (line.contains("b2.agent_complete_failed")) failure = line;
+        }
+        QVERIFY(!failure.isEmpty());
+        QVERIFY(!failure.contains("private-note-id"));
+        QVERIFY(!failure.contains("private page name"));
+        QVERIFY(!failure.contains("first text"));
+        QVERIFY(!failure.contains("[redacted]"));
+        const auto fields = QJsonDocument::fromJson(failure).object()["fields"].toObject();
+        QCOMPARE(fields["session"].toString(), "test-validation-session");
+        QCOMPARE(fields["pageIndex"].toInt(), 2);
+        QCOMPARE(fields["actual"].toInt(-1), 0);
+        QCOMPARE(fields["expected"].toString(), "non_empty");
+
+        QJsonObject malformed{{"id", ""}, {"kind", "region"}, {"number", 15}, {"text", "Malformed box"}};
+        QJsonObject duplicate = first;
+        duplicate["number"] = 16;
+        QJsonArray malformedPages = parsedPages;
+        malformedPages[1] = QJsonObject{{"id", pages[1].id},
+            {"annotations", QJsonArray{malformed, first, duplicate}}};
+        const auto originalPages = parsedPages;
+        parsedPages = malformedPages;
+        for (const auto &method : {"clipboard.copyJsonText", "clipboard.copyFeedbackBundle", "file.saveText"}) {
+            call(QString::fromLatin1(method));
+            QCOMPARE(response["errorCode"].toString(), "validation_failed");
+            const auto rejected = response["errorDetails"].toObject()["issues"].toArray();
+            QCOMPARE(rejected.size(), 3);
+            QCOMPARE(rejected[0].toObject()["reason"].toString(), "empty_id");
+            QCOMPARE(rejected[1].toObject()["reason"].toString(), "invalid_geometry");
+            QCOMPARE(rejected[2].toObject()["reason"].toString(), "duplicate_id");
+            QCOMPARE(rejected[2].toObject()["noteIndex"].toInt(), 3);
+            QCOMPARE(rejected[2].toObject()["noteNumber"].toInt(), 16);
+        }
+        parsedPages = originalPages;
+
+        const auto saveDraft = [&](const QString &selected) {
+            QTimer::singleShot(0, &window, [&] {
+                auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+                if (!dialog) return;
+                dialog->selectFile(selected);
+                QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
+            });
+            StartupFlowTestAccess::rpc(window, "file.saveText",
+                {{"defaultName", "edithere-draft.json"}, {"text", "{\"schemaVersion\":\"edithere-draft-snapshot-1\"}"}});
+        };
+        saveDraft(output);
+        QCOMPARE(response["ok"].toBool(), false);
+        QVERIFY(!QFileInfo::exists(output));
+        const auto draft = fixture.filePath("draft.json");
+        saveDraft(draft);
+        QVERIFY(response["data"].toObject()["saved"].toBool());
+        QVERIFY(QFileInfo::exists(draft));
+        QVERIFY(completed.isEmpty());
+
+        second["text"] = "Corrected text";
+        parsedPages[1] = QJsonObject{{"id", pages[1].id}, {"annotations", QJsonArray{second}}};
+        call("agent.complete");
+        QCOMPARE(response["ok"].toBool(), true);
+        QCOMPARE(completed.size(), 1);
+        QFile result(output);
+        QVERIFY(result.open(QIODevice::ReadOnly));
+        const auto feedback = QJsonDocument::fromJson(result.readAll()).object();
+        QCOMPARE(feedback["schemaVersion"].toString(), QString(ImageSetFeedbackVersion));
+        QCOMPARE(feedback["pages"].toArray().size(), 2);
+        call("agent.complete");
+        QCOMPARE(response["ok"].toBool(), false);
+        QCOMPARE(completed.size(), 1);
+    }
+
     void workbenchImportsClipboardFormatsAndDroppedImageBytes() {
         if (QGuiApplication::platformName() != "offscreen") QSKIP("Uses an isolated test clipboard.");
         QTemporaryDir fixture;
@@ -1586,7 +1709,7 @@ class StartupFlowTests : public QObject {
         window.openCapturedDocument(fromImage(image, "file", "Example.png"));
         const auto &pages = StartupFlowTestAccess::pages(window);
         const auto makePage = [](const QString &id) {
-            const QJsonObject note{{"kind", "point"}, {"text", "Copied comment"},
+            const QJsonObject note{{"id", "copy-note"}, {"kind", "point"}, {"text", "Copied comment"},
                                    {"point", QJsonObject{{"x", 70}, {"y", 50}}}};
             return QJsonObject{{"id", id}, {"annotations", QJsonArray{note}}};
         };
