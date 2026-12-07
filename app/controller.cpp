@@ -258,6 +258,8 @@ B2Window *Controller::ensureB2Window() {
             diagnostics::write(diagnostics::Level::Warning, "b2.fallback_legacy",
                                "WebView2 host failed; falling back to Qt Widgets Editor", {{"reason", reason}});
             useB2Ui_ = false;
+            if (b2Window_->isAgentSessionActive())
+                cancelAgentSession(agentSessionId_, "capture_failed", "The EditHere annotation window failed to load.");
             if (b2Window_) b2Window_->hide();
             editor_.show();
             editor_.raise();
@@ -792,11 +794,12 @@ void Controller::capture() {
     scheduleStartupUpdate();
     beginCapture(false);
 }
-void Controller::beginCapture(bool fromTray, bool append) {
+void Controller::beginCapture(bool fromTray, bool append, bool forAgent) {
     trayClickTimer_.stop();
     if (fromTray)
         scheduleStartupUpdate();
-    if (!append && !agentSessionId_.isEmpty() && !agentCapturePending_) { activate(); return; }
+    if (agentCapturePending_ && !forAgent) return;
+    if (!append && !agentSessionId_.isEmpty() && !forAgent) { activate(); return; }
     if (capturing_ || QApplication::activeModalWidget()) {
         if (agentCapturePending_ && !agentSessionId_.isEmpty()) {
             cancelAgentSession(agentSessionId_, "busy", "EditHere is busy with another request, capture or dialog.");
@@ -1574,7 +1577,9 @@ void Controller::exportScrollCapture(int action) {
         if (scrollShade_) scrollShade_->hide();
         if (scrollProgress_) scrollProgress_->hide();
         if (scrollRegion_) scrollRegion_->hide();
+        const auto generation = captureGeneration_;
         path = QFileDialog::getSaveFileName(&editor_, tr("保存长截图"), path, tr("PNG 图像 (*.png)"));
+        if (generation != captureGeneration_) return;
         if (scrollShade_) scrollShade_->show();
         if (scrollRegion_) scrollRegion_->show();
         if (scrollProgress_) scrollProgress_->show();
@@ -1587,8 +1592,7 @@ void Controller::exportScrollCapture(int action) {
             return;
         }
         tray_.showMessage(QStringLiteral("EditHere"), tr("已保存 %1").arg(path));
-        clearOverlays();
-        restoreAfterCapture();
+        cancelCapture();
         return;
     }
     const QImage picture = scrollResult();
@@ -1599,7 +1603,9 @@ void Controller::exportScrollCapture(int action) {
         if (scrollProgress_) scrollProgress_->hide();
         if (scrollRegion_) scrollRegion_->hide();
         if (scrollShade_) scrollShade_->hide();
+        const auto generation = captureGeneration_;
         const bool saved = saveImage(picture);
+        if (generation != captureGeneration_) return;
         if (!saved) {
             if (scrollShade_) scrollShade_->show();
             if (scrollRegion_) scrollRegion_->show();
@@ -1612,8 +1618,7 @@ void Controller::exportScrollCapture(int action) {
         pinImage(picture, scrollRun_.logicalRegion);
     }
     remember(picture, selection);
-    clearOverlays();
-    restoreAfterCapture();
+    cancelCapture();
 }
 
 void Controller::finishScrollCapture() {
@@ -1630,7 +1635,7 @@ void Controller::finishScrollCapture() {
         // Long screenshots carry the exact stitched pixels. Decorations can push
         // an image at the capture limit beyond the editor's supported dimensions.
         remember(picture, selection);
-        if (appendToB2) {
+        if (appendToB2 || agentCapturePending_) {
             openCaptureDocument(std::move(doc));
         } else {
             clearOverlays();
@@ -1690,7 +1695,7 @@ void Controller::cancelCapture() {
     clearOverlays();
     restoreAfterCapture();
     if (agentCapturePending_ && !agentSessionId_.isEmpty()) {
-        cancelAgentSession(agentSessionId_, "cancelled", "User cancelled capture.");
+        cancelAgentSession(agentSessionId_, "cancelled", "Capture ended without entering the AI annotation editor.");
     }
 }
 void Controller::remember(const QImage &image, const QRect &selection) {
@@ -1758,6 +1763,8 @@ void Controller::openHistory(int index) {
         return;
     }
     clearOverlays();
+    if (agentCapturePending_)
+        cancelAgentSession(agentSessionId_, "cancelled", "User opened capture history instead of annotating the screenshot.");
     try {
         editor_.setDocument(fromImage(picture, "history", tr("历史截图")));
     } catch (const std::exception &error) {
@@ -1784,8 +1791,7 @@ void Controller::copyRegion(Overlay *source) {
         QApplication::clipboard()->setImage(picture);
         remember(picture, source->selection());
     }
-    clearOverlays();
-    restoreAfterCapture();
+    cancelCapture();
 }
 void Controller::pinRegion(Overlay *source) {
     const QImage bare = source->selectionContent();
@@ -1807,19 +1813,21 @@ void Controller::pinRegion(Overlay *source) {
             pinned->setUndecorated(bare, style);
         }
     }
-    clearOverlays();
-    restoreAfterCapture();
+    cancelCapture();
 }
 void Controller::saveRegion(Overlay *source) {
     const QImage picture = source->selectionImage();
     if (picture.isNull())
         return;
+    const auto generation = captureGeneration_;
+    const QRect selection = source->selection();
     uncoverForDialog();
-    if (saveImage(picture)) {
+    const bool saved = saveImage(picture);
+    if (generation != captureGeneration_) return;
+    if (saved) {
         // The region was kept, so it is worth keeping it in the history too.
-        remember(picture, source->selection());
-        clearOverlays();
-        restoreAfterCapture();
+        remember(picture, selection);
+        cancelCapture();
         return;
     }
     // Nothing was written, which means the user changed their mind: the region comes
@@ -1832,8 +1840,7 @@ void Controller::recognizeRegion(Overlay *source, OcrLanguageMode language) {
     if (picture.isNull())
         return;
     remember(picture, source->selection());
-    clearOverlays();
-    restoreAfterCapture();
+    cancelCapture();
     recognize(picture, language);
 }
 PinnedImageWindow *Controller::pinImage(const QImage &image, QRect placement) {
@@ -2327,7 +2334,7 @@ QJsonObject Controller::handleAgentRequest(const QJsonObject &request) {
             cancelAgentSession(id, "timeout", "Annotation timed out. Your edits remain in EditHere.");
         });
         QTimer::singleShot(0, this, [this, id] {
-            if (agentSessionId_ == id && agentCapturePending_) beginCapture(false);
+            if (agentSessionId_ == id && agentCapturePending_) beginCapture(false, false, true);
         });
         return {{"ok", true}, {"pending", true}, {"session", id}};
     }

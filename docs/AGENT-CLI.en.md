@@ -112,7 +112,9 @@ An elevated Windows instance disables both IPC services while keeping the manual
 | `--help` / `--version` | Show the arguments supported by the current version / the version | No |
 | `status` | Query the running and document state without launching the GUI | No |
 | `open <image-video-or-project>` | Open an image, a video or a `.edithere` project (including video projects) | No, it only acknowledges the request |
-| `capture` | Bring up a screen capture | No, it only acknowledges the request |
+| `capture --annotate --output <new.json>` | Select a window or area and open an AI annotation session | **Yes** |
+| `capture --output <new.png> --screen` | Save a lossless PNG in the background. Also supports `--window <title>` or `--window-id <id>`. | No |
+| `capture` | Bring up the regular screen capture overlay | No, it only acknowledges the request |
 | `export <image-video-project-or-feedback> --output <new.json>` | Convert a saved project (including video projects), image or valid feedback JSON into feedback JSON | No |
 | `annotate <image-video-or-project> --output <new.json>` | Open a user annotation session and wait for an explicit submission | **Yes** |
 
@@ -123,6 +125,8 @@ An elevated Windows instance disables both IPC services while keeping the manual
 The output target file must **not exist yet**, and its parent directory must already exist. The command does not overwrite the original file; use a separate output path for every new session so that the previous round's feedback is not mistaken for this round's result.
 
 ## Let the user annotate, then continue implementing
+
+When the user asks to annotate a window or screen without supplying an existing image, use `edithere-cli capture --annotate --output <new.json>`. The user selects a window or area, chooses **Annotate**, and clicks **Finish and return to AI** in the editor. Add one of `--screen`, `--window <title>` or `--window-id <id>` to capture a known target directly. Bare `capture` does not start an AI session or enable **Finish and return to AI**. With MCP, call `edithere_annotate_start({})` or `edithere_capture({ source: "interactive", annotate: true })`, then poll with the same `sessionId`.
 
 The example below creates a `.edithere` folder in the current working directory and generates a unique file name for this round of feedback. Replace the input path with the absolute path of the real image or project you want the user to annotate.
 
@@ -165,7 +169,7 @@ The success receipt for `annotate` / `export` looks like this; `annotations` is 
 {"ok":true,"command":"annotate","schemaVersion":"feedback-minimal-4","output":"C:/work/feedback-unique.json","annotations":2,"imageIncluded":true,"imageFile":"C:/work/feedback-unique.png","previewFile":null}
 ```
 
-The responses for `open` / `capture` carry `accepted: true`, which only means the request was accepted; `open` also returns the absolute path `input`. A common failure response:
+The responses for `open` and bare `capture` carry `accepted: true`, which only means the request was accepted; `open` also returns the absolute path `input`. A common failure response:
 
 ```json
 {"ok":false,"error":{"code":"busy","message":"..."}}
@@ -173,7 +177,7 @@ The responses for `open` / `capture` carry `accepted: true`, which only means th
 
 | Exit code | Meaning |
 | --- | --- |
-| `0` | The command succeeded; for `open` / `capture` it only means the request was accepted |
+| `0` | The command succeeded; for `open` and bare `capture` it only means the request was accepted |
 | `2` | Argument or communication-protocol error |
 | `3` | The app or connection is unavailable |
 | `4` | The current state is busy |

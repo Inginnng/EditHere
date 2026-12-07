@@ -578,8 +578,8 @@ export async function runFastCapture({
   if (window && windowId) {
     throw new Error('`window` and `windowId` are mutually exclusive.');
   }
-  if (source === 'interactive' && (window || windowId)) {
-    throw new Error('Cannot combine source="interactive" with `window` or `windowId`.');
+  if (source !== 'window' && (window || windowId)) {
+    throw new Error(`Cannot combine source="${source}" with \`window\` or \`windowId\`.`);
   }
   if (source === 'window' && !window && !windowId) {
     throw new Error('source="window" requires `window` or `windowId`.');

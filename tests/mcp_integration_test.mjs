@@ -205,6 +205,130 @@ function buildValidV3Project(dir, fileName = 'capture.png') {
   return { projectPath, imagePath };
 }
 
+test('desktop MCP routes screenshot tools through the AI session by default', async (t) => {
+  const dir = makeTempDir();
+  const fixture = `
+    const fs = require('node:fs');
+    const args = process.argv.slice(2);
+    const output = args[args.indexOf('--output') + 1];
+    const annotating = args.includes('--annotate');
+    fs.appendFileSync('calls.jsonl', JSON.stringify(args) + '\\n');
+    if (annotating) {
+      const firstFiveCalls = fs.readFileSync('calls.jsonl', 'utf8').trim().split('\\n').length <= 5;
+      const complete = setInterval(() => {
+        if (firstFiveCalls && !fs.existsSync(output + '.go')) return;
+        clearInterval(complete);
+        fs.writeFileSync(output, JSON.stringify({ annotations: [{ text: 'capture feedback' }], changes: [] }));
+        console.log(JSON.stringify({ ok: true, command: 'annotate', output }));
+      }, 20);
+    } else {
+      if (args.includes('--output')) fs.copyFileSync(${JSON.stringify(FIXTURE_PNG_PATH)}, output);
+      console.log(JSON.stringify({ ok: true, accepted: !args.length, output: args.length ? output : undefined }));
+    }
+  `;
+  fs.writeFileSync(path.join(dir, 'capture'), fixture);
+  const client = createJsonRpcClient(process.execPath, [path.join(ROOT, 'connector', 'mcp-server.mjs')], {
+    cwd: dir, env: { ...process.env, EDITHERE_CLI: process.execPath, TMPDIR: dir, TEMP: dir },
+  });
+  let unified;
+  t.after(async () => {
+    await client.close();
+    await unified?.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const call = (name, args) => client.request('tools/call', { name, arguments: args });
+  const result = async (name, args) => {
+    const reply = await call(name, args);
+    assert.equal(reply.result?.isError, false, JSON.stringify(reply));
+    return reply.result.content;
+  };
+  const tools = (await client.request('tools/list')).result.tools;
+  for (const name of ['edithere_annotate_start', 'edithere_annotate']) {
+    const schema = tools.find((tool) => tool.name === name).inputSchema;
+    assert.ok(!schema.required?.includes('imagePath'));
+    for (const target of [{ source: 'interactive' }, { window: 'Editor' }, { windowId: '42' }]) {
+      const reply = await call(name, { ...target, imagePath: path.join(dir, 'existing.png') });
+      assert.equal(reply.error.code, -32602);
+      assert.match(reply.error.message, /imagePath/);
+    }
+  }
+  for (const [name, args, target] of [
+    ['edithere_capture', {}, []],
+    ['edithere_annotate_start', {}, []],
+    ['edithere_capture', { source: 'interactive', annotate: true }, []],
+    ['edithere_capture', { source: 'window', window: 'Editor', annotate: true }, ['--window', 'Editor']],
+    ['edithere_annotate_start', { windowId: '42' }, ['--window-id', '42']],
+  ]) {
+    const [start] = await result(name, args);
+    const sessionId = /会话 ID: (\S+)/.exec(start.text)?.[1];
+    assert.ok(sessionId, start.text);
+    const output = /反馈文件: ([^\n]+)/.exec(start.text)?.[1];
+    assert.ok(output);
+    const [duplicate] = await result('edithere_annotate_start', {});
+    assert.match(duplicate.text, /未重复发起/);
+    assert.ok(duplicate.text.includes(sessionId));
+    fs.writeFileSync(output + '.go', '');
+    let completed;
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const [state, summary] = await result('edithere_annotate_poll', { sessionId });
+      if (state.text.includes('已结束')) {
+        completed = summary;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.ok(completed, 'poll should return the annotation summary');
+    assert.match(completed.text, /capture feedback/);
+    const calls = fs.readFileSync(path.join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    assert.deepEqual(calls.at(-1).slice(0, 1 + target.length), ['--annotate', ...target]);
+    assert.ok(calls.at(-1).includes(output));
+  }
+
+  const [blocking] = await result('edithere_annotate', {});
+  assert.match(blocking.text, /capture feedback/);
+  const [screen] = await result('edithere_annotate', { source: 'screen' });
+  assert.match(screen.text, /capture feedback/);
+  const [bare] = await result('edithere_capture', { annotate: false });
+  assert.equal(JSON.parse(bare.text).accepted, true);
+  for (const target of [{ source: 'screen' }, { window: 'Editor' }, { windowId: '42' }]) {
+    const [png, attachment] = await result('edithere_capture', { ...target, outputDir: dir, includeImage: true });
+    assert.match(JSON.parse(png.text).output, /\.png$/);
+    assert.equal(attachment.mimeType, 'image/png');
+    assert.equal(attachment.data, FIXTURE_PNG_BYTES.toString('base64'));
+  }
+  const calls = fs.readFileSync(path.join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(calls.length, 11);
+  assert.deepEqual(calls.slice(5, 8).map((args) => args.slice(0, args[1] === '--screen' ? 2 : 1)),
+    [['--annotate'], ['--annotate', '--screen'], []]);
+
+  unified = createJsonRpcClient(process.execPath, [path.join(ROOT, 'cli', 'unified-mcp.mjs')], {
+    cwd: dir, env: { ...process.env, EDITHERE_CLI: process.execPath, TMPDIR: dir, TEMP: dir },
+  });
+  const unifiedCall = (name, args) => unified.request('tools/call', { name, arguments: args });
+  const unifiedResult = async (name, args) => {
+    const reply = await unifiedCall(name, args);
+    assert.equal(reply.result?.isError, false, JSON.stringify(reply));
+    return JSON.parse(reply.result.content[0].text);
+  };
+  const conflict = await unifiedCall('edithere_annotate_start', { imagePath: 'already.png', source: 'screen' });
+  assert.equal(conflict.error.code, -32602);
+  for (const name of ['edithere_capture', 'edithere_annotate_start']) {
+    const started = await unifiedResult(name, {});
+    assert.equal(started.state, 'pending');
+    assert.ok(started.sessionId);
+    let polled;
+    for (let attempt = 0; attempt < 50; attempt++) {
+      polled = await unifiedResult('edithere_annotate_poll', { sessionId: started.sessionId });
+      if (polled.state !== 'pending') break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(polled?.state, 'completed', JSON.stringify(polled));
+  }
+  assert.equal((await unifiedResult('edithere_capture', { annotate: false })).receipt.accepted, true);
+  assert.match((await unifiedResult('edithere_capture', { source: 'screen' })).outputPath, /\.png$/);
+});
+
 test('Suite 1: Unified MCP server (cli/unified-mcp.mjs) full stdio JSON-RPC lifecycle', async () => {
   const tmpDir = makeTempDir('edithere-unified-mcp-');
   const env = {

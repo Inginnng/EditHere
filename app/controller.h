@@ -42,7 +42,7 @@ class Controller final : public QObject {
     friend class ScrollControllerTests;
     // tools/readme-demo/recorder.cpp feeds synthetic screens through the same seams.
     friend class ReadmeRecorder;
-    void beginCapture(bool fromTray, bool append = false);
+    void beginCapture(bool fromTray, bool append = false, bool forAgent = false);
     void openCaptureDocument(Document doc);
     void openAnnotation();
     void openFromTray();

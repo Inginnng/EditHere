@@ -86,8 +86,6 @@ class StartupFlowTestAccess {
     static const QJsonObject &pendingReceipt(const Controller &controller) {
         return controller.pendingInstallationReceipt_;
     }
-#ifdef Q_OS_WIN
-    static void useLegacyUi(Controller &controller) { controller.useB2Ui_ = false; }
     static void captureFixture(Controller &controller, const ScreenFrame &frame, int &reads) {
         controller.captureIo_.prepare = [](QObject *, std::function<void()> ready, bool) { ready(); };
         controller.captureIo_.grab = [frame, &reads](CaptureCallback done) {
@@ -95,6 +93,9 @@ class StartupFlowTestAccess {
             done({frame}, {});
         };
     }
+    static Overlay *overlay(const Controller &controller) { return controller.overlays_.value(0); }
+#ifdef Q_OS_WIN
+    static void useLegacyUi(Controller &controller) { controller.useB2Ui_ = false; }
     static void checkHiddenAtCapture(Controller &controller, bool &hidden) {
         const auto grab = controller.captureIo_.grab;
         controller.captureIo_.grab = [&controller, &hidden, grab](CaptureCallback done) {
@@ -102,7 +103,6 @@ class StartupFlowTestAccess {
             grab(std::move(done));
         };
     }
-    static Overlay *overlay(const Controller &controller) { return controller.overlays_.value(0); }
     static B2Window *workbench(const Controller &controller) { return controller.b2Window_.get(); }
     static bool postHotkey(const GlobalShortcut &shortcut, WORD key) {
         return PostThreadMessageW(GetCurrentThreadId(), WM_HOTKEY, shortcut.shortcutId_,
@@ -1093,6 +1093,104 @@ class StartupFlowTests : public QObject {
         QVERIFY(controller.handleAgentRequest({{"command", "status"}}).value("capturing").toBool());
         QVERIFY(!editor->isVisible());
     }
+    void interactiveAgentCapture_data() {
+        QTest::addColumn<QString>("action");
+        for (const auto *action : {"finish", "close", "escape", "right-click", "copy", "pin", "save", "cancel-save", "save-timeout"}) {
+            QTest::newRow(action) << QString::fromLatin1(action);
+        }
+    }
+    void interactiveAgentCapture() {
+        if (QGuiApplication::platformName() != "offscreen") QSKIP("Uses an isolated test desktop.");
+        QFETCH(QString, action);
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        auto settings = quietSettings();
+        const auto output = fixture.filePath("feedback.json");
+        const auto png = fixture.filePath("capture.png");
+        int reads = 0;
+        Controller controller(nullptr, settings, fixture.filePath("settings.ini"));
+        ScreenFrame frame;
+        frame.image = QImage(640, 480, QImage::Format_RGB32);
+        frame.image.fill(Qt::blue);
+        frame.logicalGeometry = frame.nativeGeometry = frame.image.rect();
+        frame.nativePixels = true;
+        StartupFlowTestAccess::captureFixture(controller, frame, reads);
+        auto *editor = editorOf(controller);
+        QVERIFY(editor);
+        QSignalSpy finished(&controller, &Controller::agentSessionFinished);
+        const auto session = controller.handleAgentRequest({{"command", "capture"}, {"annotate", true},
+            {"imageMode", "none"}, {"output", output}, {"pageContext", "Interactive page"},
+            {"timeout", action == "save-timeout" ? 1 : 1800}});
+        QVERIFY(session["pending"].toBool());
+        QTRY_VERIFY(StartupFlowTestAccess::overlay(controller));
+        QCOMPARE(reads, 1);
+        auto *overlay = StartupFlowTestAccess::overlay(controller);
+        if (action == "finish") {
+            emit editor->captureRequested();
+            QCOMPARE(StartupFlowTestAccess::overlay(controller), overlay);
+            QCOMPARE(finished.size(), 0);
+        }
+        if (action == "right-click") {
+            QTest::mouseClick(overlay, Qt::RightButton, Qt::NoModifier, QPoint(20, 20));
+        } else if (action == "escape") {
+            QTest::keyClick(overlay, Qt::Key_Escape);
+        } else {
+            const QPoint start(20, 20), end(95, 90);
+            QTest::mousePress(overlay, Qt::LeftButton, Qt::NoModifier, start);
+            QMouseEvent drag(QEvent::MouseMove, end, overlay->mapToGlobal(end), Qt::NoButton,
+                             Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(overlay, &drag);
+            QTest::mouseRelease(overlay, Qt::LeftButton, Qt::NoModifier, end);
+            QCOMPARE(overlay->selection(), dragRect(start, end, frame.image.size()));
+            if (action == "copy") {
+                QTest::keyClick(overlay, Qt::Key_C, Qt::ControlModifier);
+                QVERIFY(!QApplication::clipboard()->image().isNull());
+            } else if (action == "pin") {
+                QTest::keyClick(overlay, Qt::Key_P);
+            } else if (action == "save" || action == "cancel-save" || action == "save-timeout") {
+                QTimer::singleShot(action == "save-timeout" ? 1150 : 0, &controller, [&] {
+                    if (auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget())) {
+                        if (action == "save") {
+                            dialog->selectFile(png);
+                            QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
+                        } else {
+                            dialog->reject();
+                        }
+                    }
+                });
+                QTest::keyClick(overlay, Qt::Key_S);
+                QCOMPARE(QFileInfo::exists(png), action == "save");
+                if (action == "cancel-save") {
+                    QCOMPARE(StartupFlowTestAccess::overlay(controller), overlay);
+                    QVERIFY(controller.handleAgentRequest({{"command", "status"}})["agentSession"].toBool());
+                    QCOMPARE(finished.size(), 0);
+                    QTest::keyClick(overlay, Qt::Key_Escape);
+                }
+            } else {
+                QTest::keyClick(overlay, Qt::Key_Return);
+                QVERIFY(editor->findChild<QPushButton *>("agentFinish")->isVisible());
+                QCOMPARE(editor->document().capture["page"].toString(), QString("Interactive page"));
+                QVERIFY(controller.handleAgentRequest({{"command", "status"}})["agentSession"].toBool());
+                if (action == "finish") editor->findChild<QPushButton *>("agentFinish")->click();
+                else editor->close();
+            }
+        }
+        QVERIFY(!StartupFlowTestAccess::overlay(controller));
+        QCOMPARE(finished.size(), 1);
+        QCOMPARE(finished.first()[0].toString(), session["session"].toString());
+        const int expectedExit = action == "finish" ? 0 : action == "save-timeout" ? 7 : 6;
+        QCOMPARE(agentExitCode(finished.first()[1].toJsonObject()), expectedExit);
+        QVERIFY(!controller.handleAgentRequest({{"command", "status"}})["agentSession"].toBool());
+        QCOMPARE(QFileInfo::exists(output), action == "finish");
+        if (action == "finish") {
+            QFile feedback(output);
+            QVERIFY(feedback.open(QIODevice::ReadOnly));
+            const auto capture = QJsonDocument::fromJson(feedback.readAll()).object()["capture"].toObject();
+            QCOMPARE(capture["page"].toString(), QString("Interactive page"));
+            QCOMPARE(capture["pageSource"].toString(), QString("agent"));
+        }
+    }
+
     void windowsCaptureHandsSelectionToLiveWorkbench() {
 #ifdef Q_OS_WIN
         if (QGuiApplication::platformName() != "windows" || !WebView2Host::runtimeAvailable())
@@ -1223,6 +1321,28 @@ class StartupFlowTests : public QObject {
         QVERIFY(!closedStatus.value("hasDocument").toBool());
         QVERIFY(!closedStatus.value("dirty").toBool());
 
+        const auto captureOutput = fixture.filePath("screen-feedback.json");
+        QSignalSpy captureFinished(&controller, &Controller::agentSessionFinished);
+        const auto capture = controller.handleAgentRequest({{"command", "capture"}, {"annotate", true},
+            {"output", captureOutput}, {"pageContext", "AI capture page"}});
+        QVERIFY(capture["pending"].toBool());
+        QTRY_VERIFY(StartupFlowTestAccess::overlay(controller));
+        overlay = StartupFlowTestAccess::overlay(controller);
+        QTest::mousePress(overlay, Qt::LeftButton, Qt::NoModifier, start);
+        QMouseEvent agentDrag(QEvent::MouseMove, end, overlay->mapToGlobal(end), Qt::NoButton,
+                              Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(overlay, &agentDrag);
+        QTest::mouseRelease(overlay, Qt::LeftButton, Qt::NoModifier, end);
+        QTest::keyClick(overlay, Qt::Key_Return);
+        QVERIFY(workbench->isAgentSessionActive());
+        StartupFlowTestAccess::rpc(*workbench, "agent.complete",
+                                   {{"payload", StartupFlowTestAccess::snapshot(*workbench)}});
+        QCOMPARE(captureFinished.size(), 1);
+        QCOMPARE(captureFinished.first()[0].toString(), capture["session"].toString());
+        QCOMPARE(agentExitCode(captureFinished.first()[1].toJsonObject()), 0);
+        QCOMPARE(loadDocument(captureOutput).capture["page"].toString(), QString("AI capture page"));
+        QVERIFY(!workbench->isAgentSessionActive());
+
         const auto input = fixture.filePath("review.png");
         QVERIFY(painted.save(input));
         QVERIFY(controller.handleAgentRequest({{"command", "open"}, {"input", input}}).value("ok").toBool());
@@ -1252,6 +1372,29 @@ class StartupFlowTests : public QObject {
         QTRY_COMPARE(finished.size(), 2);
         QCOMPARE(agentExitCode(finished[1][1].toJsonObject()), 6);
         QVERIFY(workbench->hasDocument() && !workbench->isAgentSessionActive());
+
+        frame.selectionComplete = true;
+        StartupFlowTestAccess::captureFixture(controller, frame, reads);
+        const auto abortedOutput = fixture.filePath("aborted-feedback.json");
+        const QJsonObject retry{{"command", "capture"}, {"annotate", true}, {"output", abortedOutput}};
+        QVERIFY(controller.handleAgentRequest(retry)["pending"].toBool());
+        QTRY_VERIFY(workbench->isAgentSessionActive());
+        QTimer::singleShot(0, workbench, [] {
+            if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+                dialog->button(QMessageBox::Yes)->click();
+        });
+        workbench->close();
+        QCOMPARE(finished.size(), 3);
+        QCOMPARE(agentExitCode(finished[2][1].toJsonObject()), 6);
+        QVERIFY(!workbench->isAgentSessionActive());
+
+        QVERIFY(controller.handleAgentRequest(retry)["pending"].toBool());
+        QTRY_VERIFY(workbench->isAgentSessionActive());
+        emit workbench->webviewFailed("Test WebView2 failure");
+        QCOMPARE(finished.size(), 4);
+        QCOMPARE(finished[3][1].toJsonObject()["error"].toObject()["code"].toString(), QString("capture_failed"));
+        QVERIFY(!controller.handleAgentRequest({{"command", "status"}})["agentSession"].toBool());
+        QVERIFY(!QFileInfo::exists(abortedOutput));
 #else
         QSKIP("Requires the native Windows platform and WebView2 Runtime");
 #endif

@@ -1121,13 +1121,50 @@ function startSessionWithCli(cliArgs, outputPath, p) {
   return { session };
 }
 
-function startAnnotateSession(p) {
-  const timeoutSeconds = clampTimeout(p.timeoutSeconds);
-  const outputPath = makeOutputPath(p.outputDir, 'annotate');
-  const cliArgs = ['annotate', p.imagePath, '--output', outputPath, '--timeout', String(timeoutSeconds)];
-  cliArgs.push(...feedbackImageCliArgs(p));
-  cliArgs.push(...pageContextCliArgs(p));
-  return startSessionWithCli(cliArgs, outputPath, p);
+function annotationCaptureTarget(p) {
+  if (p.imagePath === undefined) return captureTargetArgs(p);
+  if (p.source !== undefined || p.window !== undefined || p.windowId !== undefined) {
+    throw new McpError(-32602, 'imagePath 不能与截图参数 source、window 或 windowId 同时指定。');
+  }
+  return null;
+}
+
+function annotationArgs(p, capture) {
+  return [
+    ...(capture ? ['capture', '--annotate', ...capture.sourceArgs] : ['annotate', p.imagePath]),
+    '--timeout', String(clampTimeout(p.timeoutSeconds)),
+    ...feedbackImageCliArgs(p),
+    ...pageContextCliArgs(p),
+  ];
+}
+
+function startAnnotationContent(p, capture) {
+  const cliArgs = annotationArgs(p, capture);
+  const existing = runningSession();
+  if (existing) {
+    return {
+      content: [{
+        type: 'text',
+        text: `已有一个标注会话在进行中，未重复发起。\n会话 ID: ${existing.id}\n请先用 edithere_annotate_poll（sessionId 传 ${existing.id}）查询结果；若用户已放弃这一轮，请让其先处理完 EditHere 中的窗口再重新发起。`,
+      }],
+      isError: false,
+    };
+  }
+  reapSessions();
+  const outputPath = makeOutputPath(p.outputDir, capture ? 'capture-annotate' : 'annotate');
+  const started = startSessionWithCli([...cliArgs, '--output', outputPath], outputPath, p);
+  if (started.error) {
+    return { content: [{ type: 'text', text: started.error }], isError: true };
+  }
+  const s = started.session;
+  const action = capture?.source === 'interactive' ? '先框选区域或窗口并选择「批注」，再完成批注或调整' : '完成批注或调整';
+  return {
+    content: [{
+      type: 'text',
+      text: `${capture ? '截屏标注会话' : '标注会话'}已发起。\n会话 ID: ${s.id}\n请让用户在 EditHere 中${action}，点击顶部"完成并返回 AI"，然后用 edithere_annotate_poll 带上 sessionId="${s.id}" 查询结果。等待期间可以处理其他独立任务，不要重复发起标注。\n反馈文件: ${s.outputPath}\n等待上限: ${s.timeoutSeconds} 秒`,
+    }],
+    isError: false,
+  };
 }
 
 function captureTargetArgs(p) {
@@ -1144,8 +1181,8 @@ function captureTargetArgs(p) {
   if (p.window !== undefined && p.windowId !== undefined) {
     throw new McpError(-32602, 'window 与 windowId 不能同时指定。');
   }
-  if (source === 'interactive' && (p.window !== undefined || p.windowId !== undefined)) {
-    throw new McpError(-32602, 'source="interactive" 不能与 window 或 windowId 混用。');
+  if (source !== 'window' && (p.window !== undefined || p.windowId !== undefined)) {
+    throw new McpError(-32602, `source="${source}" 不能与 window 或 windowId 混用。`);
   }
   if (source === 'window' && p.window === undefined && p.windowId === undefined) {
     throw new McpError(-32602, 'source="window" 时必须提供 window 或 windowId。');
@@ -1158,7 +1195,7 @@ function captureTargetArgs(p) {
     : source === 'window'
       ? (p.windowId !== undefined ? ['--window-id', String(p.windowId).trim()] : ['--window', p.window.trim()])
       : [];
-  return { source, annotate: Boolean(p.annotate), sourceArgs };
+  return { source, annotate: p.annotate ?? (source === 'interactive'), sourceArgs };
 }
 
 function pendingSessionContent(session) {
@@ -1220,6 +1257,13 @@ function feedbackImageCliArgs(p) {
   return [...(mode === 'embedded' ? ['--embed-image'] : mode === 'none' ? ['--no-image'] : []), ...(p.preview ? ['--preview'] : [])];
 }
 
+const CAPTURE_TARGET_PROPERTIES = {
+  source: { type: 'string', enum: ['interactive', 'screen', 'window'], description: '交互框选、整屏抓拍或窗口抓拍；有 window 或 windowId 时默认 window，否则默认 interactive' },
+  window: { type: 'string', description: '按标题或进程名不区分大小写匹配目标窗口' },
+  windowId: { type: 'string', description: '指定窗口句柄/ID（与 window 互斥）' },
+};
+const ANNOTATION_PATH_PROPERTY = { type: 'string', description: '已有图片、视频或 .edithere 项目的绝对路径；省略时截图，与 source、window、windowId 互斥' };
+
 const TOOLS = [
   {
     name: 'edithere_status',
@@ -1228,7 +1272,7 @@ const TOOLS = [
   },
   {
     name: 'edithere_open',
-    description: '让 EditHere 打开图片、视频或 .edithere 项目（含视频项目）。仅表示请求受理，不等待用户反馈；需要等待用户提交批注请用 edithere_annotate_start。',
+    description: '让 EditHere 打开图片、视频或 .edithere 项目（含视频项目）。仅用于打开查看，不提供「完成并返回 AI」。需要收取批注时优先用 edithere_annotate_start；无现成图片时可省略 imagePath，直接交互截图并开启 AI 会话。',
     inputSchema: {
       type: 'object',
       required: ['imagePath'],
@@ -1241,14 +1285,12 @@ const TOOLS = [
   },
   {
     name: 'edithere_capture',
-    description: '触发 EditHere 截图或直接后台抓拍屏幕/窗口。无参数时保持原有行为（仅唤起交互式截图）；设 source="screen"|"window" 可后台保存无损 PNG；设 annotate=true 可截取后直接发起非阻塞标注会话并返回 sessionId 供 edithere_annotate_poll 查询。',
+    description: '无参数或 source="interactive" 时，默认让用户框选窗口或区域并进入带「完成并返回 AI」的标注会话，立即返回 sessionId 供 edithere_annotate_poll 查询。交互截图仅在显式传 annotate=false 时不创建会话。source="screen" 或 "window" 默认后台保存无损 PNG，传 annotate=true 可直接开启标注会话。',
     inputSchema: {
       type: 'object',
       properties: {
-        source: { type: 'string', enum: ['interactive', 'screen', 'window'], default: 'interactive', description: '截图模式：interactive 交互框选（默认）、screen 整屏无交互抓拍、window 按标题或 ID 抓拍窗口' },
-        window: { type: 'string', description: 'source="window" 时按标题或进程名不区分大小写匹配目标窗口' },
-        windowId: { type: 'string', description: 'source="window" 时指定窗口句柄/ID（与 window 互斥）' },
-        annotate: { type: 'boolean', default: false, description: '为 true 时截屏后直接进入标注会话并返回 sessionId，需用 edithere_annotate_poll 查询反馈' },
+        ...CAPTURE_TARGET_PROPERTIES,
+        annotate: { type: 'boolean', description: '交互框选默认 true，后台抓拍默认 false。开启后返回 sessionId，使用 edithere_annotate_poll 查询反馈' },
         timeoutSeconds: { type: 'number', description: 'annotate=true 时等待用户提交的最长秒数，1–86400，默认 1800' },
         pageContext: PAGE_CONTEXT_PROPERTY,
         ...FEEDBACK_IMAGE_PROPERTIES,
@@ -1265,12 +1307,12 @@ const TOOLS = [
   },
   {
     name: 'edithere_annotate',
-    description: `发起一次 EditHere 标注会话：打开指定图片、视频或项目，等待用户写批注、调整布局并点击"完成并返回 AI"，然后返回结构化反馈（批注文字、坐标、布局变化；视频还包括每帧时间戳）。视频可播放、拖动时间轴并暂停后逐帧标注。此调用会阻塞直到用户提交、取消或超时（默认 1800 秒）。同一时刻只支持一个标注会话：已有会话进行中时再次调用会返回 busy（退出码 4），请先让用户处理未保存文档、截图或进行中的会话。取消或超时不算收到反馈，不要重试覆盖。${FEEDBACK_NOTE}`,
+    description: `发起 EditHere 标注会话，等待用户点击「完成并返回 AI」后返回结构化反馈（批注文字、坐标、布局变化，视频还包括帧时间戳）。提供 imagePath 可打开已有媒体或项目；省略时默认交互截图，也可指定屏幕或窗口。此调用会阻塞直到提交、取消或超时（默认 1800 秒）。优先用非阻塞的 edithere_annotate_start。已有会话时会返回 busy（退出码 4）。取消或超时不算收到反馈，不要重试覆盖。${FEEDBACK_NOTE}`,
     inputSchema: {
       type: 'object',
-      required: ['imagePath'],
       properties: {
-        imagePath: { type: 'string', description: '图片、视频或 .edithere 项目（含视频项目）的绝对路径' },
+        imagePath: ANNOTATION_PATH_PROPERTY,
+        ...CAPTURE_TARGET_PROPERTIES,
         timeoutSeconds: { type: 'number', description: '等待用户提交的最长秒数，1–86400，默认 1800' },
         pageContext: PAGE_CONTEXT_PROPERTY,
         ...FEEDBACK_IMAGE_PROPERTIES,
@@ -1282,12 +1324,12 @@ const TOOLS = [
   },
   {
     name: 'edithere_annotate_start',
-    description: `打开图片、视频或 .edithere 项目，发起 EditHere 标注会话并立即返回会话 ID，不阻塞等待。推荐用它替代 edithere_annotate：调用立刻返回，你随后告知用户在 EditHere 中批注或调整布局（视频先暂停到目标画面），再点击顶部"完成并返回 AI"，然后用 edithere_annotate_poll 带同一 sessionId 查询结果（等待期间可以处理其他独立任务）。同一时刻只支持一个标注会话，已有会话进行中时不会重复发起，会提示先处理该会话。取消或超时不算收到反馈，不要重试覆盖。${FEEDBACK_NOTE}`,
+    description: `需要收取批注时优先使用。无参数时让用户交互选取任意窗口或屏幕区域并进入带「完成并返回 AI」的会话；也可指定截图目标，或用 imagePath 打开已有图片、视频或 .edithere 项目。立即返回会话 ID，用户提交后用 edithere_annotate_poll 带同一 sessionId 查询结果。视频先暂停到目标画面再批注。同一时刻只支持一个标注会话。取消或超时不算收到反馈，不要重试覆盖。${FEEDBACK_NOTE}`,
     inputSchema: {
       type: 'object',
-      required: ['imagePath'],
       properties: {
-        imagePath: { type: 'string', description: '图片、视频或 .edithere 项目（含视频项目）的绝对路径' },
+        imagePath: ANNOTATION_PATH_PROPERTY,
+        ...CAPTURE_TARGET_PROPERTIES,
         timeoutSeconds: { type: 'number', description: '等待用户提交的最长秒数，1–86400，默认 1800' },
         pageContext: PAGE_CONTEXT_PROPERTY,
         ...FEEDBACK_IMAGE_PROPERTIES,
@@ -1381,7 +1423,8 @@ async function toolCall(name, args, notifyProgress) {
       return cliResultToContent(r);
     }
     case 'edithere_capture': {
-      const { source, annotate, sourceArgs } = captureTargetArgs(p);
+      const capture = captureTargetArgs(p);
+      const { source, annotate, sourceArgs } = capture;
       if (!annotate) {
         if (p.pageContext !== undefined || p.timeoutSeconds !== undefined || p.imageMode !== undefined || p.noImage !== undefined || p.preview !== undefined) {
           throw new McpError(-32602, 'pageContext、timeoutSeconds、imageMode、noImage 和 preview 仅在 annotate=true 时有效。');
@@ -1409,46 +1452,18 @@ async function toolCall(name, args, notifyProgress) {
         return result;
       }
 
-      const timeoutSeconds = clampTimeout(p.timeoutSeconds);
-      const imageArgs = feedbackImageCliArgs(p);
-      const contextArgs = pageContextCliArgs(p);
-      const existing = runningSession();
-      if (existing) {
-        return {
-          content: [{
-            type: 'text',
-            text: `已有一个标注会话在进行中，未重复发起。\n会话 ID: ${existing.id}\n请先用 edithere_annotate_poll（sessionId 传 ${existing.id}）查询结果；若用户已放弃这一轮，请让其先处理完 EditHere 中的窗口再重新发起。`,
-          }],
-          isError: false,
-        };
-      }
-      reapSessions();
-      const outputPath = makeOutputPath(p.outputDir, 'capture-annotate');
-      const cliArgs = ['capture', '--annotate', '--output', outputPath, '--timeout', String(timeoutSeconds), ...sourceArgs, ...imageArgs, ...contextArgs];
-      const started = startSessionWithCli(cliArgs, outputPath, p);
-      if (started.error) {
-        return { content: [{ type: 'text', text: started.error }], isError: true };
-      }
-      const s = started.session;
-      return {
-        content: [{
-          type: 'text',
-          text: `截屏标注会话已发起（来源: ${source}）。\n会话 ID: ${s.id}\n请让用户在 EditHere 中完成批注或调整，点击顶部"完成并返回 AI"，然后用 edithere_annotate_poll 带上 sessionId="${s.id}" 查询结果。\n反馈文件: ${s.outputPath}\n等待上限: ${s.timeoutSeconds} 秒`,
-        }],
-        isError: false,
-      };
+      return startAnnotationContent(p, capture);
     }
     case 'edithere_annotate': {
-      const invalid = requirePathArg(p);
+      const capture = annotationCaptureTarget(p);
+      const invalid = !capture && requirePathArg(p);
       if (invalid) return invalid;
       const timeoutSeconds = clampTimeout(p.timeoutSeconds);
-      const output = makeOutputPath(p.outputDir, 'annotate');
-      const cliArgs = ['annotate', p.imagePath, '--output', output, '--timeout', String(timeoutSeconds)];
-      cliArgs.push(...feedbackImageCliArgs(p));
-      cliArgs.push(...pageContextCliArgs(p));
-      if (typeof notifyProgress === 'function') {
-        notifyProgress(`已打开 ${path.basename(String(p.imagePath))}，等待用户在 EditHere 中完成批注…`);
-      }
+      const cliArgs = annotationArgs(p, capture);
+      const output = makeOutputPath(p.outputDir, capture ? 'capture-annotate' : 'annotate');
+      cliArgs.push('--output', output);
+      notifyProgress?.(capture ? '等待用户在 EditHere 中截图并完成批注…'
+        : `已打开 ${path.basename(p.imagePath)}，等待用户在 EditHere 中完成批注…`);
       const r = await runCli(cliArgs, {
         timeoutMs: (timeoutSeconds + 60) * 1000,
         onWaiting: () => notifyProgress?.('仍在等待用户在 EditHere 中点击"完成并返回 AI"…'),
@@ -1456,33 +1471,10 @@ async function toolCall(name, args, notifyProgress) {
       return annotateResultToContent(r, output, { ...p, recoverCompletedFeedback: true });
     }
     case 'edithere_annotate_start': {
-      const invalid = requirePathArg(p);
+      const capture = annotationCaptureTarget(p);
+      const invalid = !capture && requirePathArg(p);
       if (invalid) return invalid;
-      feedbackImageCliArgs(p);
-      pageContextCliArgs(p);
-      const existing = runningSession();
-      if (existing) {
-        return {
-          content: [{
-            type: 'text',
-            text: `已有一个标注会话在进行中，未重复发起。\n会话 ID: ${existing.id}\n请先用 edithere_annotate_poll（sessionId 传 ${existing.id}）查询结果；若用户已放弃这一轮，请让其先处理完 EditHere 中的窗口再重新发起。`,
-          }],
-          isError: false,
-        };
-      }
-      reapSessions();
-      const started = startAnnotateSession(p);
-      if (started.error) {
-        return { content: [{ type: 'text', text: started.error }], isError: true };
-      }
-      const s = started.session;
-      return {
-        content: [{
-          type: 'text',
-          text: `标注会话已发起。\n会话 ID: ${s.id}\n请让用户在 EditHere 中批注或调整组件，完成后点击顶部的"完成并返回 AI"，然后用 edithere_annotate_poll 带上 sessionId="${s.id}" 查询结果。等待期间可以处理其他独立任务，不要重复发起标注。\n反馈文件: ${s.outputPath}\n等待上限: ${s.timeoutSeconds} 秒`,
-        }],
-        isError: false,
-      };
+      return startAnnotationContent(p, capture);
     }
     case 'edithere_annotate_poll': {
       let id = typeof p.sessionId === 'string' ? p.sessionId.trim() : '';

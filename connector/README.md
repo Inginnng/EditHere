@@ -36,15 +36,17 @@ connector/
 | `edithere_status` | `status` | 查询 EditHere 运行与文档状态，不启动 GUI。响应中附带连接器版本与实际使用的 CLI 路径 |
 | `edithere_windows` | `windows` | 只读枚举桌面可见窗口（排除 EditHere 自身），用于精准指定窗口截屏或消歧 |
 | `edithere_open` | `open <path>` | 打开图片、视频或 `.edithere` 项目（含视频项目，仅请求受理） |
-| `edithere_capture` | `capture` | 无参唤起交互截图；指定 `source="screen"/"window"` 可后台抓拍 PNG；设 `annotate=true` 一步发起截屏标注会话（可用 `edithere_annotate_poll` 查询） |
-| `edithere_annotate_start` | `annotate` | 发起标注会话并**立即返回会话 ID**，不阻塞 |
+| `edithere_capture` | `capture` | 无参时默认发起交互截图标注会话。交互模式显式传 `annotate: false` 可仅打开遮罩。屏幕和窗口抓拍默认输出无损 PNG，传 `annotate: true` 可进入标注会话。 |
+| `edithere_annotate_start` | `annotate` / `capture --annotate` | 对已有文件或新截图发起标注会话并**立即返回会话 ID** |
 | `edithere_annotate_poll` | — | 查询会话；用户提交后返回反馈摘要 |
-| `edithere_annotate` | `annotate` | 发起标注会话并**阻塞等待**用户点击"完成并返回 AI" |
+| `edithere_annotate` | `annotate` / `capture --annotate` | 对已有文件或新截图发起会话并**阻塞等待**用户点击「完成并返回 AI」 |
 | `edithere_export` | `export <path> --output <json>` | 离线把项目（含视频项目）/图片/反馈 JSON 转为反馈 JSON，不等待用户 |
 
 ### 为什么有两种发起方式
 
-`edithere_annotate_start` + `edithere_annotate_poll` 是**推荐路径**：两次调用都在毫秒级返回，满足 WorkBuddy 连接器规范"单次请求建议 30 秒内响应"。标注本身依赖用户手动点击完成，天然是长任务；`edithere_annotate` 保留给支持长工具调用的客户端（Claude Code、Codex 等），语义与 0.1.x 完全一致，未做破坏性改动。
+用户要求批注任意窗口或屏幕且未提供图片时，优先调用 `edithere_annotate_start({})` 或 `edithere_capture({ source: "interactive", annotate: true })`。用户选取目标后点击「批注」，在编辑器点击「完成并返回 AI」，然后用同一 `sessionId` 调用 `edithere_annotate_poll`。CLI 对应 `edithere-cli capture --annotate --output <new.json>`，裸 `capture` 不创建 AI 会话。
+
+两个标注入口都可使用 `imagePath` 打开已有文件，或省略它并使用 `source`、`window` 或 `windowId` 指定截图目标。文件路径与截图参数互斥。发起和查询分成两次调用，适合 WorkBuddy 等限制单次调用时间的宿主。`edithere_annotate` 适用于支持长调用的客户端，会等待提交、取消或超时。
 
 `edithere_annotate` / `edithere_export` 成功后会读取输出 JSON，返回紧凑摘要（批注列表、布局变化、坐标语义提示），反馈原文与配套图片保存在临时目录 `edithere-feedback/`，可用文件工具按路径读取。传 `includeImage: true` 可在工具结果中附带原图内容块。`imageMode` 选择 `file`（默认）/ `embedded` / `none`，`preview:true` 另存编号无损 PNG，并兼容读取旧 JPEG 预览；旧 `noImage:true` 对应 none，与显式非 none 模式冲突时拒绝。`includeImage` 不改变磁盘导出模式。
 
