@@ -502,25 +502,10 @@
         <translation>Screen bounds are invalid</translation>
     </message>
     <message>
-        <location filename="../model.cpp" line="219"/>
-        <source>批注编号或文字不正确</source>
-        <translation>Annotation index or text is invalid</translation>
-    </message>
-    <message>
         <location filename="../model.cpp" line="222"/>
         <location filename="../model.cpp" line="1329"/>
         <source>全局批注不能包含识别文字</source>
         <translation>Global annotations cannot contain recognized text</translation>
-    </message>
-    <message>
-        <location filename="../model.cpp" line="226"/>
-        <source>全局批注不能关联移动区域</source>
-        <translation>A global annotation cannot reference a moved region</translation>
-    </message>
-    <message>
-        <location filename="../model.cpp" line="233"/>
-        <source>关联移动区域不正确</source>
-        <translation>The referenced moved region is invalid</translation>
     </message>
     <message>
         <location filename="../model.cpp" line="239"/>
@@ -2194,6 +2179,46 @@
         <source>项目页面收藏格式不正确</source>
         <translation>Invalid page favorite format</translation>
     </message>
+    <message>
+        <source>关联移动区域无效。</source>
+        <translation>Invalid movement bounds.</translation>
+    </message>
+    <message>
+        <source>同一页有重复的批注编号。</source>
+        <translation>Duplicate annotation ID on this page.</translation>
+    </message>
+    <message>
+        <source>图集批注文字超过 10000 个 UTF-16 码元。</source>
+        <translation>Image-set note text exceeds 10000 UTF-16 code units.</translation>
+    </message>
+    <message>
+        <source>图集最多允许 1000 条批注。</source>
+        <translation>An image set can have at most 1000 notes.</translation>
+    </message>
+    <message>
+        <source>批注文字超过 10000 个 UTF-16 码元。</source>
+        <translation>Annotation text exceeds 10000 UTF-16 code units.</translation>
+    </message>
+    <message>
+        <source>框选为空或超出画布。</source>
+        <translation>Region is empty or outside the canvas.</translation>
+    </message>
+    <message>
+        <source>点标注超出画布。</source>
+        <translation>Point is outside the canvas.</translation>
+    </message>
+    <message>
+        <source>缺少批注编号。</source>
+        <translation>Missing annotation ID.</translation>
+    </message>
+    <message>
+        <source>请填写图集批注文字。</source>
+        <translation>Enter image-set note text.</translation>
+    </message>
+    <message>
+        <source>请填写批注文字。</source>
+        <translation>Enter annotation text.</translation>
+    </message>
 </context>
 <context>
     <name>h2d::AiCredentials</name>
@@ -3166,6 +3191,14 @@ Cancel this session and return?</translation>
         <location filename="../b2window.cpp" line="1841"/>
         <source>正在处理当前项目的保存确认，请稍候。</source>
         <translation>The save confirmation for this project is already in progress. Please wait.</translation>
+    </message>
+    <message>
+        <source>JSON 文件 (*.json);;全部文件 (*.*)</source>
+        <translation>JSON files (*.json);;All files (*.*)</translation>
+    </message>
+    <message>
+        <source>这个路径用于保存 AI 反馈，请将草稿另存为其他文件。</source>
+        <translation>Choose a different file for the draft. This path is reserved for AI feedback.</translation>
     </message>
 </context>
 <context>

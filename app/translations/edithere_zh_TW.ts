@@ -502,25 +502,10 @@
         <translation>螢幕範圍不正確</translation>
     </message>
     <message>
-        <location filename="../model.cpp" line="219"/>
-        <source>批注编号或文字不正确</source>
-        <translation>批註編號或文字不正確</translation>
-    </message>
-    <message>
         <location filename="../model.cpp" line="222"/>
         <location filename="../model.cpp" line="1329"/>
         <source>全局批注不能包含识别文字</source>
         <translation>全域批註不能包含辨識文字</translation>
-    </message>
-    <message>
-        <location filename="../model.cpp" line="226"/>
-        <source>全局批注不能关联移动区域</source>
-        <translation>全域批註不能關聯移動區域</translation>
-    </message>
-    <message>
-        <location filename="../model.cpp" line="233"/>
-        <source>关联移动区域不正确</source>
-        <translation>關聯移動區域不正確</translation>
     </message>
     <message>
         <location filename="../model.cpp" line="239"/>
@@ -2194,6 +2179,46 @@
         <source>项目页面收藏格式不正确</source>
         <translation>專案頁面收藏格式不正確</translation>
     </message>
+    <message>
+        <source>关联移动区域无效。</source>
+        <translation>關聯移動區域無效。</translation>
+    </message>
+    <message>
+        <source>同一页有重复的批注编号。</source>
+        <translation>同一頁有重複的批註編號。</translation>
+    </message>
+    <message>
+        <source>图集批注文字超过 10000 个 UTF-16 码元。</source>
+        <translation>圖集批註文字超過 10000 個 UTF-16 碼元。</translation>
+    </message>
+    <message>
+        <source>图集最多允许 1000 条批注。</source>
+        <translation>圖集最多允許 1000 條批註。</translation>
+    </message>
+    <message>
+        <source>批注文字超过 10000 个 UTF-16 码元。</source>
+        <translation>批註文字超過 10000 個 UTF-16 碼元。</translation>
+    </message>
+    <message>
+        <source>框选为空或超出画布。</source>
+        <translation>框選為空或超出畫布。</translation>
+    </message>
+    <message>
+        <source>点标注超出画布。</source>
+        <translation>點標註超出畫布。</translation>
+    </message>
+    <message>
+        <source>缺少批注编号。</source>
+        <translation>缺少批註編號。</translation>
+    </message>
+    <message>
+        <source>请填写图集批注文字。</source>
+        <translation>請填寫圖集批註文字。</translation>
+    </message>
+    <message>
+        <source>请填写批注文字。</source>
+        <translation>請填寫批註文字。</translation>
+    </message>
 </context>
 <context>
     <name>h2d::AiCredentials</name>
@@ -3166,6 +3191,14 @@
         <location filename="../b2window.cpp" line="1841"/>
         <source>正在处理当前项目的保存确认，请稍候。</source>
         <translation>正在處理目前專案的儲存確認，請稍候。</translation>
+    </message>
+    <message>
+        <source>JSON 文件 (*.json);;全部文件 (*.*)</source>
+        <translation>JSON 檔案 (*.json);;所有檔案 (*.*)</translation>
+    </message>
+    <message>
+        <source>这个路径用于保存 AI 反馈，请将草稿另存为其他文件。</source>
+        <translation>這個路徑用於儲存 AI 回饋，請將草稿另存為其他檔案。</translation>
     </message>
 </context>
 <context>

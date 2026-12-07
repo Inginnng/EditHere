@@ -610,7 +610,10 @@ void B2Window::setPageContext(const QString &pageContext) {
 }
 
 void B2Window::setAgentSession(bool active, const QString &outputPath,
-                                const FeedbackExportOptions &options, const QString &reason) {
+                                const FeedbackExportOptions &options, const QString &reason,
+                                const QString &sessionId) {
+    if (active)
+        agentDiagnosticSession_ = sessionId.isEmpty() ? uniqueId() : sessionId;
     agentSession_ = active;
     agentOutput_ = outputPath;
     agentExportOptions_ = options;
@@ -657,21 +660,60 @@ void B2Window::triggerOpenDialog() {
 }
 
 QJsonObject B2Window::buildRpcResult(const QJsonValue &id, bool ok, const QJsonValue &data,
-                                    const QString &error, const QString &errorCode) {
+                                    const QString &error, const QString &errorCode, const QJsonObject &errorDetails) {
     QJsonObject msg{{"type", "rpcResult"}, {"id", id}, {"ok", ok}};
     if (ok) {
         msg["data"] = data;
     } else {
         msg["error"] = error;
         if (!errorCode.isEmpty()) msg["errorCode"] = errorCode;
+        if (!errorDetails.isEmpty()) msg["errorDetails"] = errorDetails;
     }
     return msg;
 }
 
 void B2Window::sendRpcResult(const QJsonValue &id, bool ok, const QJsonValue &data,
-                             const QString &error, const QString &errorCode) {
+                             const QString &error, const QString &errorCode, const QJsonObject &errorDetails) {
     if (id.isUndefined() || id.isNull()) return;
-    webview_->postJsonMessage(buildRpcResult(id, ok, data, error, errorCode));
+    const auto response = buildRpcResult(id, ok, data, error, errorCode, errorDetails);
+    if (rpcResultObserver_) rpcResultObserver_(response);
+    webview_->postJsonMessage(response);
+}
+
+void B2Window::sendRpcFailure(const QJsonValue &id, const std::exception &error, bool agentComplete) {
+    const auto *validation = dynamic_cast<const DocumentValidationError *>(&error);
+    const QString message = QString::fromUtf8(error.what());
+    QJsonArray issues;
+    if (validation) {
+        for (auto issue : validation->issues) {
+            if (issue.scope == "page_note" && issue.pageIndex == 0 && pages_.size() == 1) {
+                issue.pageIndex = 1;
+                issue.pageId = pages_.first().id;
+            }
+            issues.append(issue.json());
+        }
+    }
+    if (agentComplete) {
+        QJsonObject fields{{"code", validation ? "validation_failed" : "error"},
+                           {"isImageSet", hasImageSet()}, {"pageCount", int(pages_.size())},
+                           {"session", agentDiagnosticSession_}};
+        if (validation) {
+            const auto first = issues.first().toObject();
+            for (const auto *key : {"reason", "scope", "field", "expected", "actual", "pageIndex",
+                                    "noteIndex", "noteNumber", "noteKind", "hasMovement", "groupNoteIndex"}) {
+                if (first.contains(key)) fields[key] = first.value(key);
+            }
+            fields["issueCount"] = int(issues.size());
+        } else {
+            fields["reason"] = "feedback_commit_failed";
+        }
+        diagnostics::write(diagnostics::Level::Error, "b2.agent_complete_failed",
+                           validation ? "Feedback validation failed" : "Feedback commit failed", fields);
+    }
+    if (validation)
+        sendRpcResult(id, false, {}, message, "validation_failed", {{"issues", issues}});
+    else
+        sendRpcResult(id, false, {}, message);
 }
 
 void B2Window::pushEvent(const QString &eventName, const QJsonObject &data) {
@@ -1433,7 +1475,7 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
             QGuiApplication::clipboard()->setText(QString::fromUtf8(bundle.json));
             sendRpcResult(id, true, QJsonObject{{"copied", true}, {"annotations", total}});
         } catch (const std::exception &e) {
-            sendRpcResult(id, false, {}, QString::fromUtf8(e.what()));
+            sendRpcFailure(id, e);
         }
         return;
     }
@@ -1748,11 +1790,29 @@ void B2Window::handleSaveTextDialog(const QJsonValue &rpcId, const QJsonObject &
 
         const QString dest = QFileDialog::getSaveFileName(
             this, feedback ? tr("导出反馈 JSON") : tr("导出文本文件"), suggested,
-            feedback ? tr("JSON 文件 (*.json)") : tr("全部文件 (*.*)"), nullptr,
+            feedback ? tr("JSON 文件 (*.json)") :
+                suggested.endsWith(".json", Qt::CaseInsensitive)
+                    ? tr("JSON 文件 (*.json);;全部文件 (*.*)") : tr("全部文件 (*.*)"), nullptr,
             bundle.files.isEmpty() ? QFileDialog::Options() : QFileDialog::DontConfirmOverwrite);
         if (dest.isEmpty()) {
             sendRpcResult(rpcId, true, QJsonObject{{"saved", false}});
             return;
+        }
+        if (!feedback && agentSession_ && !agentOutput_.isEmpty()) {
+            const auto normalized = [](const QString &path) {
+                const QFileInfo info(QDir::cleanPath(QFileInfo(path).absoluteFilePath()));
+                const auto file = info.canonicalFilePath();
+                if (!file.isEmpty()) return file;
+                const auto parent = QFileInfo(info.absolutePath()).canonicalFilePath();
+                return parent.isEmpty() ? info.absoluteFilePath() : QDir(parent).filePath(info.fileName());
+            };
+#ifdef Q_OS_WIN
+            constexpr auto sensitivity = Qt::CaseInsensitive;
+#else
+            constexpr auto sensitivity = Qt::CaseSensitive;
+#endif
+            if (normalized(dest).compare(normalized(agentOutput_), sensitivity) == 0)
+                throw std::runtime_error(tr("这个路径用于保存 AI 反馈，请将草稿另存为其他文件。").toStdString());
         }
         if (bundle.files.isEmpty())
             saveBytes(dest, bundle.json);
@@ -1760,7 +1820,7 @@ void B2Window::handleSaveTextDialog(const QJsonValue &rpcId, const QJsonObject &
             writeNewFeedbackBundle(dest, bundle);
         sendRpcResult(rpcId, true, QJsonObject{{"saved", true}, {"path", dest}});
     } catch (const std::exception &e) {
-        sendRpcResult(rpcId, false, {}, QString::fromUtf8(e.what()));
+        sendRpcFailure(rpcId, e);
     }
 }
 
@@ -1864,8 +1924,9 @@ Document B2Window::buildDocumentFromJsPage(const B2Page &basePage, const QJsonOb
         const auto &baseNotes = basePage.document.notes;
         const auto previous = std::find_if(baseNotes.cbegin(), baseNotes.cend(),
                                           [&id](const Note &note) { return note.id == id; });
-        Note note = previous != baseNotes.cend() ? *previous : Note{};
-        if (!id.isEmpty()) note.id = id;
+        Note note = previous != baseNotes.cend() ? *previous : Note{.id = id};
+        note.id = id;
+        note.snapshotNumber = ann.value("number").toInt();
         note.comment = ann.value("text").toString();
         note.movementSource.reset();
         const QString kind = ann.value("kind").toString("region");
@@ -1896,21 +1957,21 @@ Document B2Window::buildDocumentFromJsPage(const B2Page &basePage, const QJsonOb
         } else if (kind == "point") {
             note.isPoint = true;
             const QJsonObject pt = ann.value("point").toObject();
-            note.point = QPoint(pt.value("x").toInt(), pt.value("y").toInt());
+            note.point = QPoint(pt.value("x").toInt(-1), pt.value("y").toInt(-1));
         } else {
             note.isPoint = false;
             const QJsonObject r = ann.value("rect").toObject();
             note.rect = readRect(r).toAlignedRect();
-            if (note.rect.isEmpty()) continue;
 
             if (ann.contains("movement") && ann.value("movement").isObject() && !doc.image.isNull()) {
                 const QJsonObject mv = ann.value("movement").toObject();
                 const auto srcRect = readRect(mv.value("source").toObject());
                 const auto dstRect = readRect(mv.value("rect").toObject());
+                note.movementSource = QRectF();
                 if (srcRect.width() >= 1.0 && srcRect.height() >= 1.0 &&
                     dstRect.width() >= 1.0 && dstRect.height() >= 1.0) {
                     note.movementSource = srcRect;
-                    note.rect = dstRect.toAlignedRect();
+                    if (!note.rect.isEmpty()) note.rect = dstRect.toAlignedRect();
                     addMovement(srcRect, dstRect);
                 }
             }
@@ -1939,7 +2000,8 @@ Document B2Window::buildDocumentFromJsPage(const B2Page &basePage, const QJsonOb
                 const auto &originalNotes = basePage.document.notes;
                 const auto previous = std::find_if(originalNotes.cbegin(), originalNotes.cend(),
                     [&note](const Note &originalNote) { return originalNote.id == note.id; });
-                if (previous != originalNotes.cend() && previous->movementSource) {
+                if (note.movementSource && !note.movementSource->isEmpty() && !note.rect.isEmpty() &&
+                    previous != originalNotes.cend() && previous->movementSource) {
                     note.movementSource = previous->movementSource;
                     note.rect = previous->rect;
                 }
@@ -1951,7 +2013,7 @@ Document B2Window::buildDocumentFromJsPage(const B2Page &basePage, const QJsonOb
     return doc;
 }
 
-ImageSet B2Window::buildImageSetFromPayload(const QJsonObject &payload) const {
+ImageSet B2Window::buildImageSetFromPayload(const QJsonObject &payload, bool confirmParents) const {
     const QJsonArray jsPages = payload.value("pages").toArray();
     const QJsonArray jsGroupNotes = payload.value("groupNotes").toArray();
     ImageSet set;
@@ -1963,19 +2025,23 @@ ImageSet B2Window::buildImageSetFromPayload(const QJsonObject &payload) const {
     }
     for (const auto &basePage : pages_) {
         QJsonObject matchedJs;
-        for (const auto &val : jsPages) {
-            const auto obj = val.toObject();
+        ImageSetPage sp;
+        for (int i = 0; i < jsPages.size(); ++i) {
+            const auto obj = jsPages[i].toObject();
             if (obj.value("id").toString() == basePage.id) {
                 matchedJs = obj;
+                sp.snapshotPageIndex = i + 1;
                 break;
             }
         }
-        ImageSetPage sp;
         sp.id = basePage.id;
         sp.name = basePage.name;
         sp.document = buildDocumentFromJsPage(basePage, matchedJs);
         set.pages.append(std::move(sp));
     }
+    auto issues = collectImageSetNoteIssues(set, confirmParents);
+    issues += collectGroupNoteIssues(jsGroupNotes, true);
+    if (!issues.isEmpty()) throw DocumentValidationError(issues);
     return set;
 }
 
@@ -1989,7 +2055,7 @@ void B2Window::buildBundleFromPayload(const QJsonObject &payload, const Feedback
         return !note.toObject().value("text").toString().trimmed().isEmpty();
     });
     if (hasImageSet() || hasGroupNotes) {
-        const ImageSet set = buildImageSetFromPayload(payload);
+        const ImageSet set = buildImageSetFromPayload(payload, true);
         if (set.groupNotes.isEmpty()) {
             const ImageSetPage *onlyPage = nullptr;
             for (const auto &page : set.pages) {
@@ -2017,7 +2083,10 @@ void B2Window::buildBundleFromPayload(const QJsonObject &payload, const Feedback
     const Document doc = buildDocumentFromJsPage(pages_.first(), firstJs);
     if (outCount) *outCount = doc.notes.size();
     if (outSchema) *outSchema = FeedbackSchemaVersion;
-    if (outBundle) *outBundle = buildFeedbackBundle(doc, options);
+    if (outBundle) {
+        validateDocument(doc);
+        *outBundle = buildFeedbackBundle(doc, options);
+    }
 }
 
 void B2Window::handleUpdatePageImage(const QJsonValue &rpcId, const QJsonObject &params) {
@@ -2183,7 +2252,7 @@ void B2Window::handleSaveProjectDialog(const QJsonValue &rpcId, const QJsonObjec
                                          params.value("defaultName").toString("edithere-project.edithere"));
         sendRpcResult(rpcId, true, QJsonObject{{"saved", !dest.isEmpty()}, {"path", dest}});
     } catch (const std::exception &e) {
-        sendRpcResult(rpcId, false, {}, QString::fromUtf8(e.what()));
+        sendRpcFailure(rpcId, e);
     }
 }
 
@@ -2223,7 +2292,7 @@ void B2Window::handleCopyFeedbackBundle(const QJsonValue &rpcId, const QJsonObje
         QGuiApplication::clipboard()->setMimeData(mime);
         sendRpcResult(rpcId, true, QJsonObject{{"copied", true}, {"files", int(urls.size())}, {"annotations", total}});
     } catch (const std::exception &e) {
-        sendRpcResult(rpcId, false, {}, QString::fromUtf8(e.what()));
+        sendRpcFailure(rpcId, e);
     }
 }
 
@@ -2260,9 +2329,7 @@ void B2Window::handleAgentComplete(const QJsonValue &rpcId, const QJsonObject &p
             {"schemaVersion", schemaVersion},
         });
     } catch (const std::exception &e) {
-        const QString err = QString::fromUtf8(e.what());
-        diagnostics::write(diagnostics::Level::Error, "b2.agent_complete_failed", err);
-        sendRpcResult(rpcId, false, {}, err);
+        sendRpcFailure(rpcId, e, true);
     }
 }
 
@@ -2370,12 +2437,14 @@ void B2Window::handleAiAnalyze(const QJsonValue &rpcId, const QJsonObject &param
 
         AiFeedbackInput input;
         if (hasImageSet() || !payload.value("groupNotes").toArray().isEmpty()) {
-            const ImageSet set = buildImageSetFromPayload(payload);
+            const ImageSet set = buildImageSetFromPayload(payload, true);
             input = aiFeedbackSnapshot(set, options);
         } else {
             const QJsonArray jsPages = payload.value("pages").toArray();
             const QJsonObject firstJs = jsPages.isEmpty() ? QJsonObject() : jsPages.first().toObject();
             const Document doc = buildDocumentFromJsPage(pages_.first(), firstJs);
+            validateDocument(doc);
+            requireConfirmedNoteParents(doc);
             input = aiFeedbackSnapshot(doc, options);
         }
 
@@ -2385,7 +2454,7 @@ void B2Window::handleAiAnalyze(const QJsonValue &rpcId, const QJsonObject &param
         pendingAiAnalyzeId_ = rpcId;
         aiClient_->generate(conn, key, input, settings_.aiSystemPrompt);
     } catch (const std::exception &e) {
-        sendRpcResult(rpcId, false, {}, QString::fromUtf8(e.what()));
+        sendRpcFailure(rpcId, e);
     }
 }
 

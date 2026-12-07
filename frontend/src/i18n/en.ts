@@ -1,6 +1,20 @@
 import type { MessageCatalog } from './zh_CN';
 
 const messages = {
+  "validation.requiredText": "Enter annotation text (required before submission)",
+  "validation.pageNote": "Page {page} · Annotation #{note}",
+  "validation.groupNote": "Image-set note #{note}",
+  "validation.next": "Go to next issue",
+  "validation.exportDraft": "Export draft JSON",
+  "validation.draftSaved": "Annotation draft saved",
+  "validation.pageNeedsReview": "This page has annotations to fix",
+  "validation.emptyId": "Annotation ID is missing. Delete and recreate this annotation.",
+  "validation.duplicateId": "This page has a duplicate annotation ID. Delete and recreate this annotation.",
+  "validation.textTooLong": "Note text exceeds 10000 UTF-16 code units.",
+  "validation.tooManyGroupNotes": "An image set can have at most 1000 notes.",
+  "validation.invalidGeometry": "The annotation position or bounds are invalid.",
+  "validation.invalidDocument": "Document validation failed.",
+  "validation.invalidImageSet": "Image-set validation failed.",
   "analysis.aiAnalysisFailedCheckTheModelSettings": "AI analysis failed. Check the model settings and API key.",
   "analysis.backToAnalysis": "Back to Analysis",
   "analysis.configureApi": "Configure API…",

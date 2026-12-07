@@ -46,7 +46,8 @@ class B2Window final : public QMainWindow {
     void openEmpty();
     void setPageContext(const QString &pageContext);
     void setAgentSession(bool active, const QString &outputPath = {},
-                         const FeedbackExportOptions &options = {}, const QString &reason = {});
+                         const FeedbackExportOptions &options = {}, const QString &reason = {},
+                         const QString &sessionId = {});
     void setPreferences(const AppSettings &settings);
     using SettingsApplyHandler = std::function<QString(const AppSettings &)>;
     void setSettingsApplyHandler(SettingsApplyHandler handler) { settingsApplyHandler_ = std::move(handler); }
@@ -91,9 +92,12 @@ class B2Window final : public QMainWindow {
     void handleWebMessage(const QJsonObject &message);
     void handleDropFilePaths(const QJsonObject &message, const QStringList &paths);
     void sendRpcResult(const QJsonValue &id, bool ok, const QJsonValue &data = {},
-                       const QString &error = {}, const QString &errorCode = {});
+                       const QString &error = {}, const QString &errorCode = {}, const QJsonObject &errorDetails = {});
+    void sendRpcFailure(const QJsonValue &id, const std::exception &error, bool agentComplete = false);
+    std::function<void(const QJsonObject &)> rpcResultObserver_;
     static QJsonObject buildRpcResult(const QJsonValue &id, bool ok, const QJsonValue &data,
-                                      const QString &error, const QString &errorCode);
+                                      const QString &error, const QString &errorCode,
+                                      const QJsonObject &errorDetails = {});
     void pushEvent(const QString &eventName, const QJsonObject &data);
     void pushSessionState();
     void pushAgentSessionState(const QString &reason = {});
@@ -123,7 +127,7 @@ class B2Window final : public QMainWindow {
     void pumpBlockDetectionQueue();
 
     Document buildDocumentFromJsPage(const B2Page &basePage, const QJsonObject &jsPage) const;
-    ImageSet buildImageSetFromPayload(const QJsonObject &payload) const;
+    ImageSet buildImageSetFromPayload(const QJsonObject &payload, bool confirmParents = false) const;
     void buildBundleFromPayload(const QJsonObject &payload, const FeedbackExportOptions &options,
                                 FeedbackBundle *outBundle, int *outCount, QString *outSchema) const;
     bool openVideoByPath(const QString &path);
@@ -175,6 +179,7 @@ class B2Window final : public QMainWindow {
 
     bool agentSession_ = false;
     QString agentOutput_;
+    QString agentDiagnosticSession_;
     FeedbackExportOptions agentExportOptions_;
     bool jsReady_ = false;
     bool aiCredentialLoadStarted_ = false;

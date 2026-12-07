@@ -106,6 +106,15 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
         ];
       }
     }
+    const validationFixture = location.search.startsWith('?validation');
+    const validationGroupNotes = location.search === '?validation-group'
+      ? [{ id: 'blank', number: 1, text: ' ' }, { id: 'long', number: 3, text: 'x'.repeat(10001) }]
+      : [];
+    if (validationFixture) {
+      pages.push({ ...firstPage, id: 'two', name: 'Second', annotations: [{
+        id: 'target', kind: 'region', number: 7, text: '', rect: { x1: 20, y1: 20, x2: 70, y2: 60 },
+      }] });
+    }
     const messages = [];
     let activePageId = firstPage.id;
     let workspaceGeneration = 1;
@@ -177,8 +186,32 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
         }
         switch (method) {
           case 'bridge.handshake':
-            reply({ pages, activePageId: firstPage.id, workspaceGeneration: 1, preferences: preferences(), hasDesktopPages: true });
+            reply({ pages, activePageId: firstPage.id, workspaceGeneration: 1, preferences: preferences(), hasDesktopPages: true, agentSessionActive: validationFixture, groupNotes: validationGroupNotes });
             break;
+          case 'agent.complete': {
+            const target = params.payload.pages[1].annotations[0];
+            const issues = [];
+            if (!target.text.trim()) issues.push({
+              scope: 'page_note', reason: 'empty_text', field: 'text', expected: 'non_empty', actual: 0,
+              pageId: 'two', pageIndex: 2, noteId: 'target', noteIndex: 1, noteNumber: 7,
+            });
+            if (params.payload.groupNotes[1]?.text.length > 10000) issues.push({
+              scope: 'group_note', reason: 'group_note_too_long', field: 'text', expected: '<=10000', actual: 10001,
+              groupNoteId: 'long', groupNoteIndex: 2,
+            });
+            if (!issues.length) {
+              reply({ annotations: 1 });
+              queueMicrotask(() => send({ type: 'event', event: 'agent.state', data: { active: false } }));
+              break;
+            }
+            const failValidation = () => queueMicrotask(() => send({
+              type: 'rpcResult', id, ok: false, error: 'Enter annotation text.', errorCode: 'validation_failed',
+              errorDetails: { issues },
+            }));
+            if (window.delayValidation) window.releaseValidation = failValidation;
+            else failValidation();
+            break;
+          }
           case 'ai.getState':
             reply({ defaultProviderId: providerId, defaultSystemPrompt: 'Default prompt', systemPrompt, providers });
             break;
@@ -1062,6 +1095,7 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     assert.equal(await count(), 1);
     assert.equal(await block.getAttribute('style'), blockStyle);
     await interaction.keyboard.press('Escape');
+    assert.equal(await count(), 0);
     await interaction.keyboard.press('m');
     assert.equal(await block.locator('.explode-handle').count(), 8);
     const cut = await dragStart(720, 260);
@@ -1071,13 +1105,13 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
 
     await button('Smart Select').click();
     await clickAt(180, 164);
-    assert.equal(await count(), 2);
+    assert.equal(await count(), 1);
     const candidate = await board.locator('.box-annotation-rect').last().evaluate((el) => parseFloat(el.style.width));
     assert.ok(Math.abs(candidate - 100 * 100 / 960) < 0.01);
     await clickAt(850, 360);
     const warning = interaction.locator('.toast').filter({ hasText: 'No detected region here' });
     await warning.waitFor();
-    assert.equal(await count(), 2);
+    assert.equal(await count(), 1);
     await warning.waitFor({ state: 'hidden' });
     for (const [x, y] of [[158, 143], [500, 245]]) {
       const drag = await dragStart(x, y);
@@ -1088,13 +1122,13 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
       const width = await board.locator('.box-annotation-rect').last().evaluate((el) => parseFloat(el.style.width));
       assert.ok(Math.abs(width - 55 * 100 / 960) < 0.25);
     }
-    assert.equal(await count(), 4);
+    assert.equal(await count(), 3);
     const shrink = await dragStart(188, 170);
     await shrink(250, 218);
     await draft.waitFor();
     await shrink(191, 173);
     await interaction.mouse.up();
-    assert.equal(await count(), 4);
+    assert.equal(await count(), 3);
     assert.equal(await warning.count(), 0);
 
     for (const cancellation of ['early Escape', 'Escape', 'pointercancel', 'lostpointercapture', 'blur', 'tool', 'page']) {
@@ -1121,13 +1155,13 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
       await draft.waitFor({ state: 'hidden' });
       if (cancellation === 'page')
         await interaction.locator('[data-page-id="one"] .gallery-thumb-btn').click();
-      assert.equal(await count(), 4, cancellation);
+      assert.equal(await count(), 3, cancellation);
       assert.equal(await warning.count(), 0, cancellation);
       assert.equal(await toggle.getAttribute('aria-pressed'), 'true', cancellation);
       await button('Smart Select').click();
     }
     await clickAt(110, 110, { button: 'right' });
-    assert.equal(await count(), 4);
+    assert.equal(await count(), 3);
     await toggle.click();
     assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
     await interaction.keyboard.press('Escape');
@@ -1254,6 +1288,108 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     assert.deepEqual(await getIds(), [order[0]]);
     await gestures.getByRole('button', { name: 'Undo', exact: true }).click();
     assert.deepEqual(await getIds(), []);
+  });
+
+  await t.test('agent validation opens the exact note on another page and exports an image-free draft', async (t) => {
+    const workbench = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => workbench.close());
+    workbench.setDefaultTimeout(8000);
+    await workbench.addInitScript(mockBridge);
+    await workbench.goto(url + '?validation');
+    const finish = workbench.getByRole('button', { name: 'Finish and Return to AI', exact: true });
+    const banner = workbench.locator('.validation-banner');
+    const card = workbench.locator('.note-card.validation-error');
+    await finish.click();
+    await banner.getByText('Page 2 · Annotation #7', { exact: false }).waitFor();
+    const editor = card.locator('textarea');
+    await editor.waitFor();
+    await workbench.waitForFunction(() => document.activeElement?.closest('.note-card.validation-error'));
+    assert.equal(await workbench.locator('.box-annotation-rect.validation-error').count(), 1);
+    assert.equal(await workbench.locator('[data-page-id="two"] .gallery-count-pill.validation-error').count(), 1);
+
+    await banner.getByRole('button', { name: 'Export draft JSON' }).click();
+    const draft = await workbench.evaluate(() =>
+      window.testMessages.find(({ method, params }) => method === 'file.saveText' && params.text)?.params);
+    assert.match(draft.defaultName, /^edithere-draft-.*\.json$/);
+    const saved = JSON.parse(draft.text);
+    assert.equal(saved.schemaVersion, 'edithere-draft-snapshot-1');
+    assert.equal(saved.pages.length, 2);
+    assert.equal(saved.pages[1].annotations[0].number, 7);
+    assert.equal(saved.validationIssues[0].reason, 'empty_text');
+    assert.ok(!draft.text.includes('imageUrl') && !draft.text.includes('data:image'));
+    await banner.getByRole('button', { name: 'Go to next issue' }).click();
+    await editor.fill('Restored text');
+    await banner.waitFor({ state: 'hidden' });
+    await finish.click();
+    await workbench.waitForFunction(() => window.testMessages.filter(({ method }) => method === 'agent.complete').length === 2);
+  });
+
+  await t.test('next validation issue opens the group tab and focuses the original group note', async (t) => {
+    const workbench = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => workbench.close());
+    workbench.setDefaultTimeout(8000);
+    await workbench.addInitScript(mockBridge);
+    await workbench.goto(url + '?validation-group');
+    await workbench.getByRole('button', { name: 'Finish and Return to AI', exact: true }).click();
+    const banner = workbench.locator('.validation-banner');
+    await banner.getByText('Page 2 · Annotation #7', { exact: false }).waitFor();
+    await banner.getByRole('button', { name: 'Go to next issue' }).click();
+    await banner.getByText('Image-set note #3', { exact: false }).waitFor();
+    const textarea = workbench.locator('.note-card.validation-error.selected textarea');
+    await textarea.waitFor();
+    assert.equal((await textarea.inputValue()).length, 10001);
+    assert.ok(await textarea.evaluate((el) => el === document.activeElement));
+    await textarea.fill('Shared correction');
+    await banner.getByText('Page 2 · Annotation #7', { exact: false }).waitFor();
+  });
+
+  await t.test('validation response from an edited snapshot does not change the selection', async (t) => {
+    const workbench = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => workbench.close());
+    workbench.setDefaultTimeout(8000);
+    await workbench.addInitScript(mockBridge);
+    await workbench.goto(url + '?validation');
+    await workbench.evaluate(() => { window.delayValidation = true; });
+    const finish = workbench.getByRole('button', { name: 'Finish and Return to AI', exact: true });
+    await finish.click();
+    await workbench.waitForFunction(() => window.releaseValidation);
+    await workbench.locator('[data-page-id="two"] .gallery-thumb-btn').click();
+    await workbench.locator('.note-card .note-body-btn').click();
+    await workbench.locator('.note-card textarea').fill('Edited after submitting');
+    const firstPage = workbench.locator('[data-page-id="one"] .gallery-thumb-btn');
+    await firstPage.click();
+    assert.equal(await firstPage.getAttribute('aria-pressed'), 'true');
+    await workbench.evaluate(() => window.releaseValidation());
+    await workbench.waitForFunction(() => document.querySelector('button[title="Submit your annotations to the waiting AI."]:enabled'));
+    assert.equal(await workbench.locator('.validation-banner').count(), 0);
+    assert.equal(await firstPage.getAttribute('aria-pressed'), 'true');
+  });
+
+  await t.test('cropping removes an empty movement note and undo restores it', async (t) => {
+    const workbench = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => workbench.close());
+    workbench.setDefaultTimeout(8000);
+    await workbench.addInitScript(mockBridge);
+    await workbench.goto(url + '?validation');
+    await workbench.locator('[data-page-id="two"] .gallery-thumb-btn').waitFor();
+    await workbench.evaluate(() => {
+      const source = { x1: 140, y1: 140, x2: 190, y2: 180 };
+      const rect = { x1: 240, y1: 140, x2: 290, y2: 180 };
+      const note = window.testPages[1].annotations[0];
+      Object.assign(note, { rect, movement: { source, rect, dx: 100, dy: 0 } });
+      window.testNewWorkspace();
+    });
+    await workbench.locator('[data-page-id="two"] .gallery-thumb-btn').click();
+    const marker = workbench.locator('.corner-badge.explode').filter({ hasText: '7' });
+    await marker.waitFor();
+    assert.equal(await workbench.locator('.note-card.validation-error').count(), 0);
+    await workbench.getByRole('button', { name: 'Crop', exact: true }).click();
+    await workbench.getByRole('button', { name: 'Apply Crop', exact: true }).click();
+    await marker.waitFor({ state: 'detached' });
+    assert.equal(await workbench.locator('.note-card').count(), 0);
+    await workbench.getByRole('button', { name: 'Undo', exact: true }).click();
+    await marker.waitFor();
+    assert.equal(await workbench.locator('.note-card.validation-error').count(), 0);
   });
 
   await t.test('asynchronous crops keep their page, current edits, and undo history', async (t) => {

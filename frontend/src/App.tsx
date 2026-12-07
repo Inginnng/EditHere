@@ -48,6 +48,11 @@ import type {
   ViewId,
 } from './bridge/types';
 import { attachRedactedPagesToPayload } from './utils/canvasCompose';
+import {
+  buildDraftExportSnapshot, collectPreviewIssues, parseValidationIssuesFromError,
+  resolveValidationTarget, validationMessage, validationSnapshotMatches,
+  type ValidationErrorHandler, type ValidationIssue, type ValidationTarget,
+} from './utils/annotationValidation';
 import { detectImageRegions } from './utils/regionDetector';
 import WorkspaceView from './views/WorkspaceView';
 import AnalysisView from './views/AnalysisView';
@@ -361,6 +366,8 @@ export default function App() {
         if (reset) {
           workspaceDirty.current = false;
           pendingFavorites.current.clear();
+          setPendingFocusTarget(null);
+          setValidation(null);
         }
         const nextPages = (state.pages as GalleryPage[]).map((page) => {
           const pending = pendingFavorites.current.get(page.id);
@@ -643,6 +650,116 @@ export default function App() {
     setActivePageId(pageId);
     if (isDesktopWebView()) {
       void desktopRpc('page.select', { pageId }).catch(() => {});
+    }
+  };
+
+  const [validation, setValidation] = useState<{
+    snapshot: typeof workspaceState;
+    generation: number;
+    issues: ValidationIssue[];
+  } | null>(null);
+  const [pendingFocusTarget, setPendingFocusTarget] = useState<ValidationTarget | null>(null);
+  const [validationCursor, setValidationCursor] = useState(0);
+  const [savingDraft, setSavingDraft] = useState(false);
+  const liveIssues = useMemo(() => collectPreviewIssues(pages, groupNotes), [pages, groupNotes]);
+  const validationIssues = validation?.generation === workspaceGeneration.current
+    ? validation.issues.flatMap((issue) => {
+        if (validationSnapshotMatches(validation.snapshot, workspaceState)) return [issue];
+        const original = resolveValidationTarget(issue, validation.snapshot.pages, validation.snapshot.groupNotes);
+        if (!original) return [];
+        // Re-resolve only stable identities after edits. Ambiguous indices belong to the submitted snapshot.
+        const originalPage = validation.snapshot.pages.find(({ id }) => id === original.pageId);
+        const currentPage = pages.find(({ id }) => id === original.pageId);
+        const before = originalPage ? originalPage.annotations[original.index] : validation.snapshot.groupNotes[original.index];
+        const current = currentPage?.annotations ?? (original.pageId ? [] : groupNotes);
+        let index = current.findIndex((item) => item === before);
+        if (index < 0 && before?.id && current.filter(({ id }) => id === before.id).length === 1 &&
+            (originalPage?.annotations ?? validation.snapshot.groupNotes).filter(({ id }) => id === before.id).length === 1) {
+          index = current.findIndex(({ id }) => id === before.id);
+        }
+        if (index < 0) return [];
+        const live = liveIssues.find((live) =>
+          live.reason === issue.reason && live.pageId === original.pageId &&
+          (live.noteIndex ?? live.groupNoteIndex) === index + 1);
+        if (live) return [{ ...issue, ...live }];
+        if (issue.reason === 'invalid_geometry' && currentPage && originalPage &&
+            current[index] === before && currentPage.width === originalPage.width && currentPage.height === originalPage.height) {
+          return [{ ...issue, pageIndex: pages.indexOf(currentPage) + 1, noteIndex: index + 1 }];
+        }
+        return [];
+      })
+    : [];
+
+  const focusValidationIssue = (issue: ValidationIssue) => {
+    const latest = workspace.current;
+    const target = resolveValidationTarget(issue, latest.pages, latest.groupNotes);
+    if (!target) return;
+    setBackToAnalysis(false);
+    setView('workspace');
+    if (target.pageId) selectPage(target.pageId);
+    setPendingFocusTarget(target);
+  };
+
+  const showValidation = (issues: ValidationIssue[]) => {
+    if (!issues.length) return false;
+    setValidation({ snapshot: workspace.current, generation: workspaceGeneration.current, issues });
+    const index = issues.findIndex((issue) =>
+      resolveValidationTarget(issue, workspace.current.pages, workspace.current.groupNotes));
+    setValidationCursor(Math.max(0, index));
+    setView('workspace');
+    if (index >= 0) focusValidationIssue(issues[index]);
+    return true;
+  };
+
+  const nextValidationIssue = () => {
+    for (let step = 1; step <= validationIssues.length; ++step) {
+      const index = (validationCursor + step) % validationIssues.length;
+      const issue = validationIssues[index];
+      if (!resolveValidationTarget(issue, pages, groupNotes)) continue;
+      setValidationCursor(index);
+      focusValidationIssue(issue);
+      return;
+    }
+  };
+
+  const captureValidationContext = (): ValidationErrorHandler => {
+    const snapshot = workspace.current;
+    const generation = workspaceGeneration.current;
+    return (error) => {
+      const issues = parseValidationIssuesFromError(error);
+      if (!issues.length) return false;
+      if (generation === workspaceGeneration.current && validationSnapshotMatches(snapshot, workspace.current))
+        return showValidation(issues);
+      return true;
+    };
+  };
+
+  const checkPreviewValidation = (confirmParents = true) =>
+    !isDesktop && showValidation(collectPreviewIssues(workspace.current.pages, workspace.current.groupNotes, confirmParents));
+
+  const saveValidationDraft = async () => {
+    if (savingDraft) return;
+    const snapshot = buildDraftExportSnapshot(pages, groupNotes, validationIssues);
+    const text = JSON.stringify(snapshot, null, 2);
+    const defaultName = `edithere-draft-${snapshot.exportedAt.replace(/[:.]/g, '-')}.json`;
+    setSavingDraft(true);
+    try {
+      if (isDesktop) {
+        const result = await desktopRpc<{ saved: boolean }>('file.saveText', { text, defaultName }, 0);
+        if (!result.saved) return;
+      } else {
+        const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = defaultName;
+        link.click();
+        URL.revokeObjectURL(url);
+      }
+      notify(t('validation.draftSaved'));
+    } catch (error) {
+      notify(error instanceof Error ? error.message : t('workspace.exportFailed'));
+    } finally {
+      setSavingDraft(false);
     }
   };
 
@@ -994,6 +1111,8 @@ export default function App() {
 
   const handleCompleteAgent = async () => {
     if (!agentSessionActive || submittingAgent || agentSubmission.current) return;
+    if (checkPreviewValidation()) return;
+    const handleValidation = captureValidationContext();
     const submission = Symbol();
     agentSubmission.current = submission;
     setSubmittingAgent(true);
@@ -1017,7 +1136,7 @@ export default function App() {
         notes: 'groupNotes' in payload ? payload.groupNotes.length : 0,
       }));
     } catch (err) {
-      if (agentSubmission.current === submission)
+      if (agentSubmission.current === submission && !handleValidation(err))
         notify(err instanceof Error ? err.message : t("app.couldNotReturnTheAnnotations"));
     } finally {
       if (agentSubmission.current === submission) {
@@ -1270,11 +1389,37 @@ export default function App() {
               </div>
             </section>
           )}
+          {view === 'workspace' && validationIssues.length > 0 && (() => {
+            const issue = validationIssues[Math.min(validationCursor, validationIssues.length - 1)];
+            const target = resolveValidationTarget(issue, pages, groupNotes);
+            const location = issue.scope === 'page_note'
+              ? t('validation.pageNote', { page: issue.pageIndex ?? 1, note: issue.noteNumber ?? issue.noteIndex ?? 1 })
+              : issue.scope === 'group_note'
+                ? t('validation.groupNote', { note: (target && groupNotes[target.index]?.number) || issue.groupNoteIndex || 1 })
+                : '';
+            return (
+              <div className="validation-banner validation-error" role="alert">
+                <span>{location} {validationMessage(t, issue)}</span>
+                <button className="button secondary sm" onClick={nextValidationIssue}>{t('validation.next')}</button>
+                <button className="button secondary sm" onClick={() => void saveValidationDraft()} disabled={savingDraft}>
+                  {t('validation.exportDraft')}
+                </button>
+                <button className="icon-button" aria-label={t('workspace.close')} onClick={() => setValidation(null)}>
+                  <CloseIcon size={14} />
+                </button>
+              </div>
+            );
+          })()}
           {view === 'workspace' && pages.length > 0 && (
             <WorkspaceView
               key={workspaceGeneration.current}
               getWorkspaceGeneration={() => workspaceGeneration.current}
               prepareWorkspaceSnapshot={prepareWorkspaceSnapshot}
+              captureValidationContext={captureValidationContext}
+              checkPreviewValidation={checkPreviewValidation}
+              validationIssues={validationIssues}
+              pendingFocusTarget={pendingFocusTarget}
+              onValidationFocused={() => setPendingFocusTarget(null)}
               pages={pages}
               activePageId={activePageId}
               groupNotes={groupNotes}
@@ -1321,6 +1466,8 @@ export default function App() {
                       .then(() => setDefaultProviderId(id))
                       .catch((err) => notify(err instanceof Error ? err.message : t("app.couldNotSaveProviderSettings")))}
                     hasDesktopPages={hasDesktopPages}
+                    captureValidationContext={captureValidationContext}
+                    checkPreviewValidation={checkPreviewValidation}
                     onOpenProviders={() => {
                       setBackToAnalysis(true);
                       setSettingsTab('providers');

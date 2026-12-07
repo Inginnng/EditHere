@@ -1461,3 +1461,38 @@
   pointer-events: none;
   cursor: inherit;
 }
+
+.validation-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-block-end: 8px;
+  border: 1px solid var(--validation-color, #c33547);
+  border-radius: 8px;
+  background: var(--surface, Canvas);
+}
+
+.validation-banner > span {
+  flex: 1 1 220px;
+}
+
+.note-card.validation-error,
+.box-annotation-rect.validation-error {
+  border-color: var(--validation-color, #c33547);
+  outline: 1px solid var(--validation-color, #c33547);
+}
+
+.corner-badge.validation-error,
+.point-pin.validation-error,
+.gallery-count-pill.validation-error {
+  background: var(--validation-color, #b32637);
+  color: white;
+}
+
+.validation-note-message {
+  margin: 4px 0;
+  font-size: 12px;
+  color: var(--text);
+}

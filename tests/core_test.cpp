@@ -23,6 +23,41 @@ class CoreTests : public QObject {
         QImageReader::setAllocationLimit(256);
     }
 
+    void structuredNoteValidationDistinguishesTextIdentityAndGeometry() {
+        QImage image(200, 100, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        auto document = fromImage(image, "file", "Test");
+        Note valid; valid.isPoint = false; valid.rect = QRect(5, 5, 30, 30);
+        const auto emoji = QString::fromUcs4(U"\U0001F642");
+        valid.comment = emoji.repeated(5000);
+        document.notes = {valid};
+        validateDocument(document);
+
+        auto &first = document.notes.first();
+        first.id.clear();
+        first.rect = {};
+        first.comment.clear();
+        first.snapshotNumber = 42;
+        document.notes.append(valid);
+        document.notes.append(valid);
+        document.notes.last().comment += 'x';
+        const auto issues = collectDocumentValidationIssues(document);
+        QCOMPARE(issues.size(), 5);
+        QCOMPARE(issues[0].reason, "empty_id");
+        QCOMPARE(issues[0].noteNumber, 42);
+        QCOMPARE(issues[1].reason, "empty_text");
+        QCOMPARE(issues[2].reason, "invalid_geometry");
+        QCOMPARE(issues[3].reason, "duplicate_id");
+        QCOMPARE(issues[3].noteIndex, 3);
+        QCOMPARE(issues[4].reason, "text_too_long");
+        QCOMPARE(issues[4].actual.toInt(), 10001);
+
+        valid.comment.clear();
+        valid.movementSource = QRectF(40, 40, 30, 30);
+        document.notes = {valid};
+        validateDocument(document);
+    }
+
     void readsImageBytes_data() {
         QTest::addColumn<QByteArray>("bytes");
         QTest::addColumn<QByteArray>("hint");
@@ -267,6 +302,15 @@ class CoreTests : public QObject {
         document.notes = {parent("first", firstSource), standalone, child("second-a", secondSource, 0),
                           parent("second", secondSource), child("first-a", firstSource, 0), pending,
                           child("second-b", secondSource, 20), child("first-b", firstSource, 20)};
+        try {
+            requireConfirmedNoteParents(document);
+            QFAIL("Feedback must reject pending ownership.");
+        } catch (const DocumentValidationError &error) {
+            QCOMPARE(error.issues.size(), 1);
+            QCOMPARE(error.issues.first().reason, "unconfirmed_parent");
+            QCOMPARE(error.issues.first().noteIndex, 6);
+            QCOMPARE(error.issues.first().noteId, "pending");
+        }
         auto expected = QVector<Note>{document.notes[0], document.notes[4], document.notes[7],
                                       document.notes[1], document.notes[3], document.notes[2],
                                       document.notes[6], document.notes[5]};

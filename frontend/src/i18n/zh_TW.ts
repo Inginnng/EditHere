@@ -1,6 +1,20 @@
 import type { MessageCatalog } from './zh_CN';
 
 const messages = {
+  "validation.requiredText": "請填寫批註文字（提交前必填）",
+  "validation.pageNote": "第 {page} 頁 · 批註 #{note}",
+  "validation.groupNote": "圖集批註 #{note}",
+  "validation.next": "定位下一處",
+  "validation.exportDraft": "匯出待修正草稿 JSON",
+  "validation.draftSaved": "已儲存批註草稿",
+  "validation.pageNeedsReview": "此頁有待修正的批註",
+  "validation.emptyId": "缺少批註編號，請刪除後重新新增。",
+  "validation.duplicateId": "同一頁有重複的批註編號，請刪除後重新新增。",
+  "validation.textTooLong": "批註文字超過 10000 個 UTF-16 碼元。",
+  "validation.tooManyGroupNotes": "圖集最多允許 1000 條批註。",
+  "validation.invalidGeometry": "批註的位置或範圍無效。",
+  "validation.invalidDocument": "無法驗證文件。",
+  "validation.invalidImageSet": "無法驗證圖集。",
   "analysis.aiAnalysisFailedCheckTheModelSettings": "AI 解析失敗，請檢查模型設定與 API 金鑰。",
   "analysis.backToAnalysis": "返回 AI 解析",
   "analysis.configureApi": "設定 API…",
