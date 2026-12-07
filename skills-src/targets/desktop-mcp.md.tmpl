@@ -17,20 +17,22 @@ Drive the local EditHere desktop app through MCP tools for single images, videos
 
 ## Optimistic Fast Path & MCP Tools
 
+When the user asks to annotate any window or screen without providing an existing image, always start an AI session with `edithere_annotate_start({})` or `edithere_capture({ source: "interactive", annotate: true })`. If using the CLI, run `edithere-cli capture --annotate --output <new-feedback.json>`. Never substitute bare CLI `capture` or MCP `annotate: false` for this workflow.
+
 Execute directly without mandatory status pre-flight; fall back to `edithere_status` (and <https://github.com/Inginnng/EditHere/releases/latest> or `EDITHERE_CLI`) only if a call reports missing/outdated CLI or `running:null`:
 
 | Tool | Purpose |
 | --- | --- |
-| `edithere_capture` | **Fast capture + optional annotate**: headless `screen`/`window` PNG, interactive capture, or `annotate: true` returning `sessionId` immediately |
+| `edithere_capture` | Interactive capture defaults to an AI session and returns `sessionId`. Headless `screen`/`window` capture defaults to PNG. |
 | `edithere_windows` | Read-only window list (`id`, `title`, `appName`, `minimized`), excluding EditHere itself |
-| `edithere_annotate_start` | Start session on an existing image, video, or manifest and return `sessionId` immediately |
+| `edithere_annotate_start` | Start a session from a new screenshot or existing image, video, or manifest and return `sessionId` immediately |
 | `edithere_annotate_poll` | Poll `sessionId` status and read completion summary / JSON path |
 | `edithere_annotate` | Blocking wait (up to 1800s); use only when long-blocking calls are supported |
 | `edithere_status` / `edithere_open` / `edithere_export` | Probe state on error, view-only open, or offline project/feedback export |
 
 ### Fast Async Call Pattern
 
-1. **New screenshot -> annotate**: Call `edithere_capture({ source: "screen" | "window" | "interactive", window?, windowId?, annotate: true, pageContext? })` (call `edithere_windows` first only if target window selection needs disambiguation) and keep `sessionId`.
+1. **New screenshot**. Call `edithere_annotate_start({})` and keep the returned `sessionId`. Ask the user to select the window or area and choose **Annotate**. For a known capture target use `edithere_capture({ source: "screen" | "window", window?, windowId?, annotate: true, pageContext? })` and call `edithere_windows` first only if the target needs disambiguation.
 2. **Existing media / manifest**: Call `edithere_annotate_start({ imagePath, pageContext?, outputDir?, imageMode?, includeImage? })`. Only one active session is allowed at a time (`busy` = finish current session first).
 3. Ask the user to annotate (pause video on target frames first) and click **Finish and return to AI**.
 4. Poll with the same `sessionId` via `edithere_annotate_poll` (never start duplicate sessions). On summary truncation ("read frame-by-frame"), inspect the feedback JSON directly. See [Exit Codes, Version Baselines & Troubleshooting](references/troubleshooting.md) for sandbox exit code `8` and recovery.

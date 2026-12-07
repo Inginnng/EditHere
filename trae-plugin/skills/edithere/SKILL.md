@@ -42,10 +42,12 @@ If missing or below required version, direct the user to <https://github.com/Ing
 
 ## Commands & Single-Call Capture
 
+When the user asks to annotate any window or screen without providing an existing image, always start an AI session with `edithere-cli capture --annotate --output <new-feedback.json>`. Ask the user to select the window or area, choose **Annotate**, then click **Finish and return to AI** in the editor. Never substitute bare `capture` for this workflow.
+
 ```text
 edithere-cli windows
-edithere-cli capture --output <new.png> [--screen | --window <title> | --window-id <id>]
 edithere-cli capture --annotate --output <new-feedback.json> [--screen | --window <title> | --window-id <id>] [--page-context "Page label"] [--embed-image | --no-image] [--preview] [--timeout 1800]
+edithere-cli capture --output <new.png> [--screen | --window <title> | --window-id <id>]
 edithere-cli annotate <image-video-project-or-manifest> --output <new-feedback.json> [--page-context "Page label"] [--embed-image | --no-image] [--preview] [--timeout 1800]
 edithere-cli open <image-video-or-manifest> | edithere-cli export <input> --output <new-feedback.json> | edithere-cli status
 ```

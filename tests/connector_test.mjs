@@ -1217,23 +1217,28 @@ test('a missing MCP session directs callers to their earlier feedback path befor
   }
 });
 
-test('0.2.2 captureTargetArgs, edithere_capture, and edithere_windows validate cleanly and preserve legacy compatibility', async () => {
+test('interactive capture defaults to annotation while headless capture defaults to PNG', async () => {
   const captureTool = TOOLS.find((t) => t.name === 'edithere_capture');
   const windowsTool = TOOLS.find((t) => t.name === 'edithere_windows');
   assert.ok(captureTool);
   assert.ok(windowsTool);
   assert.deepEqual(captureTool.inputSchema.properties.source.enum, ['interactive', 'screen', 'window']);
 
-  // Legacy zero-arg edithere_capture keeps exact interactive invocation
-  assert.deepEqual(captureTargetArgs({}), { source: 'interactive', annotate: false, sourceArgs: [] });
+  assert.equal(captureTool.inputSchema.properties.annotate.default, undefined);
+  assert.deepEqual(captureTargetArgs({}), { source: 'interactive', annotate: true, sourceArgs: [] });
+  assert.deepEqual(captureTargetArgs({ source: 'interactive' }), { source: 'interactive', annotate: true, sourceArgs: [] });
+  assert.deepEqual(captureTargetArgs({ annotate: false }), { source: 'interactive', annotate: false, sourceArgs: [] });
   assert.deepEqual(captureTargetArgs({ source: 'screen' }), { source: 'screen', annotate: false, sourceArgs: ['--screen'] });
   assert.deepEqual(captureTargetArgs({ window: 'Figma' }), { source: 'window', annotate: false, sourceArgs: ['--window', 'Figma'] });
+  assert.deepEqual(captureTargetArgs({ windowId: '98765' }), { source: 'window', annotate: false, sourceArgs: ['--window-id', '98765'] });
   assert.deepEqual(captureTargetArgs({ windowId: '98765', annotate: true }), { source: 'window', annotate: true, sourceArgs: ['--window-id', '98765'] });
 
   // Conflict & missing argument checks throw -32602 before spawning CLI
   assert.throws(() => captureTargetArgs({ window: 'A', windowId: '1' }), { code: -32602 });
   assert.throws(() => captureTargetArgs({ source: 'window' }), { code: -32602 });
   assert.throws(() => captureTargetArgs({ source: 'interactive', window: 'A' }), { code: -32602 });
+  assert.throws(() => captureTargetArgs({ source: 'screen', windowId: '1' }), { code: -32602 });
+  assert.throws(() => captureTargetArgs({ annotate: 'false' }), { code: -32602 });
   assert.throws(() => captureTargetArgs({ windowId: 'not-a-number' }), { code: -32602 });
 
   // toolCall rejects annotate-only flags when annotate is false (does not spawn CLI)

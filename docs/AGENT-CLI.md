@@ -112,7 +112,9 @@ Windows 提权运行时停用两个 IPC 服务，手动界面仍可使用；Agen
 | `--help` / `--version` | 显示当前版本支持的参数 / 版本 | 否 |
 | `status` | 查询运行与文档状态，不启动 GUI | 否 |
 | `open <image-video-or-project>` | 打开图片、视频或 `.edithere` 项目（含视频项目） | 否，仅请求受理 |
-| `capture` | 唤起截图 | 否，仅请求受理 |
+| `capture --annotate --output <new.json>` | 交互截图后进入可返回 AI 的标注会话 | **是** |
+| `capture --output <new.png> --screen` | 后台抓拍无损 PNG，也可改用 `--window <title>` 或 `--window-id <id>` | 否 |
+| `capture` | 唤起普通截图 | 否，仅请求受理 |
 | `export <image-video-project-or-feedback> --output <new.json>` | 将已保存项目（含视频项目）、图片或有效反馈 JSON 转为反馈 JSON | 否 |
 | `annotate <image-video-or-project> --output <new.json>` | 打开用户标注会话并等待明确提交 | **是** |
 
@@ -123,6 +125,8 @@ Windows 提权运行时停用两个 IPC 服务，手动界面仍可使用；Agen
 输出目标文件必须**尚不存在**，父目录必须已经存在。命令不覆盖原文件；每次新会话使用独立输出路径，避免把上一次反馈当作本次结果。
 
 ## 让用户标注，再继续实现
+
+用户要求批注任意窗口或屏幕且没有提供现成图片时，优先运行 `edithere-cli capture --annotate --output <new.json>`。用户选取窗口或区域，点击「批注」，然后在编辑器点击「完成并返回 AI」。需要直接抓拍已知目标时可附加 `--screen`、`--window <title>` 或 `--window-id <id>`，三个参数互斥。裸 `capture` 不创建 AI 会话，也不会启用「完成并返回 AI」。使用 MCP 时可调用 `edithere_annotate_start({})` 或 `edithere_capture({ source: "interactive", annotate: true })`，再用同一 `sessionId` 查询反馈。
 
 下面示例在当前工作目录创建 `.edithere` 文件夹，并为这一次反馈生成唯一文件名。将输入路径替换成需要用户标注的真实图片或项目的绝对路径。
 
@@ -165,7 +169,7 @@ $Feedback = Get-Content -LiteralPath $FeedbackPath -Raw -Encoding UTF8 | Convert
 {"ok":true,"command":"annotate","schemaVersion":"feedback-minimal-4","output":"C:/work/feedback-unique.json","annotations":2,"imageIncluded":true,"imageFile":"C:/work/feedback-unique.png","previewFile":null}
 ```
 
-`open` / `capture` 的响应带 `accepted: true`，仅表示请求受理；`open` 还会返回绝对路径 `input`。常见失败响应：
+`open` 和裸 `capture` 的响应带 `accepted: true`，仅表示请求受理；`open` 还会返回绝对路径 `input`。常见失败响应：
 
 ```json
 {"ok":false,"error":{"code":"busy","message":"..."}}
@@ -173,7 +177,7 @@ $Feedback = Get-Content -LiteralPath $FeedbackPath -Raw -Encoding UTF8 | Convert
 
 | 退出码 | 含义 |
 | --- | --- |
-| `0` | 命令成功；`open` / `capture` 仅表示请求受理 |
+| `0` | 命令成功；`open` 和裸 `capture` 仅表示请求受理 |
 | `2` | 参数或通信协议错误 |
 | `3` | 应用或连接不可用 |
 | `4` | 当前状态忙 |

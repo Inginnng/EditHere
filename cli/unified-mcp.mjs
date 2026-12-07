@@ -25,6 +25,12 @@ export const SERVER_NAME = 'edithere-unified';
 export const SERVER_VERSION = APP_VERSION;
 export const PROTOCOL_VERSION = '2025-06-18';
 
+const DESKTOP_CAPTURE_PROPERTIES = {
+  source: { type: 'string', enum: ['interactive', 'screen', 'window'], description: 'Defaults to window with a window target, interactive otherwise' },
+  window: { type: 'string', description: 'Case-insensitive window title or app query' },
+  windowId: { type: 'string', description: 'Exact OS window handle/ID, mutually exclusive with window' },
+};
+
 export const UNIFIED_TOOLS = [
   {
     name: 'edithere_doctor',
@@ -57,13 +63,12 @@ export const UNIFIED_TOOLS = [
   },
   {
     name: 'edithere_capture',
-    description: 'Single-call fast screenshot capture across desktop screens, desktop windows, interactive selection, or live web pages (with optional immediate annotation session handoff).',
+    description: 'Interactive capture defaults to an annotation session with Finish and return to AI. Screen, window and web capture default to PNG output. Pass annotate to override the default and poll annotation sessions with edithere_annotate_poll.',
     inputSchema: {
       type: 'object',
       properties: {
-        source: { type: 'string', enum: ['interactive', 'screen', 'window', 'web'], default: 'interactive', description: 'Capture source target' },
-        window: { type: 'string', description: 'Case-insensitive window title or app query when source="window"' },
-        windowId: { type: 'string', description: 'Exact OS window handle/ID when source="window"' },
+        ...DESKTOP_CAPTURE_PROPERTIES,
+        source: { type: 'string', enum: ['interactive', 'screen', 'window', 'web'], description: 'Inferred from URL or window arguments, otherwise interactive' },
         url: { type: 'string', description: 'Target URL when source="web"' },
         urls: { type: 'array', items: { type: 'string' }, description: 'Multiple URLs when source="web" for concurrent warm capture' },
         viewport: { type: 'string', description: 'Web viewport WxH (default 1440x900)' },
@@ -74,7 +79,7 @@ export const UNIFIED_TOOLS = [
         waitSelector: { type: 'string', description: 'CSS selector to wait for before web capture' },
         waitMs: { type: 'number', description: 'Extra settle wait in ms (default 0)' },
         concurrency: { type: 'number', description: 'Web concurrent capture workers 1..6 (default 3)' },
-        annotate: { type: 'boolean', default: false, description: 'Open captured screenshot(s) directly in a non-blocking EditHere annotation session' },
+        annotate: { type: 'boolean', description: 'Open a non-blocking annotation session. Defaults to true for interactive capture only' },
         outputPath: { type: 'string', description: 'Optional unique output file path (.png or .json when annotate=true); auto-generated if omitted' },
         imagePath: { type: 'string', description: 'Optional intermediate PNG path when source="web" and annotate=true' },
         pageContext: { type: 'string', description: 'Optional page description attached when annotate=true' },
@@ -86,18 +91,18 @@ export const UNIFIED_TOOLS = [
   },
   {
     name: 'edithere_annotate_start',
-    description: 'Start a non-blocking EditHere annotation session for an image, video, or project manifest.',
+    description: 'Start a non-blocking session with Finish and return to AI. Omit imagePath to select a desktop window or area, or specify a desktop capture target. Use imagePath for existing media or a project manifest.',
     inputSchema: {
       type: 'object',
       properties: {
-        imagePath: { type: 'string', description: 'Absolute path to image, video, or project.json manifest.' },
+        imagePath: { type: 'string', description: 'Absolute path to existing media or project, mutually exclusive with source, window and windowId.' },
+        ...DESKTOP_CAPTURE_PROPERTIES,
         outputPath: { type: 'string', description: 'Optional absolute path for the new feedback JSON output (auto-generated if omitted).' },
         mode: { type: 'string', enum: ['auto', 'desktop', 'web'] },
         pageContext: { type: 'string' },
         timeoutSeconds: { type: 'number' },
         inboxDir: { type: 'string', description: 'Optional hot-add inbox directory for gallery sessions.' },
       },
-      required: ['imagePath'],
       additionalProperties: false,
     },
   },
@@ -151,8 +156,9 @@ export async function callUnifiedTool(name, args = {}) {
       return jsonContent(res, !res.ok);
     }
     case 'edithere_capture': {
+      const source = args.source || (args.url || args.urls ? 'web' : args.window || args.windowId ? 'window' : 'interactive');
       const res = await runFastCapture({
-        source: args.source || (args.url || args.urls ? 'web' : args.window || args.windowId ? 'window' : 'interactive'),
+        source,
         window: args.window || null,
         windowId: args.windowId || null,
         url: args.url || null,
@@ -165,7 +171,7 @@ export async function callUnifiedTool(name, args = {}) {
         waitSelector: args.waitSelector || null,
         waitMs: args.waitMs,
         concurrency: args.concurrency,
-        annotate: Boolean(args.annotate),
+        annotate: args.annotate ?? (source === 'interactive'),
         outputPath: args.outputPath || null,
         imagePath: args.imagePath || null,
         pageContext: args.pageContext || null,
@@ -175,6 +181,16 @@ export async function callUnifiedTool(name, args = {}) {
       return jsonContent(res, !res.ok);
     }
     case 'edithere_annotate_start': {
+      const hasTarget = args.source !== undefined || args.window !== undefined || args.windowId !== undefined;
+      if (args.imagePath !== undefined && hasTarget) {
+        throw Object.assign(new Error('imagePath cannot be combined with source, window or windowId.'), { rpcCode: -32602 });
+      }
+      if (args.imagePath === undefined) {
+        if (args.source !== undefined && !DESKTOP_CAPTURE_PROPERTIES.source.enum.includes(args.source)) {
+          throw Object.assign(new Error('source must be interactive, screen or window.'), { rpcCode: -32602 });
+        }
+        return callUnifiedTool('edithere_capture', { ...args, annotate: true });
+      }
       const started = startAsyncSession({
         inputPath: args.imagePath,
         outputPath: args.outputPath || null,

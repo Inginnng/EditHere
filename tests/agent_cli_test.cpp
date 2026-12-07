@@ -1324,12 +1324,19 @@ class AgentCliTests : public QObject {
         QCOMPARE(agentExitCode(agentError("capture_failed", "Blank")), 3);
 
         // Synchronous CLI option validation without starting GUI
-        auto runCliSync = [&](const QStringList &arguments) {
+        auto runCliSync = [&](const QStringList &arguments, QByteArray *output = nullptr) {
             QProcess cli;
             cli.start(cliExecutable(), arguments);
             if (!cli.waitForFinished(15000)) return -1;
+            if (output) *output = cli.readAllStandardOutput();
             return cli.exitCode();
         };
+        QByteArray help;
+        QCOMPARE(runCliSync({"--help"}, &help), 0);
+        help.replace("\r\n", "\n");
+        const auto annotateHelp = help.indexOf("  edithere-cli capture --annotate --output <new.json>");
+        QVERIFY(annotateHelp >= 0 && annotateHelp < help.indexOf("  edithere-cli capture\n"));
+        QVERIFY(help.contains("It does not create an AI session or enable Finish and return to AI."));
         QCOMPARE(runCliSync({"--version"}), 0);
         QCOMPARE(runCliSync({"windows", "--unexpected"}), 2);
         QCOMPARE(runCliSync({"capture", "--screen", "--window", "App", "--output", directory.filePath("x.png")}), 2);
