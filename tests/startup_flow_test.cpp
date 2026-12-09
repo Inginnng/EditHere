@@ -2266,6 +2266,7 @@ class StartupFlowTests : public QObject {
     void clipboardPinsCanBeToggledAndReboundWhileOpen() {
         QTemporaryDir directory;
         auto settings = quietSettings();
+        settings.language = LanguageMode::SimplifiedChinese;
         settings.launchAtLogin = launchAtLoginEnabled();
         Controller controller(nullptr, settings, directory.filePath("settings.ini"));
         auto *clipboard = QApplication::clipboard();
@@ -2319,6 +2320,7 @@ class StartupFlowTests : public QObject {
         QTemporaryDir directory;
         const auto path = directory.filePath("settings.ini");
         auto settings = quietSettings();
+        settings.language = LanguageMode::SimplifiedChinese;
         settings.launchAtLogin = launchAtLoginEnabled();
         settings.shortcuts["pinClipboard"] = QKeySequence("Ctrl+Alt+Shift+F17");
         settings.shortcuts["togglePins"] = QKeySequence("Ctrl+Alt+Shift+F18");
