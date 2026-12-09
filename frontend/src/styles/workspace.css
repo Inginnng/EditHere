@@ -720,18 +720,25 @@
   text-overflow: ellipsis;
 }
 
+.smart-block-level {
+  margin-inline-start: 0.65em;
+}
+
+.explode-guides {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+}
+
 .explode-block {
   position: absolute;
   border: 1.5px solid color-mix(in srgb, var(--accent) 34%, transparent);
   background: transparent;
   border-radius: var(--r-micro);
   cursor: move;
-  z-index: 10;
+  pointer-events: auto;
   transition: border-color 0.12s ease, background 0.12s ease, box-shadow 0.12s ease;
-}
-
-.explode-block.moved {
-  z-index: 11;
 }
 
 .explode-block.hovered {

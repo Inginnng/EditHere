@@ -809,6 +809,7 @@ QJsonArray B2Window::blocksForPage(const B2Page &page) const {
         out.append(QJsonObject{{"id", savedMovementId(page, index)},
                               {"source", rectToJson(marker.source)}, {"dest", rectToJson(marker.destination)}});
     }
+    QSet<QRect> seen;
     int idx = 0;
     for (const auto &c : cands) {
         const QRect r = c.bounds.intersected(QRect(QPoint(0, 0), imgSize));
@@ -817,14 +818,14 @@ QJsonArray B2Window::blocksForPage(const B2Page &page) const {
                 return r == marker.source.toAlignedRect();
             })) continue;
         const qint64 a = qint64(r.width()) * r.height();
-        if (a * 10 > fullArea * 9) continue; // skip near-full background frame
+        if (a * 10 > fullArea * 9 || seen.contains(r)) continue; // skip near-full background and duplicates
+        seen.insert(r);
         const QJsonObject rectObj = rectToJson(r);
         out.append(QJsonObject{
             {"id", QString("cand-%1-%2").arg(page.id).arg(++idx)},
             {"source", rectObj},
             {"dest", rectObj},
         });
-        if (idx >= 18) break;
     }
     return out;
 }
@@ -919,6 +920,7 @@ QJsonObject B2Window::buildPreferencesJson() const {
             {"id", def.id},
             {"label", def.label},
             {"global", def.global},
+            {"scope", def.scope},
             {"defaultKey", def.defaultKey.toString(QKeySequence::PortableText)},
         });
     }

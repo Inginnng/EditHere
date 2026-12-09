@@ -83,7 +83,7 @@ class SettingsDialog final : public QDialog {
     QLabel *globalShortcutNotice_;
     // Labels styled through the "settingsSection" object name cannot carry a unique
     // object name of their own, so they are kept as members to stay retranslatable.
-    QLabel *shortcutGlobalLabel_ = nullptr, *shortcutLocalLabel_ = nullptr;
+    QMap<QString, QLabel *> shortcutGroupLabels_;
     QLabel *appearanceTitle_ = nullptr, *languageTitle_ = nullptr, *toolbarTitle_ = nullptr;
     QLabel *ocrTitle_ = nullptr;
     QLabel *versionLabel_ = nullptr;

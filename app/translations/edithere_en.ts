@@ -508,16 +508,14 @@
         <translation>Global annotations cannot contain recognized text</translation>
     </message>
     <message>
-        <location filename="../model.cpp" line="239"/>
-        <location filename="../model.cpp" line="1648"/>
-        <location filename="../model.cpp" line="1730"/>
+        <location filename="../model.cpp" line="1756"/>
+        <location filename="../model.cpp" line="1838"/>
         <source>点标注超出画布</source>
         <translation>The point annotation falls outside the canvas</translation>
     </message>
     <message>
-        <location filename="../model.cpp" line="243"/>
-        <location filename="../model.cpp" line="1739"/>
-        <location filename="../model.cpp" line="1745"/>
+        <location filename="../model.cpp" line="1847"/>
+        <location filename="../model.cpp" line="1853"/>
         <source>框选超出画布</source>
         <translation>The selection falls outside the canvas</translation>
     </message>
@@ -913,14 +911,17 @@
         <translation>An image file cannot exceed 48 MB</translation>
     </message>
     <message>
+        <location filename="../model.cpp" line="136"/>
         <source>不支持或无法识别的图片格式</source>
         <translation>Unsupported or unrecognized image format.</translation>
     </message>
     <message>
+        <location filename="../model.cpp" line="137"/>
         <source>图片损坏或无法读取</source>
         <translation>The image is damaged or could not be read.</translation>
     </message>
     <message>
+        <location filename="../model.cpp" line="138"/>
         <source>图片尺寸超出限制（最多 3200 万像素，单边最多 32767 像素）</source>
         <translation>Image dimensions exceed the limit (up to 32 million pixels and 32,767 pixels per side).</translation>
     </message>
@@ -1294,10 +1295,106 @@
         <translation>Copy JSON and images</translation>
     </message>
     <message>
-        <location filename="../settings.cpp" line="118"/>
-        <location filename="../settings.cpp" line="135"/>
+        <location filename="../settings.cpp" line="117"/>
+        <location filename="../settings.cpp" line="126"/>
+        <location filename="../settings.cpp" line="143"/>
+        <location filename="../settings.cpp" line="178"/>
         <source>保存图片</source>
         <translation>Save image</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="113"/>
+        <source>贴图（剪贴板）</source>
+        <translation>Pin clipboard image</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="114"/>
+        <source>隐藏 / 显示所有贴图</source>
+        <translation>Hide / show all pinned images</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="115"/>
+        <location filename="../settings.cpp" line="136"/>
+        <source>贴图</source>
+        <translation>Pin to screen</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="116"/>
+        <location filename="../settings.cpp" line="125"/>
+        <source>复制图像</source>
+        <translation>Copy image</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="118"/>
+        <location filename="../settings.cpp" line="127"/>
+        <source>批注</source>
+        <translation>Annotate</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="119"/>
+        <location filename="../settings.cpp" line="128"/>
+        <source>文字识别</source>
+        <translation>Text recognition</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="120"/>
+        <source>取色</source>
+        <translation>Pick a colour</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="121"/>
+        <source>长截图</source>
+        <translation>Scrolling capture</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="122"/>
+        <source>画笔</source>
+        <translation>Brush</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="123"/>
+        <source>马赛克</source>
+        <translation>Mosaic</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="124"/>
+        <source>撤销绘制</source>
+        <translation>Undo markup</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="129"/>
+        <source>向左旋转 90°</source>
+        <translation>Turn left 90°</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="130"/>
+        <source>向右旋转 90°</source>
+        <translation>Turn right 90°</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="131"/>
+        <source>水平翻转</source>
+        <translation>Flip horizontally</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="132"/>
+        <source>垂直翻转</source>
+        <translation>Flip vertically</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="133"/>
+        <source>切换阴影</source>
+        <translation>Toggle shadow</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="134"/>
+        <source>适应屏幕</source>
+        <translation>Fit to screen</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="135"/>
+        <source>关闭贴图</source>
+        <translation>Close pinned image</translation>
     </message>
     <message>
         <location filename="../settings.cpp" line="119"/>
@@ -2180,42 +2277,52 @@
         <translation>Invalid page favorite format</translation>
     </message>
     <message>
+        <location filename="../model.cpp" line="292"/>
         <source>关联移动区域无效。</source>
         <translation>Invalid movement bounds.</translation>
     </message>
     <message>
+        <location filename="../model.cpp" line="280"/>
         <source>同一页有重复的批注编号。</source>
         <translation>Duplicate annotation ID on this page.</translation>
     </message>
     <message>
+        <location filename="../imageset.cpp" line="57"/>
         <source>图集批注文字超过 10000 个 UTF-16 码元。</source>
         <translation>Image-set note text exceeds 10000 UTF-16 code units.</translation>
     </message>
     <message>
+        <location filename="../imageset.cpp" line="55"/>
         <source>图集最多允许 1000 条批注。</source>
         <translation>An image set can have at most 1000 notes.</translation>
     </message>
     <message>
+        <location filename="../model.cpp" line="283"/>
         <source>批注文字超过 10000 个 UTF-16 码元。</source>
         <translation>Annotation text exceeds 10000 UTF-16 code units.</translation>
     </message>
     <message>
+        <location filename="../model.cpp" line="301"/>
         <source>框选为空或超出画布。</source>
         <translation>Region is empty or outside the canvas.</translation>
     </message>
     <message>
+        <location filename="../model.cpp" line="297"/>
         <source>点标注超出画布。</source>
         <translation>Point is outside the canvas.</translation>
     </message>
     <message>
+        <location filename="../model.cpp" line="278"/>
         <source>缺少批注编号。</source>
         <translation>Missing annotation ID.</translation>
     </message>
     <message>
+        <location filename="../imageset.cpp" line="59"/>
         <source>请填写图集批注文字。</source>
         <translation>Enter image-set note text.</translation>
     </message>
     <message>
+        <location filename="../model.cpp" line="285"/>
         <source>请填写批注文字。</source>
         <translation>Enter annotation text.</translation>
     </message>
@@ -2924,7 +3031,8 @@
 Cancel this session and return?</translation>
     </message>
     <message>
-        <location filename="../b2window.cpp" line="510"/>
+        <location filename="../b2window.cpp" line="570"/>
+        <location filename="../b2window.cpp" line="1706"/>
         <source>无法读取图片或项目文件</source>
         <translation>Could not read image or project file</translation>
     </message>
@@ -3025,7 +3133,8 @@ Cancel this session and return?</translation>
         <translation>Invalid image data.</translation>
     </message>
     <message>
-        <location filename="../b2window.cpp" line="1749"/>
+        <location filename="../b2window.cpp" line="2130"/>
+        <location filename="../b2window.cpp" line="2143"/>
         <source>未找到对应页面。</source>
         <translation>Matching page not found.</translation>
     </message>
@@ -3193,10 +3302,12 @@ Cancel this session and return?</translation>
         <translation>The save confirmation for this project is already in progress. Please wait.</translation>
     </message>
     <message>
+        <location filename="../b2window.cpp" line="1797"/>
         <source>JSON 文件 (*.json);;全部文件 (*.*)</source>
         <translation>JSON files (*.json);;All files (*.*)</translation>
     </message>
     <message>
+        <location filename="../b2window.cpp" line="1817"/>
         <source>这个路径用于保存 AI 反馈，请将草稿另存为其他文件。</source>
         <translation>Choose a different file for the draft. This path is reserved for AI feedback.</translation>
     </message>
@@ -3273,22 +3384,19 @@ Cancel this session and return?</translation>
     </message>
     <message>
         <location filename="../capturetoolbar.cpp" line="414"/>
-        <location filename="../capturetoolbar.cpp" line="499"/>
-        <location filename="../capturetoolbar.cpp" line="1830"/>
+        <location filename="../capturetoolbar.cpp" line="506"/>
         <source>复制图像</source>
         <translation>Copy image</translation>
     </message>
     <message>
         <location filename="../capturetoolbar.cpp" line="413"/>
-        <location filename="../capturetoolbar.cpp" line="503"/>
-        <location filename="../capturetoolbar.cpp" line="1831"/>
+        <location filename="../capturetoolbar.cpp" line="510"/>
         <source>保存图片</source>
         <translation>Save image</translation>
     </message>
     <message>
         <location filename="../capturetoolbar.cpp" line="408"/>
-        <location filename="../capturetoolbar.cpp" line="505"/>
-        <location filename="../capturetoolbar.cpp" line="1833"/>
+        <location filename="../capturetoolbar.cpp" line="512"/>
         <source>文字识别</source>
         <translation>Text recognition</translation>
     </message>
@@ -3328,15 +3436,9 @@ Cancel this session and return?</translation>
     </message>
     <message>
         <location filename="../capturetoolbar.cpp" line="412"/>
-        <location filename="../capturetoolbar.cpp" line="501"/>
-        <location filename="../capturetoolbar.cpp" line="1832"/>
+        <location filename="../capturetoolbar.cpp" line="508"/>
         <source>贴图</source>
         <translation>Pin to screen</translation>
-    </message>
-    <message>
-        <location filename="../capturetoolbar.cpp" line="1834"/>
-        <source>取色</source>
-        <translation>Pick a colour</translation>
     </message>
     <message>
         <location filename="../capturetoolbar.cpp" line="546"/>
@@ -3408,11 +3510,6 @@ Cancel this session and return?</translation>
         <translation>Grow 1 px outwards</translation>
     </message>
     <message>
-        <location filename="../capturetoolbar.cpp" line="1843"/>
-        <source>移动选区 1 px</source>
-        <translation>Move the region 1 px</translation>
-    </message>
-    <message>
         <location filename="../capturetoolbar.cpp" line="1790"/>
         <source>截图历史</source>
         <translation>Capture history</translation>
@@ -3448,21 +3545,14 @@ Cancel this session and return?</translation>
         <translation>Restore last region</translation>
     </message>
     <message>
+        <location filename="../capturetoolbar.cpp" line="1849"/>
+        <source>移动指针 1 px</source>
+        <translation>Move pointer by 1 px</translation>
+    </message>
+    <message>
         <location filename="../capturetoolbar.cpp" line="1844"/>
         <source>取消</source>
         <translation>Cancel</translation>
-    </message>
-    <message>
-        <location filename="../capturetoolbar.cpp" line="401"/>
-        <location filename="../capturetoolbar.cpp" line="511"/>
-        <source>画笔（B）</source>
-        <translation>Brush (B)</translation>
-    </message>
-    <message>
-        <location filename="../capturetoolbar.cpp" line="402"/>
-        <location filename="../capturetoolbar.cpp" line="513"/>
-        <source>马赛克（M）</source>
-        <translation>Mosaic (M)</translation>
     </message>
     <message>
         <location filename="../capturetoolbar.cpp" line="405"/>
@@ -3471,19 +3561,14 @@ Cancel this session and return?</translation>
         <translation>Markup settings</translation>
     </message>
     <message>
-        <location filename="../capturetoolbar.cpp" line="406"/>
-        <location filename="../capturetoolbar.cpp" line="517"/>
-        <source>撤销绘制（Ctrl+Z）</source>
-        <translation>Undo markup (Ctrl+Z)</translation>
-    </message>
-    <message>
         <location filename="../capturetoolbar.cpp" line="631"/>
         <source>撤销绘制后可开始长截图</source>
         <translation>Undo the markup to start a scrolling capture</translation>
     </message>
     <message>
-        <location filename="../capturetoolbar.cpp" line="1754"/>
-        <location filename="../capturetoolbar.cpp" line="1835"/>
+        <location filename="../capturetoolbar.cpp" line="401"/>
+        <location filename="../capturetoolbar.cpp" line="518"/>
+        <location filename="../capturetoolbar.cpp" line="1762"/>
         <source>画笔</source>
         <translation>Brush</translation>
     </message>
@@ -3548,12 +3633,14 @@ Cancel this session and return?</translation>
         <translation>Strength</translation>
     </message>
     <message>
-        <location filename="../capturetoolbar.cpp" line="1836"/>
+        <location filename="../capturetoolbar.cpp" line="402"/>
+        <location filename="../capturetoolbar.cpp" line="520"/>
         <source>马赛克</source>
         <translation>Mosaic</translation>
     </message>
     <message>
-        <location filename="../capturetoolbar.cpp" line="1837"/>
+        <location filename="../capturetoolbar.cpp" line="406"/>
+        <location filename="../capturetoolbar.cpp" line="524"/>
         <source>撤销绘制</source>
         <translation>Undo markup</translation>
     </message>
@@ -3591,21 +3678,29 @@ Cancel this session and return?</translation>
         <translation>The settings could not be saved: </translation>
     </message>
     <message>
-        <location filename="../controller.cpp" line="184"/>
-        <source>截图快捷键未能注册，请右键托盘打开设置修改。</source>
-        <translation>The screenshot shortcut could not be registered. Right-click the tray icon to open Settings and change it.</translation>
-    </message>
-    <message>
         <location filename="../controller.cpp" line="322"/>
         <source>打开图片或项目</source>
         <translation>Open image or project</translation>
     </message>
     <message>
-        <location filename="../controller.cpp" line="321"/>
-        <location filename="../controller.cpp" line="333"/>
-        <location filename="../controller.cpp" line="334"/>
+        <location filename="../controller.cpp" line="332"/>
         <source>新建批注（空窗口）</source>
         <translation>New annotation (empty window)</translation>
+    </message>
+    <message>
+        <location filename="../controller.cpp" line="194"/>
+        <source>“%1”快捷键未能注册，请右键托盘打开设置修改。</source>
+        <translation>Could not register the “%1” shortcut. Open Settings from the tray menu to change it.</translation>
+    </message>
+    <message>
+        <location filename="../controller.cpp" line="333"/>
+        <source>贴图（剪贴板）</source>
+        <translation>Pin clipboard image</translation>
+    </message>
+    <message>
+        <location filename="../controller.cpp" line="334"/>
+        <source>隐藏 / 显示所有贴图</source>
+        <translation>Hide / show all pinned images</translation>
     </message>
     <message>
         <location filename="../controller.cpp" line="323"/>
@@ -3628,7 +3723,6 @@ Cancel this session and return?</translation>
         <translation>Quit</translation>
     </message>
     <message>
-        <location filename="../controller.cpp" line="320"/>
         <location filename="../controller.cpp" line="331"/>
         <source>截图</source>
         <translation>Screenshot</translation>
@@ -3644,28 +3738,11 @@ Cancel this session and return?</translation>
         <translation>Could not load the interface language. Please reinstall EditHere.</translation>
     </message>
     <message>
-        <location filename="../controller.cpp" line="424"/>
-        <source>截图快捷键无法注册，请更换组合键。</source>
-        <translation>The screenshot shortcut cannot be registered. Choose a different combination.</translation>
-    </message>
-    <message>
-        <location filename="../controller.cpp" line="404"/>
-        <source>
-原快捷键未能恢复，请重新设置截图快捷键。</source>
-        <translation>
-The original shortcut could not be restored. Set the screenshot shortcut again.</translation>
-    </message>
-    <message>
         <location filename="../controller.cpp" line="398"/>
         <source>
 开机自启未能恢复：</source>
         <translation>
 Launch at login could not be restored: </translation>
-    </message>
-    <message>
-        <location filename="../controller.cpp" line="517"/>
-        <source>截图快捷键未能恢复，请在设置中更换组合键。</source>
-        <translation>The screenshot shortcut could not be restored. Choose a different combination in Settings.</translation>
     </message>
     <message>
         <location filename="../controller.cpp" line="529"/>
@@ -3712,33 +3789,6 @@ Launch at login could not be restored: </translation>
         <location filename="../controller.cpp" line="1067"/>
         <source>找不到选区下可滚动的窗口，请重试。</source>
         <translation>Cannot find a scrolling window beneath the selection. Try again.</translation>
-    </message>
-    <message>
-        <location filename="../controller.cpp" line="188"/>
-        <source>新建批注快捷键未能注册，请右键托盘打开设置修改。</source>
-        <translation>The new annotation shortcut could not be registered. Right-click the tray icon to open Settings and change it.</translation>
-    </message>
-    <message>
-        <location filename="../controller.cpp" line="406"/>
-        <source>
-原快捷键未能恢复，请重新设置新建批注快捷键。</source>
-        <translation>
-The previous shortcut could not be restored. Please set the new annotation shortcut again.</translation>
-    </message>
-    <message>
-        <location filename="../controller.cpp" line="427"/>
-        <source>新建批注快捷键无法注册，请更换组合键。</source>
-        <translation>The new annotation shortcut could not be registered. Please choose another key combination.</translation>
-    </message>
-    <message>
-        <location filename="../controller.cpp" line="428"/>
-        <source>新建批注（空窗口）：</source>
-        <translation>New annotation (empty window): </translation>
-    </message>
-    <message>
-        <location filename="../controller.cpp" line="522"/>
-        <source>新建批注快捷键未能恢复，请在设置中更换组合键。</source>
-        <translation>The new annotation shortcut could not be restored. Choose another key combination in Settings.</translation>
     </message>
     <message>
         <location filename="../controller.cpp" line="582"/>
@@ -3913,6 +3963,11 @@ Scroll back a little; stitching continues once it lines up.</translation>
         <translation>Could not open the earlier capture</translation>
     </message>
     <message>
+        <location filename="../controller.cpp" line="1869"/>
+        <source>剪贴板中没有图片。</source>
+        <translation>The clipboard does not contain an image.</translation>
+    </message>
+    <message>
         <location filename="../controller.cpp" line="1843"/>
         <source>置顶图片</source>
         <translation>Pinned picture</translation>
@@ -3937,6 +3992,17 @@ Scroll back a little; stitching continues once it lines up.</translation>
         <location filename="../controller.cpp" line="1867"/>
         <source>已保存 %1</source>
         <translation>Saved %1</translation>
+    </message>
+    <message>
+        <location filename="../controller.cpp" line="422"/>
+        <location filename="../controller.cpp" line="541"/>
+        <source>“%1”快捷键未能恢复，请在设置中更换组合键。</source>
+        <translation>Could not restore the “%1” shortcut. Choose another key combination in Settings.</translation>
+    </message>
+    <message>
+        <location filename="../controller.cpp" line="444"/>
+        <source>“%1”快捷键无法注册，请更换组合键。</source>
+        <translation>Could not register the “%1” shortcut. Choose another key combination.</translation>
     </message>
     <message>
         <location filename="../controller.cpp" line="1526"/>
@@ -4412,12 +4478,14 @@ Scroll back a little; stitching continues once it lines up.</translation>
         <translation>&lt;h3&gt;1. JSON text is truncated and JSON files cannot be sent?&lt;/h3&gt;&lt;p&gt;Choose “Exclude original image” inside the “Copy JSON content” button, copy the JSON text, and upload the original image to the Agent separately.&lt;/p&gt;&lt;h3&gt;2. What if only chat messages are supported?&lt;/h3&gt;&lt;p&gt;You can try sending JSON text without the original image. Its effectiveness cannot be confirmed without the image.&lt;/p&gt;&lt;h3&gt;3. What if the AI does not recognize the original image?&lt;/h3&gt;&lt;p&gt;Add “Refer to the image information in the JSON file…” to your prompt. If it still fails, use the first method.&lt;/p&gt;&lt;h3&gt;4. Only JSON is pasted, without the image?&lt;/h3&gt;&lt;p&gt;Some clients accept only one attachment from a file list. Paste “Copy JSON text” first, then use “Copy annotated image” (Ctrl+C) to paste a PNG separately. If the button is hidden, open it from the bottom “More” menu. For image sets and videos, copy the needed pages or frames individually, or save images and drag them into the client.&lt;/p&gt;</translation>
     </message>
     <message>
-        <location filename="../editor.cpp" line="2708"/>
+        <location filename="../b2window.cpp" line="1693"/>
+        <location filename="../editor.cpp" line="2715"/>
         <source>打开图片、视频或项目</source>
         <translation>Open image, video, or project</translation>
     </message>
     <message>
-        <location filename="../editor.cpp" line="2709"/>
+        <location filename="../b2window.cpp" line="1694"/>
+        <location filename="../editor.cpp" line="2716"/>
         <source>图片、视频或项目 (*.png *.jpg *.jpeg *.webp *.bmp *.mp4 *.mov *.mkv *.webm *.avi *.m4v *.json *.edithere);;所有文件 (*)</source>
         <translation>Images, videos, or projects (*.png *.jpg *.jpeg *.webp *.bmp *.mp4 *.mov *.mkv *.webm *.avi *.m4v *.json *.edithere);;All files (*)</translation>
     </message>
@@ -5127,9 +5195,59 @@ Scroll back a little; stitching continues once it lines up.</translation>
         <translation>Move to pick color · C copy · Shift cycle format · Esc exit picker</translation>
     </message>
     <message>
-        <location filename="../overlay.cpp" line="477"/>
-        <source>拖动移动选区 · 8 锚点缩放 · 双击或 Ctrl+C 复制 · 回车批注 · C 取色 · Esc 取消</source>
-        <translation>Drag to move · 8 handles resize · Double-click or Ctrl+C copy · Enter annotate · C pick color · Esc cancel</translation>
+        <location filename="../overlay.cpp" line="487"/>
+        <source>在选区内拖动画笔</source>
+        <translation>Drag inside the selection to draw</translation>
+    </message>
+    <message>
+        <location filename="../overlay.cpp" line="487"/>
+        <source>在选区内拖出马赛克区域</source>
+        <translation>Drag inside the selection to pixelate an area</translation>
+    </message>
+    <message>
+        <location filename="../overlay.cpp" line="488"/>
+        <source>撤销绘制</source>
+        <translation>Undo markup</translation>
+    </message>
+    <message>
+        <location filename="../overlay.cpp" line="489"/>
+        <source>Esc 退出画笔</source>
+        <translation>Esc to exit brush mode</translation>
+    </message>
+    <message>
+        <location filename="../overlay.cpp" line="489"/>
+        <source>Esc 退出马赛克</source>
+        <translation>Esc to exit mosaic mode</translation>
+    </message>
+    <message>
+        <location filename="../overlay.cpp" line="491"/>
+        <source>拖动移动选区 · 8 锚点缩放 · 双击复制</source>
+        <translation>Drag to move · Resize with 8 handles · Double-click to copy</translation>
+    </message>
+    <message>
+        <location filename="../overlay.cpp" line="492"/>
+        <source>复制图像</source>
+        <translation>Copy image</translation>
+    </message>
+    <message>
+        <location filename="../overlay.cpp" line="493"/>
+        <source>批注</source>
+        <translation>Annotate</translation>
+    </message>
+    <message>
+        <location filename="../overlay.cpp" line="494"/>
+        <source>贴图</source>
+        <translation>Pin to screen</translation>
+    </message>
+    <message>
+        <location filename="../overlay.cpp" line="495"/>
+        <source>取色</source>
+        <translation>Pick a colour</translation>
+    </message>
+    <message>
+        <location filename="../overlay.cpp" line="496"/>
+        <source>Esc 取消</source>
+        <translation>Esc to cancel</translation>
     </message>
     <message>
         <location filename="../overlay.cpp" line="486"/>
@@ -5152,16 +5270,6 @@ Scroll back a little; stitching continues once it lines up.</translation>
         <translation>%1  ·  %2 / %3  ·  Scroll ↑ bigger ↓ smaller</translation>
     </message>
     <message>
-        <location filename="../overlay.cpp" line="474"/>
-        <source>在选区内拖动画笔 · Ctrl+Z 撤销 · Esc 退出画笔</source>
-        <translation>Draw inside the selection · Ctrl+Z undo · Esc exit brush</translation>
-    </message>
-    <message>
-        <location filename="../overlay.cpp" line="476"/>
-        <source>在选区内拖出马赛克区域 · Ctrl+Z 撤销 · Esc 退出马赛克</source>
-        <translation>Drag a mosaic area · Ctrl+Z undo · Esc exit mosaic</translation>
-    </message>
-    <message>
         <location filename="../overlay.cpp" line="480"/>
         <source>松开鼠标完成选区 · Esc 取消</source>
         <translation>Release to select · Esc cancel</translation>
@@ -5180,9 +5288,15 @@ Scroll back a little; stitching continues once it lines up.</translation>
         <translation>Annotate</translation>
     </message>
     <message>
-        <location filename="../pinnedimagewindow.cpp" line="436"/>
+        <location filename="../pinnedimagewindow.cpp" line="68"/>
+        <location filename="../pinnedimagewindow.cpp" line="470"/>
         <source>复制图像</source>
         <translation>Copy image</translation>
+    </message>
+    <message>
+        <location filename="../pinnedimagewindow.cpp" line="66"/>
+        <source>拖动移动 · 拖边缘缩放 · 滚轮缩放 · Ctrl+滚轮调节透明度 · 双击关闭 · 右键更多选项</source>
+        <translation>Drag to move · Resize at edges · Scroll to zoom · Ctrl+scroll adjusts opacity · Double-click to close · Right-click for more options</translation>
     </message>
     <message>
         <location filename="../pinnedimagewindow.cpp" line="438"/>
@@ -5250,12 +5364,8 @@ Scroll back a little; stitching continues once it lines up.</translation>
         <translation>Transparency</translation>
     </message>
     <message>
-        <location filename="../pinnedimagewindow.cpp" line="61"/>
-        <source>拖动移动 · 拖边缘缩放 · 滚轮缩放 · 双击关闭 · Ctrl+C 复制 · 右键更多选项 · Esc 关闭</source>
-        <translation>Drag to move · Drag an edge to resize · Scroll to zoom · Double click to close · Ctrl+C copies · Right click for more · Esc closes</translation>
-    </message>
-    <message>
-        <location filename="../pinnedimagewindow.cpp" line="478"/>
+        <location filename="../pinnedimagewindow.cpp" line="70"/>
+        <location filename="../pinnedimagewindow.cpp" line="513"/>
         <source>关闭</source>
         <translation>Close</translation>
     </message>
@@ -5591,6 +5701,16 @@ If EditHere helps you, a star on GitHub matters a lot to me. Or just tell me abo
         <location filename="../settingsdialog.cpp" line="700"/>
         <source>全局快捷键</source>
         <translation>Global shortcuts</translation>
+    </message>
+    <message>
+        <location filename="../settingsdialog.cpp" line="692"/>
+        <source>截图界面快捷键</source>
+        <translation>Capture shortcuts</translation>
+    </message>
+    <message>
+        <location filename="../settingsdialog.cpp" line="693"/>
+        <source>贴图窗口快捷键</source>
+        <translation>Pinned image shortcuts</translation>
     </message>
     <message>
         <location filename="../settingsdialog.cpp" line="702"/>

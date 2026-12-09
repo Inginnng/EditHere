@@ -26,6 +26,7 @@ class Overlay final : public QWidget {
   public:
     explicit Overlay(ScreenFrame frame, QWidget *parent = nullptr);
     ~Overlay() override;
+    void setShortcuts(const QMap<QString, QKeySequence> &shortcuts);
     const ScreenFrame &frame() const {
         return frame_;
     }
@@ -160,6 +161,7 @@ class Overlay final : public QWidget {
     // press at this point will do before the button is held.
     void updateCursor();
     ScreenFrame frame_;
+    QMap<QString, QKeySequence> shortcuts_ = defaultSettings().shortcuts;
     // The screen this window was handed, kept because browsing the history replaces the
     // picture and something has to hand the screen back afterwards.
     ScreenFrame liveFrame_;

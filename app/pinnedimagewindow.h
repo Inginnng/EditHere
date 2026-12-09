@@ -1,5 +1,5 @@
 #pragma once
-#include "capturesession.h"
+#include "settings.h"
 #include <QImage>
 #include <QMenu>
 #include <QRect>
@@ -20,6 +20,7 @@ class PinnedImageWindow final : public QWidget {
     // the middle of the screen. An empty rectangle means "no opinion", which is what
     // the editor's pin action has, and that one is centred on the screen.
     explicit PinnedImageWindow(QImage image, QRect placement = {}, QWidget *parent = nullptr);
+    void setShortcuts(const QMap<QString, QKeySequence> &shortcuts);
     const QImage &image() const {
         return image_;
     }
@@ -98,6 +99,7 @@ class PinnedImageWindow final : public QWidget {
     void changeEvent(QEvent *) override;
 
   private:
+    QMap<QString, QKeySequence> shortcuts_ = defaultSettings().shortcuts;
     void setZoom(qreal zoom);
     void setTransparency(qreal transparency);
     // Puts the picture back together from the undecorated one and the style, then

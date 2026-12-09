@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include "capturesession.h"
 #include "editor.h"
 #include "ocr.h"
@@ -77,7 +78,16 @@ class Controller final : public QObject {
     void completeCapture(Overlay *source, QRect pixels, QVector<Candidate> candidates);
     void completeCapture(const ScreenFrame &frame, QRect pixels, QVector<Candidate> candidates,
                          QImage picture = {});
+    struct GlobalShortcutBinding {
+        const char *id;
+        QString label;
+        GlobalShortcut *shortcut;
+        QAction *action;
+    };
+    std::array<GlobalShortcutBinding, 4> globalShortcuts();
     void updateTrayShortcut();
+    void pinClipboard();
+    void togglePins();
     void scheduleStartupUpdate();
     void startupUpdateFinished(const UpdateChecker::Result &result);
     void presentStartupUpdate();
@@ -183,12 +193,15 @@ class Controller final : public QObject {
     // already on disk gets annotated: drop it on the window rather than screenshot it
     // again.
     QAction *annotateAction_ = nullptr;
+    QAction *pinClipboardAction_ = nullptr, *togglePinsAction_ = nullptr;
     QAction *accessibilityAction_ = nullptr;
     QAction *settingsAction_ = nullptr, *updatesAction_ = nullptr, *quitAction_ = nullptr;
     Editor editor_;
     QSystemTrayIcon tray_;
     GlobalShortcut shortcut_;
     GlobalShortcut annotateShortcut_;
+    GlobalShortcut pinClipboardShortcut_;
+    GlobalShortcut togglePinsShortcut_;
     QVector<Overlay *> overlays_;
     QString agentSessionId_, agentOutput_;
     FeedbackExportOptions agentExportOptions_;

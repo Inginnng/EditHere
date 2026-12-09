@@ -120,10 +120,13 @@ export interface ProviderConfig {
   saved: boolean;
 }
 
+export type ShortcutScope = 'global' | 'capture' | 'pin' | 'workspace';
+
 export interface ShortcutDefinitionItem {
   id: string;
   label: string;
   global: boolean;
+  scope: ShortcutScope;
   defaultKey: string;
 }
 

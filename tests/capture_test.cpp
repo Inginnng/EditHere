@@ -1066,6 +1066,50 @@ class CaptureTests : public QObject {
     }
     // REG-072: the pin was the one place a captured picture could not be handed to the
     // editor from. Annotating is the reason the program exists, so it leads the menu.
+    void pinKeysAndWheelUseIndependentControls() {
+        QImage image(80, 60, QImage::Format_ARGB32);
+        image.fill(Qt::white);
+        image.setPixelColor(0, 0, Qt::red);
+        PinnedImageWindow window(image, QRect(100, 100, 80, 60));
+        window.show();
+        auto shortcuts = defaultSettings().shortcuts;
+        shortcuts["pinCopy"] = QKeySequence("F6");
+        shortcuts["pinSave"] = {};
+        window.setShortcuts(shortcuts);
+
+        QSignalSpy copied(&window, &PinnedImageWindow::copyRequested);
+        QSignalSpy saved(&window, &PinnedImageWindow::saveRequested);
+        QTest::keyClick(&window, Qt::Key_C, Qt::ControlModifier);
+        QTest::keyClick(&window, Qt::Key_S, Qt::ControlModifier);
+        QCOMPARE(copied.count(), 0);
+        QCOMPARE(saved.count(), 0);
+        QTest::keyClick(&window, Qt::Key_F6);
+        QCOMPARE(copied.count(), 1);
+        const std::unique_ptr<QMenu> menu(window.createContextMenu());
+        QCOMPARE(actionCalled(menu.get(), QStringLiteral("复制图像"))->shortcut(), QKeySequence("F6"));
+        QVERIFY(actionCalled(menu.get(), QStringLiteral("保存图片"))->shortcut().isEmpty());
+
+        QTest::keyClick(&window, Qt::Key_2);
+        QCOMPARE(window.image().size(), QSize(60, 80));
+        const auto rotated = window.image();
+        QTest::keyClick(&window, Qt::Key_3);
+        QCOMPARE(window.image(), rotated.mirrored(true, false));
+        const auto size = window.size();
+        const auto scroll = [&](int delta, Qt::KeyboardModifiers modifiers) {
+            QWheelEvent event(QPointF(20, 20), window.mapToGlobal(QPoint(20, 20)), {}, QPoint(0, delta),
+                              Qt::NoButton, modifiers, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(&window, &event);
+        };
+        scroll(-120, Qt::ControlModifier);
+        QCOMPARE(window.size(), size);
+        QVERIFY(qAbs(window.windowOpacity() - 0.95) < 0.01);
+        scroll(-3600, Qt::ControlModifier);
+        QVERIFY(qAbs(window.windowOpacity() - 0.1) < 0.01);
+        scroll(120, Qt::NoModifier);
+        QVERIFY(window.width() > size.width());
+        QVERIFY(qAbs(window.windowOpacity() - 0.1) < 0.01);
+    }
+
     void aPinnedPictureCanAlwaysBeAnnotated() {
         QImage picture(40, 30, QImage::Format_ARGB32);
         picture.fill(Qt::blue);

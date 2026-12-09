@@ -285,8 +285,12 @@ export default function SettingsView({
   const trayLabel = (id: string) =>
     preferences.trayActions.find((a) => a.id === id)?.label ?? id;
 
-  const globalShortcuts = preferences.shortcutDefinitions.filter((d) => d.global);
-  const localShortcuts = preferences.shortcutDefinitions.filter((d) => !d.global);
+  const shortcutGroups = [
+    { scope: 'global', title: t("settings.globalShortcuts") },
+    { scope: 'capture', title: t("settings.captureShortcuts") },
+    { scope: 'pin', title: t("settings.pinShortcuts") },
+    { scope: 'workspace', title: t("settings.inAppShortcuts") },
+  ] as const;
 
   return (
     <div className="page-container">
@@ -546,14 +550,13 @@ export default function SettingsView({
 
           {shortcutError && <div className="settings-error-banner">{shortcutError}</div>}
 
-          {[
-            { title: t("settings.globalShortcuts"), list: globalShortcuts },
-            { title: t("settings.inAppShortcuts"), list: localShortcuts },
-          ].map((group) => (
-            <section key={group.title} className="settings-group" style={group.title === t("settings.globalShortcuts") ? { marginTop: 0 } : undefined}>
-              <h2>{group.title}</h2>
+          {shortcutGroups.map(({ scope, title }) => (
+            <section key={scope} className="settings-group" style={scope === 'global' ? { marginTop: 0 } : undefined}>
+              <h2>{title}</h2>
               <div className="settings-card-stack">
-                {group.list.map((def) => {
+                {preferences.shortcutDefinitions
+                  .filter((def) => (def.scope ?? (def.global ? 'global' : 'workspace')) === scope)
+                  .map((def) => {
                   const val = preferences.shortcuts[def.id] ?? '';
                   const recording = recordingId === def.id;
                   return (
@@ -572,7 +575,8 @@ export default function SettingsView({
                             if (!recording) return;
                             e.preventDefault();
                             e.stopPropagation();
-                            if (e.key === 'Escape' && def.id !== 'close') {
+                            if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey &&
+                                def.id !== 'close' && def.id !== 'pinClose') {
                               setRecordingId(null);
                               return;
                             }

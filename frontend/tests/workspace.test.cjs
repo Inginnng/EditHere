@@ -2,12 +2,28 @@
 const assert = require('node:assert/strict');
 const { readFile } = require('node:fs/promises');
 const { createServer } = require('node:http');
+const { buildSync } = require('esbuild');
 const path = require('node:path');
 const test = require('node:test');
 const { chromium } = require(process.env.EDITHERE_PLAYWRIGHT_MODULE || 'playwright-core');
 
 const dist = path.resolve(__dirname, '../dist');
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
+
+test('rectangle mapping stays finite for an empty source dimension', () => {
+  const result = buildSync({
+    entryPoints: [path.resolve(__dirname, '../src/utils/workspaceGeometry.ts')],
+    bundle: true, write: false, platform: 'node', format: 'cjs',
+  });
+  const sandbox = { exports: {} };
+  new Function('exports', 'module', result.outputFiles[0].text)(sandbox.exports, sandbox);
+  const { mapRectBetween } = sandbox.exports;
+  const to = { x1: 100, y1: 30, x2: 200, y2: 110 };
+  const vertical = { x1: 20, y1: 10, x2: 20, y2: 30 };
+  const horizontal = { x1: 20, y1: 10, x2: 40, y2: 10 };
+  assert.deepEqual(mapRectBetween(vertical, vertical, to), { ...to, x2: to.x1 });
+  assert.deepEqual(mapRectBetween(horizontal, horizontal, to), { ...to, y2: to.y1 });
+});
 
 test('B2 workbench imports images, shares export choices, and keeps its loupe clear', async (t) => {
   const server = createServer(async (req, res) => {
@@ -89,7 +105,18 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
       if (location.search === '?explode-nested') {
         firstPage.blocks[0].dest = { x1: 300, y1: 100, x2: 400, y2: 180 };
         const inner = { x1: 120, y1: 120, x2: 160, y2: 152 };
-        firstPage.blocks.push({ id: 'inner', source: inner, dest: inner });
+        const middle = { x1: 110, y1: 110, x2: 180, y2: 164 };
+        firstPage.blocks.push({ id: 'inner', source: inner, dest: inner }, { id: 'middle', source: middle, dest: middle });
+      }
+      if (location.search === '?explode-dense') {
+        const block = (id, x1, y1, x2, y2) => ({ id, source: { x1, y1, x2, y2 }, dest: { x1, y1, x2, y2 } });
+        firstPage.blocks = Array.from({ length: 240 }, (_, i) => {
+          const x = 30 + (i % 40) * 20;
+          const y = 260 + Math.floor(i / 40) * 25;
+          return block('item-' + i, x, y, x + 17, y + 17);
+        });
+        firstPage.blocks.push(block('small', 130, 120, 160, 145), block('medium', 100, 95, 230, 190),
+          block('large', 45, 55, 450, 240));
       }
       if (location.search === '?explode-geometry') {
         const dest = { x1: 320.25, y1: 100.5, x2: 420.25, y2: 180.5 };
@@ -118,6 +145,7 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     const messages = [];
     let activePageId = firstPage.id;
     let workspaceGeneration = 1;
+    let shortcutBindings;
     let providerId = 'openai';
     let systemPrompt = '';
     const providers = ['openai', 'claude'].map((id) => ({
@@ -159,6 +187,7 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
         const preferences = () => ({
           language: 'en',
           workspaceExportAction: localStorage.getItem('test-default') || 'annotated',
+          shortcuts: shortcutBindings,
         });
         const reply = (data) => queueMicrotask(() => send({ type: 'rpcResult', id, ok: true, data }));
         const imageCall = method === 'image.import' || method === 'clipboard.pasteImage';
@@ -224,7 +253,8 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
             reply({ text: 'Fixture output' });
             break;
           case 'settings.save':
-            localStorage.setItem('test-default', params.workspaceExportAction);
+            if (params.workspaceExportAction) localStorage.setItem('test-default', params.workspaceExportAction);
+            if (params.shortcuts) shortcutBindings = params.shortcuts;
             reply(preferences());
             break;
           case 'image.import': {
@@ -1181,15 +1211,18 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     const highlight = board.locator('.smart-block-hover');
     await nested.mouse.move(...at(340, 135));
     await highlight.getByText('40 × 32', { exact: true }).waitFor();
+    await highlight.getByText('1 / 3 · Scroll to switch', { exact: true }).waitFor();
+    await nested.mouse.wheel(0, -100);
+    await highlight.getByText('70 × 54', { exact: true }).waitFor();
+    await highlight.getByText('2 / 3 · Scroll to switch', { exact: true }).waitFor();
+    await nested.mouse.move(...at(345, 134));
+    await highlight.getByText('2 / 3 · Scroll to switch', { exact: true }).waitFor();
     await nested.mouse.wheel(0, -100);
     await highlight.getByText('100 × 80', { exact: true }).waitFor();
-    await nested.mouse.move(...at(345, 134));
-    await highlight.getByText('100 × 80', { exact: true }).waitFor();
+    await highlight.getByText('3 / 3 · Scroll to switch', { exact: true }).waitFor();
     await nested.mouse.wheel(0, 100);
-    await highlight.getByText('40 × 32', { exact: true }).waitFor();
+    await highlight.getByText('2 / 3 · Scroll to switch', { exact: true }).waitFor();
     await nested.mouse.click(...at(345, 134));
-
-    await nested.getByRole('button', { name: 'Box Annotation', exact: true }).click();
     const drag = async (x1, y1, x2, y2) => {
       await nested.mouse.move(...at(x1, y1));
       await nested.mouse.down();
@@ -1197,9 +1230,14 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
       await nested.mouse.up();
     };
     await drag(367, 150, 379, 162);
+    await nested.getByRole('button', { name: 'Box Annotation', exact: true }).click();
     await drag(394, 152, 422, 170);
     await board.locator('.box-annotation-rect.pending-parent').waitFor();
     await nested.getByRole('button', { name: 'Keep as child note', exact: true }).click();
+    await board.locator('.box-annotation-rect.pending-parent').waitFor({ state: 'hidden' });
+    await drag(394, 110, 422, 130);
+    await board.locator('.box-annotation-rect.pending-parent').waitFor();
+    await nested.getByRole('button', { name: 'Keep separate', exact: true }).click();
     await board.locator('.box-annotation-rect.pending-parent').waitFor({ state: 'hidden' });
 
     const menu = nested.locator('.workspace-export').filter({ has: nested.locator('.copy-cta') });
@@ -1211,10 +1249,11 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     const { params } = await sent.jsonValue();
     const notes = params.payload.pages[0].annotations;
     const source = { x1: 100, y1: 100, x2: 200, y2: 180 };
-    assert.equal(notes.length, 3);
-    assert.deepEqual(notes[0].rect, { x1: 320, y1: 120, x2: 360, y2: 152 });
+    assert.equal(notes.length, 4);
+    assert.deepEqual(notes[0].rect, { x1: 310, y1: 110, x2: 380, y2: 164 });
     assert.ok(notes[1].rect.x2 - notes[1].rect.x1 < 14);
-    assert.deepEqual(notes.map(({ parent }) => parent), Array(3).fill({ source, confirmed: true }));
+    assert.deepEqual(notes.slice(0, 3).map(({ parent }) => parent), Array(3).fill({ source, confirmed: true }));
+    assert.ok(!notes[3].parent);
 
     await nested.getByRole('button', { name: 'Settings and About', exact: true }).click();
     await nested.getByRole('button', { name: 'Diagnostics and About', exact: true }).click();
@@ -1223,6 +1262,59 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     await about.getByRole('button', { name: 'GitHub', exact: true }).click();
     await nested.waitForFunction(() => window.testMessages.some(({ method, params }) =>
       method === 'shell.openExternal' && params.url === 'https://github.com/Inginnng/EditHere'));
+  });
+
+  await t.test('dense exploded views keep small components clickable under larger boxes', async (t) => {
+    const dense = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => dense.close());
+    dense.setDefaultTimeout(8000);
+    await dense.addInitScript(mockBridge);
+    await dense.goto(url + '?explode-dense');
+    const board = dense.locator('.artboard');
+    await dense.locator('.explode-btn').click();
+    await board.locator('.explode-block[data-block-id="small"]').waitFor();
+    assert.equal(await board.locator('.explode-block').count(), 243);
+    const rect = await board.boundingBox();
+    const at = (x, y) => [rect.x + x * rect.width / 960, rect.y + y * rect.height / 480];
+    await dense.mouse.move(...at(141, 132));
+    await board.locator('.explode-block.hovered[data-block-id="small"]').waitFor();
+    await dense.mouse.down();
+    await dense.mouse.move(...at(290, 175), { steps: 8 });
+    await dense.mouse.up();
+    await board.locator('.explode-block.moved[data-block-id="small"]').waitFor();
+    await dense.mouse.click(...at(141, 132));
+    await board.locator('.explode-block.selected[data-block-id="medium"]').waitFor();
+  });
+
+  await t.test('Pin Image uses the workbench binding and browser settings show four scopes', async (t) => {
+    const shortcuts = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => shortcuts.close());
+    shortcuts.setDefaultTimeout(8000);
+    await shortcuts.addInitScript(mockBridge);
+    await shortcuts.goto(url);
+    await shortcuts.getByRole('button', { name: 'Pin Image', exact: true }).hover();
+    await shortcuts.getByRole('tooltip').filter({ hasText: 'Ctrl+T' }).waitFor();
+    await shortcuts.keyboard.press('Control+t');
+    const request = await shortcuts.waitForFunction(() => window.testMessages.find(({ method }) => method === 'pin.page'));
+    assert.equal((await request.jsonValue()).params.pageId, 'one');
+
+    await shortcuts.getByRole('button', { name: 'Settings and About', exact: true }).click();
+    await shortcuts.getByRole('button', { name: 'Shortcuts', exact: true }).click();
+    for (const name of ['Global Shortcuts', 'Capture Shortcuts', 'Pinned Image Shortcuts', 'In-app Shortcuts'])
+      await shortcuts.getByRole('heading', { name, exact: true }).waitFor();
+    const workspace = shortcuts.locator('.settings-group').filter({
+      has: shortcuts.getByRole('heading', { name: 'In-app Shortcuts', exact: true }),
+    });
+    const recorder = workspace.locator('.settings-row').filter({
+      has: shortcuts.getByText('Pin Image', { exact: true }),
+    }).locator('.shortcut-capture-btn');
+    await recorder.click();
+    await recorder.press('Alt+Shift+t');
+    await workspace.getByRole('button', { name: 'Alt+Shift+T', exact: true }).waitFor();
+    await shortcuts.getByRole('button', { name: 'Back to Workspace' }).click();
+    await shortcuts.keyboard.press('Control+t');
+    await shortcuts.keyboard.press('Alt+Shift+t');
+    await shortcuts.waitForFunction(() => window.testMessages.filter(({ method }) => method === 'pin.page').length === 2);
   });
 
   await t.test('Escape rolls back the active drag without changing annotation order or other pages', async (t) => {
