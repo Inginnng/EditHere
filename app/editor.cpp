@@ -630,6 +630,10 @@ Editor::Editor(QWidget *parent) : QWidget(parent) {
     shortcut("save", [this] { saveProject(); });
     shortcut("open", [this] { openFile(); });
     shortcut("copy", &Editor::copyImage);
+    shortcut("pinImage", [this] {
+        if (videoPreview_ && !ensureVideoAnnotationFrame()) return;
+        if (hasDocument()) emit pinImageRequested(doc_.image);
+    });
     shortcut("copyJson", &Editor::copyJson);
     shortcut("saveImage", [this] { saveImage(true); });
     shortcut("hideAnnotations", &Editor::toggleAnnotations);

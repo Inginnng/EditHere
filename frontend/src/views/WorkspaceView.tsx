@@ -80,7 +80,7 @@ import {
   sampleLoupeGrid,
   strokeToSvgPath,
 } from '../utils/canvasCompose';
-import { blocksAtPoint, hasBlockTransform, isBlockTransformed, mapRectBetween, resolveAnnotationRect, smartSelectionBlocks } from '../utils/workspaceGeometry';
+import { blocksAtPoint, hasBlockTransform, isBlockTransformed, mapRectBetween, rectArea, resolveAnnotationRect, smartSelectionBlocks } from '../utils/workspaceGeometry';
 import { detectImageRegions } from '../utils/regionDetector';
 
 type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
@@ -103,7 +103,7 @@ const MAX_ZOOM = 1000;
 const ZOOM_STEP = 1.2;
 const ANNOTATION_DRAG_THRESHOLD_PX = 6;
 const WORKSPACE_SHORTCUT_IDS = [
-  'open', 'paste', 'save', 'export', 'copy', 'copyJson', 'saveImage', 'hideAnnotations', 'addGlobalNote',
+  'open', 'paste', 'save', 'export', 'copy', 'copyJson', 'saveImage', 'pinImage', 'hideAnnotations', 'addGlobalNote',
   'undo', 'redo', 'fit', 'delete', 'close', 'smart', 'point', 'rectangle', 'adjust', 'explode', 'component',
 ] as const;
 const DEFAULT_TOOLS: readonly ToolMode[] = ['smart', 'point', 'box', 'select'];
@@ -496,6 +496,7 @@ export default function WorkspaceView({
   );
   const [hoverBlockId, setHoverBlockId] = useState<string | null>(null);
   const smartLevelRef = useRef(0);
+  const [smartHoverLevel, setSmartHoverLevel] = useState({ index: 0, count: 0 });
   const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
   const [explosionWaveKey, setExplosionWaveKey] = useState(0);
   const [showExplosionWave, setShowExplosionWave] = useState(false);
@@ -1246,9 +1247,19 @@ export default function WorkspaceView({
 
   const blocks = activePage?.blocks;
   const smartBlocks = useMemo(() => smartSelectionBlocks(blocks ?? []), [blocks]);
+  const explodeStack = useMemo(() => new Map(explodeActive ? [...(blocks ?? [])]
+    .sort((a, b) => rectArea(b.dest) - rectArea(a.dest))
+    .map(({ id }, index) => [id, index]) : []), [blocks, explodeActive]);
   const smartCandidatesAt = (pt: PixelPoint) => blocksAtPoint(smartBlocks, pt);
   const smartCandidate = (candidates: ExplodeBlock[]) =>
     candidates[Math.min(smartLevelRef.current, candidates.length - 1)];
+  const updateSmartHover = (candidates: ExplodeBlock[], index: number) => {
+    const count = candidates.length;
+    const level = Math.max(0, Math.min(count - 1, index));
+    smartLevelRef.current = level;
+    setHoverBlockId(candidates[level]?.id ?? null);
+    setSmartHoverLevel((prev) => prev.index === level && prev.count === count ? prev : { index: level, count });
+  };
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -1265,8 +1276,7 @@ export default function WorkspaceView({
         if (candidates.length < 2) return;
         event.preventDefault();
         const currentLevel = Math.min(smartLevelRef.current, candidates.length - 1);
-        smartLevelRef.current = Math.max(0, Math.min(candidates.length - 1, currentLevel - Math.sign(event.deltaY)));
-        setHoverBlockId(smartCandidate(candidates).id);
+        updateSmartHover(candidates, currentLevel - Math.sign(event.deltaY));
         return;
       }
       event.preventDefault();
@@ -1725,8 +1735,7 @@ export default function WorkspaceView({
     }
 
     if (tool === 'smart' && !draw?.dragging) {
-      const hit = smartCandidate(smartCandidatesAt(pt));
-      setHoverBlockId(hit?.id ?? null);
+      updateSmartHover(smartCandidatesAt(pt), smartLevelRef.current);
     }
   };
 
@@ -2281,6 +2290,7 @@ export default function WorkspaceView({
     copy: () => void handleCopyAnnotatedImage(),
     copyJson: () => void handleCopyFeedbackBundle(),
     saveImage: () => void handleSaveAnnotatedImage(),
+    pinImage: () => void handlePinCurrentPage(),
     hideAnnotations: () => setHideAnnotations((hidden) => !hidden),
     addGlobalNote: addGlobalGroupNote,
     undo: handleUndo,
@@ -2735,48 +2745,56 @@ export default function WorkspaceView({
                 {!hideAnnotations && tool === 'smart' && !draftBox && hoveredBlock && (
                   <div className="smart-block-hover" style={rectStyle(hoveredBlock.dest)}>
                     <span className="smart-block-size">
-                      {hoveredBlock.dest.x2 - hoveredBlock.dest.x1} × {hoveredBlock.dest.y2 - hoveredBlock.dest.y1}
+                      <span>{Math.round(hoveredBlock.dest.x2 - hoveredBlock.dest.x1)} × {Math.round(hoveredBlock.dest.y2 - hoveredBlock.dest.y1)}</span>
+                      {smartHoverLevel.count >= 2 && (
+                        <span className="smart-block-level">
+                          {t("workspace.smartScrollLevel", { level: smartHoverLevel.index + 1, count: smartHoverLevel.count })}
+                        </span>
+                      )}
                     </span>
                   </div>
                 )}
 
                 {explodeActive && (
                   <>
-                    {activePage.blocks.map((block) => {
-                      const transformed = isBlockTransformed(block);
-                      const isSelected = selectedBlockId === block.id;
-                      const isHovered = explodeInteractive && hoverBlockId === block.id;
-                      const linkedNote = activePage.annotations.find((a) => a.blockId === block.id);
-                      const offset = !hideAnnotations && linkedNote ? nwBadgeOffset(linkedNote.number) : 0;
+                    <div className="explode-guides">
+                      {activePage.blocks.map((block) => {
+                        const transformed = isBlockTransformed(block);
+                        const isSelected = selectedBlockId === block.id;
+                        const isHovered = explodeInteractive && hoverBlockId === block.id;
+                        const linkedNote = activePage.annotations.find((a) => a.blockId === block.id);
+                        const offset = !hideAnnotations && linkedNote ? nwBadgeOffset(linkedNote.number) : 0;
 
-                      return (
-                        <div
-                          key={`guide-${block.id}`}
-                          className={`explode-block ${!explodeInteractive || cropLocked ? 'passive' : ''} ${isSelected ? 'selected' : ''} ${isHovered ? 'hovered' : ''} ${transformed ? 'moved' : ''}`}
-                          style={rectStyle(block.dest)}
-                          onPointerEnter={() => setHoverBlockId(block.id)}
-                          onPointerLeave={() =>
-                            setHoverBlockId((cur) => (cur === block.id ? null : cur))
-                          }
-                          onPointerDown={(e) => startExplodeSession(e, block, 'move')}
-                          onDoubleClick={(e) => {
-                            e.stopPropagation();
-                            if (transformed && explodeInteractive) resetBlockMovement(block.id);
-                          }}
-                        >
-                          {isSelected && explodeInteractive && !cropLocked &&
-                            RESIZE_HANDLES.map((h) => (
-                              <div
-                                key={h.id}
-                                className={`explode-handle handle-${h.id}`}
-                                style={{ cursor: h.cursor, transform: `translate(-50%, -50%) scale(${handleScale})`,
-                                  ...(h.id === 'nw' && offset ? { left: offset, top: offset } : {}) }}
-                                onPointerDown={(e) => startExplodeSession(e, block, 'resize', h.id)}
-                              />
-                            ))}
-                        </div>
-                      );
-                    })}
+                        return (
+                          <div
+                            key={`guide-${block.id}`}
+                            className={`explode-block ${!explodeInteractive || cropLocked ? 'passive' : ''} ${isSelected ? 'selected' : ''} ${isHovered ? 'hovered' : ''} ${transformed ? 'moved' : ''}`}
+                            data-block-id={block.id}
+                            style={{ ...rectStyle(block.dest), zIndex: explodeStack.get(block.id) }}
+                            onPointerEnter={() => setHoverBlockId(block.id)}
+                            onPointerLeave={() =>
+                              setHoverBlockId((cur) => (cur === block.id ? null : cur))
+                            }
+                            onPointerDown={(e) => startExplodeSession(e, block, 'move')}
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              if (transformed && explodeInteractive) resetBlockMovement(block.id);
+                            }}
+                          >
+                            {isSelected && explodeInteractive && !cropLocked &&
+                              RESIZE_HANDLES.map((h) => (
+                                <div
+                                  key={h.id}
+                                  className={`explode-handle handle-${h.id}`}
+                                  style={{ cursor: h.cursor, transform: `translate(-50%, -50%) scale(${handleScale})`,
+                                    ...(h.id === 'nw' && offset ? { left: offset, top: offset } : {}) }}
+                                  onPointerDown={(e) => startExplodeSession(e, block, 'resize', h.id)}
+                                />
+                              ))}
+                          </div>
+                        );
+                      })}
+                    </div>
 
                     {!hideAnnotations && hasTransformedBlocks && (
                       <svg
@@ -3401,7 +3419,7 @@ export default function WorkspaceView({
               className="dock-tool icon-only"
               onClick={() => void handlePinCurrentPage()}
               aria-label={t("workspace.pinImage")}
-              {...tipProps(t("workspace.pinImageInAFloatingWindow"))}
+              {...tipProps(shortcutLabel(t("workspace.pinImageInAFloatingWindow"), 'pinImage'))}
             >
               <PinIcon size={16} />
             </button>

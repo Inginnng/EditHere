@@ -139,20 +139,12 @@ SettingsDialog::SettingsDialog(const AppSettings &settings, QWidget *parent, AiC
     form->setHorizontalSpacing(24);
     form->setVerticalSpacing(10);
     form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
-    bool globalSection = false, localSection = false;
     for (const auto &definition : shortcutDefinitions()) {
-        if (definition.global && !globalSection) {
+        if (!shortcutGroupLabels_.contains(definition.scope)) {
             auto label = new QLabel(rows);
             label->setObjectName("settingsSection");
-            shortcutGlobalLabel_ = label;
+            shortcutGroupLabels_.insert(definition.scope, label);
             form->addRow(label);
-            globalSection = true;
-        } else if (!definition.global && !localSection) {
-            auto label = new QLabel(rows);
-            label->setObjectName("settingsSection");
-            shortcutLocalLabel_ = label;
-            form->addRow(label);
-            localSection = true;
         }
         auto input = new QKeySequenceEdit(rows);
         input->setObjectName("shortcut_" + definition.id);
@@ -696,10 +688,10 @@ void SettingsDialog::retranslate() {
     setWindowTitle(tr("EditHere 设置"));
     if (auto title = findChild<QLabel *>("settingsTitle"))
         title->setText(tr("设置"));
-    if (shortcutGlobalLabel_)
-        shortcutGlobalLabel_->setText(tr("全局快捷键"));
-    if (shortcutLocalLabel_)
-        shortcutLocalLabel_->setText(tr("应用内快捷键"));
+    shortcutGroupLabels_.value("global")->setText(tr("全局快捷键"));
+    shortcutGroupLabels_.value("capture")->setText(tr("截图界面快捷键"));
+    shortcutGroupLabels_.value("pin")->setText(tr("贴图窗口快捷键"));
+    shortcutGroupLabels_.value("workspace")->setText(tr("应用内快捷键"));
     const auto definitions = shortcutDefinitions();
     for (int i = 0; i < shortcutLabels_.size() && i < definitions.size(); ++i) {
         shortcutLabels_[i]->setText(definitions[i].label);

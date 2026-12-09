@@ -5,6 +5,8 @@
 #include "b2window.h"
 #include "diagnostics.h"
 #include "overlay.h"
+#include "capturetoolbar.h"
+#include "pinnedimagewindow.h"
 #include "guide.h"
 #include "localauth.h"
 #include "settingsdialog.h"
@@ -54,6 +56,8 @@ namespace h2d {
 class StartupFlowTestAccess {
   public:
     static const auto &pages(const B2Window &window) { return window.pages_; }
+    static QJsonArray blocks(const B2Window &window, const B2Page &page) { return window.blocksForPage(page); }
+    static const auto &pins(const Controller &controller) { return controller.pins_; }
     static const auto &activePage(const B2Window &window) { return window.activePageId_; }
     static QJsonObject snapshot(B2Window &window) {
         return {{"generation", window.workspaceGeneration_}, {"pages", window.buildPagesJson()}};
@@ -122,6 +126,7 @@ class StartupFlowTests : public QObject {
         auto settings = defaultSettings();
         settings.shortcuts["capture"] = {};
         settings.shortcuts["annotate"] = {};
+        settings.shortcuts["pinClipboard"] = {};
         settings.captureOnStartup = false;
         settings.checkUpdatesOnStartup = false;
         return settings;
@@ -527,6 +532,82 @@ class StartupFlowTests : public QObject {
         QDir().mkpath("../artifacts/capture-preview");
         rendered.save("../artifacts/capture-preview/magnifier.png");
     }
+    void captureShortcutsUseConfiguredKeysAndKeypadReturn() {
+        ScreenFrame frame;
+        frame.image = QImage(800, 600, QImage::Format_RGB32);
+        frame.image.fill(Qt::white);
+        frame.logicalGeometry = frame.image.rect();
+        Overlay overlay(frame);
+        auto shortcuts = defaultSettings().shortcuts;
+        shortcuts["capturePin"] = QKeySequence("Alt+Shift+P");
+        shortcuts["captureSave"] = {};
+        shortcuts["captureBrush"] = QKeySequence("Ctrl+R");
+        overlay.setShortcuts(shortcuts);
+        overlay.show();
+
+        const QPoint start(100, 100), end(300, 250);
+        QTest::mousePress(&overlay, Qt::LeftButton, Qt::NoModifier, start);
+        QMouseEvent drag(QEvent::MouseMove, end, overlay.mapToGlobal(end), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&overlay, &drag);
+        QTest::mouseRelease(&overlay, Qt::LeftButton, Qt::NoModifier, end);
+        QVERIFY(!overlay.selection().isEmpty());
+
+        auto *toolbar = overlay.findChild<CaptureToolbar *>();
+        QVERIFY(toolbar);
+        for (const auto *button : toolbar->findChildren<QPushButton *>()) {
+            const auto glyph = button->property("glyphName").toString();
+            if (glyph == "pin")
+                QVERIFY(button->toolTip().endsWith(shortcuts.value("capturePin").toString(QKeySequence::NativeText)));
+            if (glyph == "image-save")
+                QCOMPARE(button->toolTip(), button->accessibleName());
+        }
+
+        QSignalSpy pinned(&overlay, &Overlay::pinRequested);
+        QSignalSpy saved(&overlay, &Overlay::saveRequested);
+        QSignalSpy annotated(&overlay, &Overlay::accepted);
+        QTest::keyClick(&overlay, Qt::Key_P);
+        QTest::keyClick(&overlay, Qt::Key_T, Qt::ControlModifier);
+        QTest::keyClick(&overlay, Qt::Key_S, Qt::ControlModifier);
+        QTest::keyClick(&overlay, Qt::Key_S);
+        QCOMPARE(pinned.count(), 0);
+        QCOMPARE(saved.count(), 0);
+        QTest::keyClick(&overlay, Qt::Key_P, Qt::AltModifier | Qt::ShiftModifier);
+        QCOMPARE(pinned.count(), 1);
+        QTest::keyClick(&overlay, Qt::Key_B);
+        QCOMPARE(toolbar->markupTool(), CaptureMarkupTool::None);
+        QTest::keyClick(&overlay, Qt::Key_R, Qt::ControlModifier);
+        QCOMPARE(toolbar->markupTool(), CaptureMarkupTool::Brush);
+        QTest::keyClick(&overlay, Qt::Key_Escape);
+        QCOMPARE(toolbar->markupTool(), CaptureMarkupTool::None);
+        QTest::keyClick(&overlay, Qt::Key_Enter, Qt::KeypadModifier);
+        QCOMPARE(annotated.count(), 1);
+    }
+
+    void b2KeepsNestedCandidatesAfterTheFirstEighteen() {
+        B2Window window(quietSettings());
+        B2Page page;
+        page.id = "nested";
+        page.document.image = QImage(960, 720, QImage::Format_RGB32);
+        for (int i = 0; i < 24; ++i)
+            page.document.candidates.append({QRect(20 + i * 24, 20, 16, 16), {}});
+        page.document.candidates.append({page.document.candidates.first().bounds, {}});
+        page.document.candidates.append({QRect(150, 220, 30, 20), {}});
+        page.document.candidates.append({QRect(125, 200, 170, 90), {}});
+        page.document.candidates.append({QRect(100, 150, 440, 320), {}});
+        page.document.candidates.append({page.document.image.rect(), {}});
+
+        const auto blocks = StartupFlowTestAccess::blocks(window, page);
+        QCOMPARE(blocks.size(), 27);
+        const auto bounds = [&](int index) {
+            const auto box = blocks[index].toObject()["source"].toObject();
+            return QRect(box["x1"].toInt(), box["y1"].toInt(),
+                         box["x2"].toInt() - box["x1"].toInt(), box["y2"].toInt() - box["y1"].toInt());
+        };
+        QCOMPARE(bounds(24), QRect(150, 220, 30, 20));
+        QVERIFY(bounds(25).contains(bounds(24)));
+        QVERIFY(bounds(26).contains(bounds(25)));
+    }
+
     void overlappingWindowsNeverSelectBehindFront() {
         ScreenFrame frame;
         frame.image=QImage(800,600,QImage::Format_RGB32); frame.image.fill(Qt::white);
@@ -1150,7 +1231,7 @@ class StartupFlowTests : public QObject {
                 QTest::keyClick(overlay, Qt::Key_C, Qt::ControlModifier);
                 QVERIFY(!QApplication::clipboard()->image().isNull());
             } else if (action == "pin") {
-                QTest::keyClick(overlay, Qt::Key_P);
+                QTest::keyClick(overlay, Qt::Key_T, Qt::ControlModifier);
             } else if (action == "save" || action == "cancel-save" || action == "save-timeout") {
                 QTimer::singleShot(action == "save-timeout" ? 1150 : 0, &controller, [&] {
                     if (auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget())) {
@@ -1162,7 +1243,7 @@ class StartupFlowTests : public QObject {
                         }
                     }
                 });
-                QTest::keyClick(overlay, Qt::Key_S);
+                QTest::keyClick(overlay, Qt::Key_S, Qt::ControlModifier);
                 QCOMPARE(QFileInfo::exists(png), action == "save");
                 if (action == "cancel-save") {
                     QCOMPARE(StartupFlowTestAccess::overlay(controller), overlay);
@@ -2182,6 +2263,95 @@ class StartupFlowTests : public QObject {
         QCOMPARE(editor->document().id, document.id);
         QVERIFY(!editor->isVisible());
     }
+    void clipboardPinsCanBeToggledAndReboundWhileOpen() {
+        QTemporaryDir directory;
+        auto settings = quietSettings();
+        settings.launchAtLogin = launchAtLoginEnabled();
+        Controller controller(nullptr, settings, directory.filePath("settings.ini"));
+        auto *clipboard = QApplication::clipboard();
+        clipboard->setText("No image");
+        auto *pinShortcut = controller.findChild<GlobalShortcut *>("pinClipboardShortcut");
+        auto *toggle = controller.findChild<GlobalShortcut *>("togglePinsShortcut");
+        QVERIFY(pinShortcut && toggle);
+        QVERIFY(QMetaObject::invokeMethod(pinShortcut, "triggered"));
+        QVERIFY(StartupFlowTestAccess::pins(controller).isEmpty());
+
+        QImage image(80, 60, QImage::Format_RGB32);
+        image.fill(Qt::darkGreen);
+        clipboard->setImage(image);
+        auto *editor = editorOf(controller);
+        auto *pinAction = editor->findChild<QAction *>("trayPinClipboard");
+        QVERIFY(pinAction);
+        pinAction->trigger();
+        QTRY_COMPARE(StartupFlowTestAccess::pins(controller).size(), 1);
+        QVERIFY(QMetaObject::invokeMethod(pinShortcut, "triggered"));
+        const auto pins = StartupFlowTestAccess::pins(controller);
+        QCOMPARE(pins.size(), 2);
+        for (const auto *pin : pins) {
+            QVERIFY(pin->isVisible());
+            QCOMPARE(pin->image().pixelColor(0, 0), image.pixelColor(0, 0));
+        }
+        QVERIFY(QMetaObject::invokeMethod(toggle, "triggered"));
+        for (const auto *pin : pins) QVERIFY(!pin->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(toggle, "triggered"));
+        for (const auto *pin : pins) QVERIFY(pin->isVisible());
+
+        auto next = settings;
+        next.shortcuts["pinClose"] = QKeySequence("F6");
+        next.shortcuts["pinCopy"] = {};
+        const auto error = StartupFlowTestAccess::applySettings(controller, next);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        for (auto *pin : pins) {
+            QSignalSpy copied(pin, &PinnedImageWindow::copyRequested);
+            QTest::keyClick(pin, Qt::Key_C, Qt::ControlModifier);
+            QCOMPARE(copied.count(), 0);
+            QTest::keyClick(pin, Qt::Key_Escape);
+            QVERIFY(pin->isVisible());
+            QTest::keyClick(pin, Qt::Key_F6);
+            QVERIFY(!pin->isVisible());
+        }
+        QVERIFY(StartupFlowTestAccess::pins(controller).isEmpty());
+        clipboard->clear();
+    }
+
+    void pinGlobalShortcutsRollBackTogether() {
+#ifdef Q_OS_WIN
+        QTemporaryDir directory;
+        const auto path = directory.filePath("settings.ini");
+        auto settings = quietSettings();
+        settings.launchAtLogin = launchAtLoginEnabled();
+        settings.shortcuts["pinClipboard"] = QKeySequence("Ctrl+Alt+Shift+F17");
+        settings.shortcuts["togglePins"] = QKeySequence("Ctrl+Alt+Shift+F18");
+        QVERIFY(saveSettings(settings, nullptr, path));
+        Controller controller(nullptr, settings, path);
+        auto *pin = controller.findChild<GlobalShortcut *>("pinClipboardShortcut");
+        auto *toggle = controller.findChild<GlobalShortcut *>("togglePinsShortcut");
+        QCOMPARE(pin->sequence(), settings.shortcuts.value("pinClipboard"));
+        QCOMPARE(toggle->sequence(), settings.shortcuts.value("togglePins"));
+
+        GlobalShortcut occupied;
+        const QKeySequence blocked("Ctrl+Alt+Shift+F19");
+        QVERIFY2(occupied.start(blocked), qPrintable(occupied.lastError()));
+        auto next = settings;
+        next.shortcuts["pinClipboard"] = QKeySequence("Ctrl+Alt+Shift+F20");
+        next.shortcuts["togglePins"] = blocked;
+        QVERIFY(!StartupFlowTestAccess::applySettings(controller, next).isEmpty());
+        QCOMPARE(pin->sequence(), settings.shortcuts.value("pinClipboard"));
+        QCOMPARE(toggle->sequence(), settings.shortcuts.value("togglePins"));
+        QCOMPARE(loadSettings(path).shortcuts, settings.shortcuts);
+
+        next = settings;
+        std::swap(next.shortcuts["pinClipboard"], next.shortcuts["togglePins"]);
+        const auto error = StartupFlowTestAccess::applySettings(controller, next);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(pin->sequence(), next.shortcuts.value("pinClipboard"));
+        QCOMPARE(toggle->sequence(), next.shortcuts.value("togglePins"));
+        QCOMPARE(loadSettings(path).shortcuts, next.shortcuts);
+#else
+        QSKIP("Native registration rollback uses Windows hotkeys");
+#endif
+    }
+
     void unrelatedSettingsSaveLeavesInactiveShortcutsUnregistered() {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());

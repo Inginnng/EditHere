@@ -146,6 +146,12 @@ void Overlay::requestDetection() {
     worker->setFuture(QtConcurrent::run([image = frame_.image] { return detectBlocks(image); }));
 }
 
+void Overlay::setShortcuts(const QMap<QString, QKeySequence> &shortcuts) {
+    shortcuts_ = shortcuts;
+    bar_->setShortcuts(shortcuts);
+    update();
+}
+
 Overlay::~Overlay() {
     // The inspection child is a child object, so QObject destroys it only after every member of
     // this class is gone — but its finished handler reads debounce_, picker_ and calls update().
@@ -470,11 +476,26 @@ QString Overlay::captureHint() const {
                              : tr("移动到要取色的位置 · C 复制颜色值 · Shift 切换格式 · Esc 结束取色");
     }
     if (ready_ && !selected_.isEmpty()) {
-        if (bar_->markupTool() == CaptureMarkupTool::Brush)
-            return tr("在选区内拖动画笔 · Ctrl+Z 撤销 · Esc 退出画笔");
-        if (bar_->markupTool() == CaptureMarkupTool::Mosaic)
-            return tr("在选区内拖出马赛克区域 · Ctrl+Z 撤销 · Esc 退出马赛克");
-        return tr("拖动移动选区 · 8 锚点缩放 · 双击或 Ctrl+C 复制 · 回车批注 · C 取色 · Esc 取消");
+        QStringList hints;
+        const auto add = [&](const QString &label, const QString &id) {
+            const auto sequence = shortcuts_.value(id);
+            if (!sequence.isEmpty())
+                hints.append(shortcutCaption(label, sequence));
+        };
+        const auto tool = bar_->markupTool();
+        if (tool != CaptureMarkupTool::None) {
+            hints.append(tool == CaptureMarkupTool::Brush ? tr("在选区内拖动画笔") : tr("在选区内拖出马赛克区域"));
+            add(tr("撤销绘制"), "captureUndo");
+            hints.append(tool == CaptureMarkupTool::Brush ? tr("Esc 退出画笔") : tr("Esc 退出马赛克"));
+        } else {
+            hints.append(tr("拖动移动选区 · 8 锚点缩放 · 双击复制"));
+            add(tr("复制图像"), "captureCopy");
+            add(tr("批注"), "captureAnnotate");
+            add(tr("贴图"), "capturePin");
+            add(tr("取色"), "captureColorPicker");
+            hints.append(tr("Esc 取消"));
+        }
+        return hints.join("  |  ");
     }
     if (drawing_)
         return tr("松开鼠标完成选区 · Esc 取消");
@@ -798,14 +819,15 @@ void Overlay::keyPressEvent(QKeyEvent *e) {
         e->ignore();
         return;
     }
+    const auto matches = [&](const QString &id) { return matchesShortcut(*e, shortcuts_.value(id)); };
     if (ready_ && !picking_) {
-        if (e->matches(QKeySequence::Undo)) {
+        if (matches("captureUndo")) {
             undoMarkup();
             e->accept();
             return;
         }
         const auto tool = bar_->markupTool();
-        if (e->key() == Qt::Key_Escape && tool != CaptureMarkupTool::None) {
+        if (e->keyCombination() == QKeyCombination(Qt::Key_Escape) && tool != CaptureMarkupTool::None) {
             bar_->setMarkupTool(CaptureMarkupTool::None);
             e->accept();
             return;
@@ -814,8 +836,9 @@ void Overlay::keyPressEvent(QKeyEvent *e) {
             e->accept();
             return;
         }
-        if (e->modifiers() == Qt::NoModifier && (e->key() == Qt::Key_B || e->key() == Qt::Key_M)) {
-            const auto requested = e->key() == Qt::Key_B ? CaptureMarkupTool::Brush : CaptureMarkupTool::Mosaic;
+        const bool brush = matches("captureBrush");
+        if (brush || matches("captureMosaic")) {
+            const auto requested = brush ? CaptureMarkupTool::Brush : CaptureMarkupTool::Mosaic;
             bar_->setMarkupTool(tool == requested ? CaptureMarkupTool::None : requested);
             e->accept();
             return;
@@ -859,38 +882,32 @@ void Overlay::keyPressEvent(QKeyEvent *e) {
         e->ignore();
         return;
     }
-    // The three keys that reach earlier work are handled before the settled region
-    // does, because a remembered rectangle is worth bringing back even before a new
-    // one is drawn.
-    if (e->key() == Qt::Key_H) {
-        if (bar_ != nullptr)
-            bar_->showMenu();
-        e->accept();
-        return;
-    }
-    if (e->key() == Qt::Key_R) {
-        restoreLastSelection();
-        e->accept();
-        return;
-    }
+    const auto handleSelectionShortcut = [&] {
+        if (matches("captureCopy"))
+            emit copyRequested(selected_);
+        else if (matches("captureSave"))
+            emit saveRequested(selected_);
+        else if (matches("capturePin"))
+            emit pinRequested(selected_);
+        else if (matches("captureOcr"))
+            emit ocrRequested(selected_, ocrLanguage_);
+        else if (matches("captureColorPicker"))
+            startPicking();
+        else if (matches("captureAnnotate"))
+            emit accepted(selected_, documentCandidates());
+        else if (matches("captureScroll"))
+            bar_->scroll();
+        else
+            return false;
+        return true;
+    };
     if (ready_ && !selected_.isEmpty()) {
-        if (e->key() == Qt::Key_Less || e->key() == Qt::Key_Comma) {
-            emit historyStepRequested(-1);
+        if (handleSelectionShortcut()) {
             e->accept();
             return;
         }
-        if (e->key() == Qt::Key_Greater || e->key() == Qt::Key_Period) {
-            emit historyStepRequested(1);
-            e->accept();
-            return;
-        }
-        if (e->key() == Qt::Key_Left || e->key() == Qt::Key_Right || e->key() == Qt::Key_Up ||
-            e->key() == Qt::Key_Down) {
-            // The region is where the user put it, so a plain arrow moves the pointer
-            // instead: the enlargement is what the arrows are for once there is a
-            // picture to aim at, and a region that slides under them cannot be placed
-            // to the pixel. Shift and Ctrl keep pulling and pushing the edge they point
-            // at, which is the one thing worth doing to the region itself.
+        if (arrow) {
+            // Shift and Ctrl stretch the region while a plain arrow aims the cursor.
             if (shift)
                 stretchSelection(Qt::Key(e->key()), -1);
             else if (ctrl)
@@ -900,43 +917,26 @@ void Overlay::keyPressEvent(QKeyEvent *e) {
             e->accept();
             return;
         }
-        if (e->matches(QKeySequence::Copy)) {
-            emit copyRequested(selected_);
-            e->accept();
-            return;
+        if (e->modifiers() == Qt::NoModifier || e->modifiers() == Qt::ShiftModifier) {
+            const bool previous = e->key() == Qt::Key_Less || e->key() == Qt::Key_Comma;
+            const bool next = e->key() == Qt::Key_Greater || e->key() == Qt::Key_Period;
+            if (previous || next) {
+                emit historyStepRequested(previous ? -1 : 1);
+                e->accept();
+                return;
+            }
         }
-        if (e->matches(QKeySequence::Save) || e->key() == Qt::Key_S) {
-            emit saveRequested(selected_);
-            e->accept();
-            return;
-        }
-        // Ctrl+T and Ctrl+2 are what a capture tool uses for "贴到屏幕上"; P is kept
-        // because it is the letter of the word.
-        if ((ctrl && (e->key() == Qt::Key_T || e->key() == Qt::Key_2)) || e->key() == Qt::Key_P) {
-            emit pinRequested(selected_);
-            e->accept();
-            return;
-        }
-        if ((shift && e->key() == Qt::Key_C) || e->key() == Qt::Key_T) {
-            emit ocrRequested(selected_, ocrLanguage_);
-            e->accept();
-            return;
-        }
-        if (e->key() == Qt::Key_C) {
-            startPicking();
-            e->accept();
-            return;
-        }
-        if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) {
-            emit accepted(selected_, documentCandidates());
-            e->accept();
-            return;
-        }
-        if (e->key() == Qt::Key_L) {
-            bar_->scroll();
-            e->accept();
-            return;
-        }
+    }
+
+    if (e->keyCombination() == QKeyCombination(Qt::Key_H)) {
+        bar_->showMenu();
+        e->accept();
+        return;
+    }
+    if (e->keyCombination() == QKeyCombination(Qt::Key_R)) {
+        restoreLastSelection();
+        e->accept();
+        return;
     }
     if (arrow && selected_.isEmpty() && !drawing_) {
         // Nothing has been taken and nothing is being drawn: the pointer is looking for
@@ -976,12 +976,12 @@ void Overlay::keyPressEvent(QKeyEvent *e) {
     if (e->key() == Qt::Key_Escape) {
         emit cancelled();
         e->accept();
-    } else if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter)
-        finish(false);
-    else if (e->matches(QKeySequence::Copy))
-        finish(true);
-    else
+    } else if (matches("captureAnnotate") || matches("captureCopy")) {
+        finish(matches("captureCopy"));
+        e->accept();
+    } else {
         QWidget::keyPressEvent(e);
+    }
 }
 void Overlay::finish(bool copy) {
     QRect area = selected_.isEmpty() ? (picker_.current() ? picker_.current()->bounds : QRect()) : selected_;

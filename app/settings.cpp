@@ -1,4 +1,5 @@
 #include "settings.h"
+#include <QKeyEvent>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
@@ -107,8 +108,32 @@ bool validStoredAiConnection(const AiConnectionSettings &connection, const QStri
 }
 } // namespace
 QVector<ShortcutDefinition> shortcutDefinitions() {
-    return {{"capture", tr("截图"), true, QKeySequence(Qt::ALT | Qt::SHIFT | Qt::Key_2)},
-            {"annotate", tr("新建批注（空窗口）"), true, QKeySequence(Qt::ALT | Qt::SHIFT | Qt::Key_1)},
+    return {{"capture", tr("截图"), true, QKeySequence(Qt::ALT | Qt::SHIFT | Qt::Key_2), "global"},
+            {"annotate", tr("新建批注（空窗口）"), true, QKeySequence(Qt::ALT | Qt::SHIFT | Qt::Key_1), "global"},
+            {"pinClipboard", tr("贴图（剪贴板）"), true, QKeySequence(Qt::ALT | Qt::SHIFT | Qt::Key_3), "global"},
+            {"togglePins", tr("隐藏 / 显示所有贴图"), true, {}, "global"},
+            {"capturePin", tr("贴图"), false, QKeySequence(Qt::CTRL | Qt::Key_T), "capture"},
+            {"captureCopy", tr("复制图像"), false, QKeySequence(QKeySequence::Copy), "capture"},
+            {"captureSave", tr("保存图片"), false, QKeySequence(QKeySequence::Save), "capture"},
+            {"captureAnnotate", tr("批注"), false, QKeySequence(Qt::Key_Return), "capture"},
+            {"captureOcr", tr("文字识别"), false, QKeySequence(Qt::Key_T), "capture"},
+            {"captureColorPicker", tr("取色"), false, QKeySequence(Qt::Key_C), "capture"},
+            {"captureScroll", tr("长截图"), false, QKeySequence(Qt::Key_L), "capture"},
+            {"captureBrush", tr("画笔"), false, QKeySequence(Qt::Key_B), "capture"},
+            {"captureMosaic", tr("马赛克"), false, QKeySequence(Qt::Key_M), "capture"},
+            {"captureUndo", tr("撤销绘制"), false, QKeySequence(QKeySequence::Undo), "capture"},
+            {"pinCopy", tr("复制图像"), false, QKeySequence(QKeySequence::Copy), "pin"},
+            {"pinSave", tr("保存图片"), false, QKeySequence(QKeySequence::Save), "pin"},
+            {"pinAnnotate", tr("批注"), false, QKeySequence(Qt::CTRL | Qt::Key_E), "pin"},
+            {"pinOcr", tr("文字识别"), false, QKeySequence(Qt::Key_T), "pin"},
+            {"pinRotateLeft", tr("向左旋转 90°"), false, QKeySequence(Qt::Key_1), "pin"},
+            {"pinRotateRight", tr("向右旋转 90°"), false, QKeySequence(Qt::Key_2), "pin"},
+            {"pinFlipHorizontal", tr("水平翻转"), false, QKeySequence(Qt::Key_3), "pin"},
+            {"pinFlipVertical", tr("垂直翻转"), false, QKeySequence(Qt::Key_4), "pin"},
+            {"pinToggleShadow", tr("切换阴影"), false, QKeySequence(Qt::Key_S), "pin"},
+            {"pinReset", tr("适应屏幕"), false, QKeySequence(Qt::Key_0), "pin"},
+            {"pinClose", tr("关闭贴图"), false, QKeySequence(Qt::Key_Escape), "pin"},
+            {"pinImage", tr("贴图"), false, QKeySequence(Qt::CTRL | Qt::Key_T)},
             {"open", tr("打开图片或项目"), false, QKeySequence(QKeySequence::Open)},
             {"paste", tr("粘贴图片"), false, QKeySequence(QKeySequence::Paste)},
             {"save", tr("保存项目"), false, QKeySequence(QKeySequence::Save)},
@@ -129,6 +154,24 @@ QVector<ShortcutDefinition> shortcutDefinitions() {
             {"adjust", tr("调整批注"), false, QKeySequence(Qt::Key_V)},
             {"explode", tr("切换大爆炸"), false, QKeySequence(Qt::Key_E)},
             {"component", tr("调整组件"), false, QKeySequence(Qt::Key_M)}};
+}
+static QKeyCombination normalizedShortcut(QKeyCombination key) {
+    if (key.key() == Qt::Key_Enter || key.key() == Qt::Key_Return)
+        return QKeyCombination(key.keyboardModifiers() & ~Qt::KeypadModifier, Qt::Key_Return);
+    return key;
+}
+bool matchesShortcut(const QKeyEvent &event, const QKeySequence &sequence) {
+    return sequence.count() == 1 &&
+           normalizedShortcut(event.keyCombination()) == normalizedShortcut(sequence[0]);
+}
+QString shortcutCaption(const QString &label, const QKeySequence &sequence) {
+    return sequence.isEmpty() ? label : label + " · " + sequence.toString(QKeySequence::NativeText);
+}
+static bool shortcutScopesOverlap(const ShortcutDefinition &a, const ShortcutDefinition &b) {
+    return a.global || b.global || a.scope == b.scope;
+}
+static bool sameShortcut(const QKeySequence &a, const QKeySequence &b) {
+    return a.count() == 1 && b.count() == 1 && normalizedShortcut(a[0]) == normalizedShortcut(b[0]);
 }
 QVector<ToolbarActionDefinition> toolbarActionDefinitions() {
     return {{"saveProject", tr("保存项目")},
@@ -197,7 +240,7 @@ QString validateSettings(const AppSettings &settings) {
     }
     if (settings.scrollAxis != Qt::Vertical && settings.scrollAxis != Qt::Horizontal)
         return tr("请选择有效的长截图方向。");
-    QMap<int, QString> assigned;
+    QVector<ShortcutDefinition> assigned;
     const auto definitions = shortcutDefinitions();
     for (const auto &definition : definitions) {
         if (!settings.shortcuts.contains(definition.id))
@@ -214,11 +257,12 @@ QString validateSettings(const AppSettings &settings) {
             !(key >= Qt::Key_F1 && key <= Qt::Key_F24) && key != Qt::Key_Print)
             return tr("“%1”快捷键需要包含 Ctrl、Alt 或 Command / Win，或使用 F1–F24、Print Screen。")
                 .arg(definition.label);
-        const auto code = combination.toCombined();
-        if (assigned.contains(code))
-            return tr("“%1”和“%2”使用了相同的快捷键 %3。")
-                .arg(assigned.value(code), definition.label, sequence.toString(QKeySequence::NativeText));
-        assigned.insert(code, definition.label);
+        for (const auto &other : assigned) {
+            if (shortcutScopesOverlap(definition, other) && sameShortcut(sequence, settings.shortcuts.value(other.id)))
+                return tr("“%1”和“%2”使用了相同的快捷键 %3。")
+                    .arg(other.label, definition.label, sequence.toString(QKeySequence::NativeText));
+        }
+        assigned.append(definition);
     }
     if (settings.shortcuts.size() != definitions.size())
         return tr("包含无法识别的快捷键配置。");
@@ -381,26 +425,34 @@ AppSettings loadSettings(const QString &filePath) {
     const auto tool = source.value("defaults/tool", 0).toInt(&validTool);
     if (validTool && tool >= 0 && tool <= 3)
         result.defaultTool = tool;
-    for (const auto &definition : shortcutDefinitions()) {
+    const auto definitions = shortcutDefinitions();
+    QVector<ShortcutDefinition> upgradeDefaults;
+    for (const auto &definition : definitions) {
         const auto key = "shortcuts/" + definition.id;
-        if (!source.contains(key))
+        if (!source.contains(key)) {
+            if (definition.id == "annotate" || definition.id == "pinImage" ||
+                definition.id == "pinClipboard" || definition.scope == "capture" || definition.scope == "pin") {
+                if (!definition.defaultKey.isEmpty()) {
+                    upgradeDefaults.append(definition);
+                    result.shortcuts[definition.id] = {};
+                }
+            }
             continue;
+        }
         const auto text = source.value(key).toString();
         const auto sequence = QKeySequence::fromString(text, QKeySequence::PortableText);
         if (!text.isEmpty() && sequence.isEmpty())
             return defaultSettings();
         result.shortcuts[definition.id] = sequence;
     }
-    // An upgrade must not replace the user's settings if an existing shortcut
-    // already uses the new annotation default. They can choose another key later.
-    if (!source.contains("shortcuts/annotate")) {
-        const auto annotationKey = result.shortcuts.value("annotate");
-        for (auto it = result.shortcuts.cbegin(); it != result.shortcuts.cend(); ++it) {
-            if (it.key() != "annotate" && it.value() == annotationKey) {
-                result.shortcuts["annotate"] = {};
-                break;
-            }
-        }
+    // Add upgrade defaults only after loading the user's bindings.
+    for (const auto &definition : upgradeDefaults) {
+        const bool conflict = std::any_of(definitions.cbegin(), definitions.cend(), [&](const auto &other) {
+            return shortcutScopesOverlap(definition, other) &&
+                   sameShortcut(definition.defaultKey, result.shortcuts.value(other.id));
+        });
+        if (!conflict)
+            result.shortcuts[definition.id] = definition.defaultKey;
     }
     if (source.status() != QSettings::NoError || !validateSettings(result).isEmpty())
         return defaultSettings();

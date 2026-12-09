@@ -85,6 +85,7 @@ class Editor final : public QWidget {
     }
   signals:
     void captureRequested();
+    void pinImageRequested(const QImage &image);
     void agentFinishRequested();
     void agentCancelRequested();
     void projectEdited();

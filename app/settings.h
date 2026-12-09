@@ -7,6 +7,7 @@
 #include <QString>
 #include <QStringList>
 #include <QVector>
+class QKeyEvent;
 namespace h2d {
 enum class ThemeMode { System, Light, Dark };
 // Interface language. "System" follows the operating system and falls back to
@@ -64,11 +65,14 @@ struct ShortcutDefinition {
     QString id, label;
     bool global = false;
     QKeySequence defaultKey;
+    QString scope = "workspace";
 };
 struct ToolbarActionDefinition {
     QString id, label;
 };
 QVector<ShortcutDefinition> shortcutDefinitions();
+bool matchesShortcut(const QKeyEvent &event, const QKeySequence &sequence);
+QString shortcutCaption(const QString &label, const QKeySequence &sequence);
 QVector<ToolbarActionDefinition> toolbarActionDefinitions();
 QVector<ToolbarActionDefinition> trayActionDefinitions();
 AppSettings defaultSettings();

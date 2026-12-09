@@ -78,6 +78,7 @@ class CaptureToolbar final : public QWidget {
     Q_OBJECT
   public:
     explicit CaptureToolbar(QWidget *parent = nullptr);
+    void setShortcuts(const QMap<QString, QKeySequence> &shortcuts);
     // Places the bar at the selection's lower-right edge when space allows.
     void placeNear(const QRect &selection, const QRect &bounds);
     void setSelectionSize(QSize size);
@@ -164,7 +165,7 @@ class CaptureToolbar final : public QWidget {
     void updateActionAvailability();
     void populateRatioMenu(QMenu *menu);
     void setRatio(CaptureRatio ratio, int customWidth = 16, int customHeight = 10);
-    QPushButton *addButton(const QString &glyph, const QString &label);
+    QPushButton *addButton(const QString &glyph, const QString &label, const QString &shortcutId = {});
     QWidget *readout_ = nullptr;
     QHBoxLayout *actions_ = nullptr;
     QVBoxLayout *dockLayout_ = nullptr;
@@ -178,6 +179,7 @@ class CaptureToolbar final : public QWidget {
     QPushButton *markupSettings_ = nullptr;
     QPushButton *undoMarkup_ = nullptr;
     QVector<QPushButton *> buttons_;
+    QMap<QString, QKeySequence> shortcuts_ = defaultSettings().shortcuts;
     CaptureRatio ratioChoice_ = CaptureRatio::Free;
     OcrLanguageMode ocrLanguage_ = OcrLanguageMode::System;
     int customWidth_ = 16, customHeight_ = 10;

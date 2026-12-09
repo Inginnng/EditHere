@@ -56,9 +56,19 @@ PinnedImageWindow::PinnedImageWindow(QImage image, QRect placement, QWidget *par
     retranslate();
 }
 
+void PinnedImageWindow::setShortcuts(const QMap<QString, QKeySequence> &shortcuts) {
+    shortcuts_ = shortcuts;
+    retranslate();
+}
+
 void PinnedImageWindow::retranslate() {
     setWindowTitle(tr("置顶图片 %1 × %2").arg(image_.width()).arg(image_.height()));
-    setToolTip(tr("拖动移动 · 拖边缘缩放 · 滚轮缩放 · 双击关闭 · Ctrl+C 复制 · 右键更多选项 · Esc 关闭"));
+    QStringList hints{tr("拖动移动 · 拖边缘缩放 · 滚轮缩放 · Ctrl+滚轮调节透明度 · 双击关闭 · 右键更多选项")};
+    if (!shortcuts_.value("pinCopy").isEmpty())
+        hints.append(shortcutCaption(tr("复制图像"), shortcuts_.value("pinCopy")));
+    if (!shortcuts_.value("pinClose").isEmpty())
+        hints.append(shortcutCaption(tr("关闭"), shortcuts_.value("pinClose")));
+    setToolTip(hints.join("  |  "));
     setAccessibleName(windowTitle());
 }
 
@@ -402,52 +412,76 @@ void PinnedImageWindow::mouseDoubleClickEvent(QMouseEvent *event) {
 void PinnedImageWindow::wheelEvent(QWheelEvent *event) {
     // Every notch is a tenth of the size, which reaches both ends of the range
     // without needing many turns.
-    setZoom(zoom_ * (event->angleDelta().y() > 0 ? 1.1 : 1.0 / 1.1));
+    const int delta = event->angleDelta().y();
+    if (delta == 0) {
+        event->ignore();
+        return;
+    }
+    if (event->modifiers().testFlag(Qt::ControlModifier))
+        setTransparency(transparency_ - delta / 120.0 * 0.05);
+    else
+        setZoom(zoom_ * (delta > 0 ? 1.1 : 1.0 / 1.1));
     event->accept();
 }
 
 void PinnedImageWindow::keyPressEvent(QKeyEvent *event) {
-    if (event->key() == Qt::Key_Escape) {
+    const auto matches = [&](const QString &id) { return matchesShortcut(*event, shortcuts_.value(id)); };
+    if (matches("pinClose"))
         close();
-        return;
-    }
-    if (event->key() == Qt::Key_0) {
+    else if (matches("pinReset"))
         fitToScreen();
-        return;
-    }
-    if (event->matches(QKeySequence::Copy)) {
+    else if (matches("pinCopy"))
         emit copyRequested(image_);
-        return;
-    }
-    if (event->matches(QKeySequence::Save)) {
+    else if (matches("pinSave"))
         emit saveRequested(image_);
+    else if (matches("pinAnnotate"))
+        emit annotateRequested(editableImage());
+    else if (matches("pinOcr"))
+        emit ocrRequested(image_);
+    else if (matches("pinRotateLeft"))
+        rotate(-1);
+    else if (matches("pinRotateRight"))
+        rotate(1);
+    else if (matches("pinFlipHorizontal"))
+        flip(true);
+    else if (matches("pinFlipVertical"))
+        flip(false);
+    else if (matches("pinToggleShadow"))
+        setShadowEnabled(!shadowEnabled());
+    else {
+        QWidget::keyPressEvent(event);
         return;
     }
-    QWidget::keyPressEvent(event);
+    event->accept();
 }
 
 QMenu *PinnedImageWindow::createContextMenu() {
     auto *menu = new QMenu(this);
+    const auto showShortcut = [this](QAction *action, const QString &id) {
+        action->setShortcut(shortcuts_.value(id));
+        action->setShortcutContext(Qt::WidgetShortcut);
+        action->setShortcutVisibleInContextMenu(true);
+    };
     // 批注 is the reason the program exists, so it leads even here, where the picture
     // has already been taken off the screen.
-    menu->addAction(glyph(QStringLiteral("edit"), accent()), tr("批注"), this,
-                    [this] { emit annotateRequested(editableImage()); });
+    showShortcut(menu->addAction(glyph(QStringLiteral("edit"), accent()), tr("批注"), this,
+                                 [this] { emit annotateRequested(editableImage()); }), "pinAnnotate");
     menu->addSeparator();
-    menu->addAction(glyph(QStringLiteral("image-copy")), tr("复制图像"), this,
-                    [this] { emit copyRequested(image_); });
-    menu->addAction(glyph(QStringLiteral("image-save")), tr("保存图片"), this,
-                    [this] { emit saveRequested(image_); });
-    menu->addAction(glyph(QStringLiteral("ocr")), tr("文字识别"), this,
-                    [this] { emit ocrRequested(image_); });
+    showShortcut(menu->addAction(glyph(QStringLiteral("image-copy")), tr("复制图像"), this,
+                                 [this] { emit copyRequested(image_); }), "pinCopy");
+    showShortcut(menu->addAction(glyph(QStringLiteral("image-save")), tr("保存图片"), this,
+                                 [this] { emit saveRequested(image_); }), "pinSave");
+    showShortcut(menu->addAction(glyph(QStringLiteral("ocr")), tr("文字识别"), this,
+                                 [this] { emit ocrRequested(image_); }), "pinOcr");
     menu->addSeparator();
     auto *turn = menu->addMenu(glyph(QStringLiteral("reset")), tr("旋转"));
-    turn->addAction(tr("向左旋转 90°"), this, [this] { rotate(-1); });
-    turn->addAction(tr("向右旋转 90°"), this, [this] { rotate(1); });
+    showShortcut(turn->addAction(tr("向左旋转 90°"), this, [this] { rotate(-1); }), "pinRotateLeft");
+    showShortcut(turn->addAction(tr("向右旋转 90°"), this, [this] { rotate(1); }), "pinRotateRight");
     // Turning the picture over is what a reference shot of a diagram needs, and a pin
     // is where a reference shot lives.
     turn->addSeparator();
-    turn->addAction(tr("水平翻转"), this, [this] { flip(true); });
-    turn->addAction(tr("垂直翻转"), this, [this] { flip(false); });
+    showShortcut(turn->addAction(tr("水平翻转"), this, [this] { flip(true); }), "pinFlipHorizontal");
+    showShortcut(turn->addAction(tr("垂直翻转"), this, [this] { flip(false); }), "pinFlipVertical");
     auto *transparency = menu->addMenu(tr("透明度"));
     for (const int percent : {0, 25, 50, 75, 90}) {
         auto *action = transparency->addAction(QStringLiteral("%1%").arg(100 - percent));
@@ -456,6 +490,7 @@ QMenu *PinnedImageWindow::createContextMenu() {
         connect(action, &QAction::triggered, this, [this, percent] { setTransparency(percent / 100.0); });
     }
     auto *shadow = menu->addAction(glyph(QStringLiteral("shadow")), tr("阴影"));
+    showShortcut(shadow, "pinToggleShadow");
     shadow->setCheckable(true);
     shadow->setChecked(style_.shadow);
     // A picture dropped on the screen out of nowhere has no shadow to turn off: only a
@@ -464,7 +499,7 @@ QMenu *PinnedImageWindow::createContextMenu() {
     connect(shadow, &QAction::triggered, this, [this](bool on) { setShadowEnabled(on); });
     menu->addSeparator();
     auto *zoom = menu->addMenu(glyph(QStringLiteral("magnifier")), tr("缩放"));
-    zoom->addAction(glyph(QStringLiteral("fit")), tr("适应屏幕"), this, [this] { fitToScreen(); });
+    showShortcut(zoom->addAction(glyph(QStringLiteral("fit")), tr("适应屏幕"), this, [this] { fitToScreen(); }), "pinReset");
     zoom->addAction(tr("原始大小"), this, [this] { setZoom(1.0); });
     if (!placement_.isEmpty()) {
         // Only offered when there is somewhere to go back to; a pin that was centred
@@ -475,7 +510,7 @@ QMenu *PinnedImageWindow::createContextMenu() {
         });
     }
     menu->addSeparator();
-    menu->addAction(glyph(QStringLiteral("close")), tr("关闭"), this, &QWidget::close);
+    showShortcut(menu->addAction(glyph(QStringLiteral("close")), tr("关闭"), this, &QWidget::close), "pinClose");
     return menu;
 }
 

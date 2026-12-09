@@ -508,16 +508,14 @@
         <translation>全域批註不能包含辨識文字</translation>
     </message>
     <message>
-        <location filename="../model.cpp" line="239"/>
-        <location filename="../model.cpp" line="1648"/>
-        <location filename="../model.cpp" line="1730"/>
+        <location filename="../model.cpp" line="1756"/>
+        <location filename="../model.cpp" line="1838"/>
         <source>点标注超出画布</source>
         <translation>點標註超出畫布</translation>
     </message>
     <message>
-        <location filename="../model.cpp" line="243"/>
-        <location filename="../model.cpp" line="1739"/>
-        <location filename="../model.cpp" line="1745"/>
+        <location filename="../model.cpp" line="1847"/>
+        <location filename="../model.cpp" line="1853"/>
         <source>框选超出画布</source>
         <translation>框選超出畫布</translation>
     </message>
@@ -913,14 +911,17 @@
         <translation>圖片檔案不能超過 48 MB</translation>
     </message>
     <message>
+        <location filename="../model.cpp" line="136"/>
         <source>不支持或无法识别的图片格式</source>
         <translation>不支援或無法辨識的圖片格式</translation>
     </message>
     <message>
+        <location filename="../model.cpp" line="137"/>
         <source>图片损坏或无法读取</source>
         <translation>圖片已損毀或無法讀取</translation>
     </message>
     <message>
+        <location filename="../model.cpp" line="138"/>
         <source>图片尺寸超出限制（最多 3200 万像素，单边最多 32767 像素）</source>
         <translation>圖片尺寸超出限制（最多 3200 萬像素，單邊最多 32767 像素）</translation>
     </message>
@@ -1294,10 +1295,106 @@
         <translation>複製 JSON 與圖片</translation>
     </message>
     <message>
-        <location filename="../settings.cpp" line="118"/>
-        <location filename="../settings.cpp" line="135"/>
+        <location filename="../settings.cpp" line="117"/>
+        <location filename="../settings.cpp" line="126"/>
+        <location filename="../settings.cpp" line="143"/>
+        <location filename="../settings.cpp" line="178"/>
         <source>保存图片</source>
         <translation>儲存圖片</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="113"/>
+        <source>贴图（剪贴板）</source>
+        <translation>釘選圖片（剪貼簿）</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="114"/>
+        <source>隐藏 / 显示所有贴图</source>
+        <translation>隱藏 / 顯示所有釘選圖片</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="115"/>
+        <location filename="../settings.cpp" line="136"/>
+        <source>贴图</source>
+        <translation>貼圖</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="116"/>
+        <location filename="../settings.cpp" line="125"/>
+        <source>复制图像</source>
+        <translation>複製影像</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="118"/>
+        <location filename="../settings.cpp" line="127"/>
+        <source>批注</source>
+        <translation>批註</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="119"/>
+        <location filename="../settings.cpp" line="128"/>
+        <source>文字识别</source>
+        <translation>文字辨識</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="120"/>
+        <source>取色</source>
+        <translation>取色</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="121"/>
+        <source>长截图</source>
+        <translation>長截圖</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="122"/>
+        <source>画笔</source>
+        <translation>畫筆</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="123"/>
+        <source>马赛克</source>
+        <translation>馬賽克</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="124"/>
+        <source>撤销绘制</source>
+        <translation>復原繪製</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="129"/>
+        <source>向左旋转 90°</source>
+        <translation>向左旋轉 90°</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="130"/>
+        <source>向右旋转 90°</source>
+        <translation>向右旋轉 90°</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="131"/>
+        <source>水平翻转</source>
+        <translation>水平翻轉</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="132"/>
+        <source>垂直翻转</source>
+        <translation>垂直翻轉</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="133"/>
+        <source>切换阴影</source>
+        <translation>切換陰影</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="134"/>
+        <source>适应屏幕</source>
+        <translation>適應螢幕</translation>
+    </message>
+    <message>
+        <location filename="../settings.cpp" line="135"/>
+        <source>关闭贴图</source>
+        <translation>關閉釘選圖片</translation>
     </message>
     <message>
         <location filename="../settings.cpp" line="119"/>
@@ -2180,42 +2277,52 @@
         <translation>專案頁面收藏格式不正確</translation>
     </message>
     <message>
+        <location filename="../model.cpp" line="292"/>
         <source>关联移动区域无效。</source>
         <translation>關聯移動區域無效。</translation>
     </message>
     <message>
+        <location filename="../model.cpp" line="280"/>
         <source>同一页有重复的批注编号。</source>
         <translation>同一頁有重複的批註編號。</translation>
     </message>
     <message>
+        <location filename="../imageset.cpp" line="57"/>
         <source>图集批注文字超过 10000 个 UTF-16 码元。</source>
         <translation>圖集批註文字超過 10000 個 UTF-16 碼元。</translation>
     </message>
     <message>
+        <location filename="../imageset.cpp" line="55"/>
         <source>图集最多允许 1000 条批注。</source>
         <translation>圖集最多允許 1000 條批註。</translation>
     </message>
     <message>
+        <location filename="../model.cpp" line="283"/>
         <source>批注文字超过 10000 个 UTF-16 码元。</source>
         <translation>批註文字超過 10000 個 UTF-16 碼元。</translation>
     </message>
     <message>
+        <location filename="../model.cpp" line="301"/>
         <source>框选为空或超出画布。</source>
         <translation>框選為空或超出畫布。</translation>
     </message>
     <message>
+        <location filename="../model.cpp" line="297"/>
         <source>点标注超出画布。</source>
         <translation>點標註超出畫布。</translation>
     </message>
     <message>
+        <location filename="../model.cpp" line="278"/>
         <source>缺少批注编号。</source>
         <translation>缺少批註編號。</translation>
     </message>
     <message>
+        <location filename="../imageset.cpp" line="59"/>
         <source>请填写图集批注文字。</source>
         <translation>請填寫圖集批註文字。</translation>
     </message>
     <message>
+        <location filename="../model.cpp" line="285"/>
         <source>请填写批注文字。</source>
         <translation>請填寫批註文字。</translation>
     </message>
@@ -2924,7 +3031,8 @@
 確定要取消本次工作階段並返回嗎？</translation>
     </message>
     <message>
-        <location filename="../b2window.cpp" line="510"/>
+        <location filename="../b2window.cpp" line="570"/>
+        <location filename="../b2window.cpp" line="1706"/>
         <source>无法读取图片或项目文件</source>
         <translation>無法讀取圖片或專案檔案</translation>
     </message>
@@ -3025,7 +3133,8 @@
         <translation>無效的影像資料。</translation>
     </message>
     <message>
-        <location filename="../b2window.cpp" line="1749"/>
+        <location filename="../b2window.cpp" line="2130"/>
+        <location filename="../b2window.cpp" line="2143"/>
         <source>未找到对应页面。</source>
         <translation>找不到對應頁面。</translation>
     </message>
@@ -3193,10 +3302,12 @@
         <translation>正在處理目前專案的儲存確認，請稍候。</translation>
     </message>
     <message>
+        <location filename="../b2window.cpp" line="1797"/>
         <source>JSON 文件 (*.json);;全部文件 (*.*)</source>
         <translation>JSON 檔案 (*.json);;所有檔案 (*.*)</translation>
     </message>
     <message>
+        <location filename="../b2window.cpp" line="1817"/>
         <source>这个路径用于保存 AI 反馈，请将草稿另存为其他文件。</source>
         <translation>這個路徑用於儲存 AI 回饋，請將草稿另存為其他檔案。</translation>
     </message>
@@ -3273,22 +3384,19 @@
     </message>
     <message>
         <location filename="../capturetoolbar.cpp" line="414"/>
-        <location filename="../capturetoolbar.cpp" line="499"/>
-        <location filename="../capturetoolbar.cpp" line="1830"/>
+        <location filename="../capturetoolbar.cpp" line="506"/>
         <source>复制图像</source>
         <translation>複製影像</translation>
     </message>
     <message>
         <location filename="../capturetoolbar.cpp" line="413"/>
-        <location filename="../capturetoolbar.cpp" line="503"/>
-        <location filename="../capturetoolbar.cpp" line="1831"/>
+        <location filename="../capturetoolbar.cpp" line="510"/>
         <source>保存图片</source>
         <translation>儲存圖片</translation>
     </message>
     <message>
         <location filename="../capturetoolbar.cpp" line="408"/>
-        <location filename="../capturetoolbar.cpp" line="505"/>
-        <location filename="../capturetoolbar.cpp" line="1833"/>
+        <location filename="../capturetoolbar.cpp" line="512"/>
         <source>文字识别</source>
         <translation>文字辨識</translation>
     </message>
@@ -3328,15 +3436,9 @@
     </message>
     <message>
         <location filename="../capturetoolbar.cpp" line="412"/>
-        <location filename="../capturetoolbar.cpp" line="501"/>
-        <location filename="../capturetoolbar.cpp" line="1832"/>
+        <location filename="../capturetoolbar.cpp" line="508"/>
         <source>贴图</source>
         <translation>貼圖</translation>
-    </message>
-    <message>
-        <location filename="../capturetoolbar.cpp" line="1834"/>
-        <source>取色</source>
-        <translation>取色</translation>
     </message>
     <message>
         <location filename="../capturetoolbar.cpp" line="546"/>
@@ -3408,11 +3510,6 @@
         <translation>向外擴展 1 px</translation>
     </message>
     <message>
-        <location filename="../capturetoolbar.cpp" line="1843"/>
-        <source>移动选区 1 px</source>
-        <translation>移動選區 1 px</translation>
-    </message>
-    <message>
         <location filename="../capturetoolbar.cpp" line="1790"/>
         <source>截图历史</source>
         <translation>截圖歷史</translation>
@@ -3448,21 +3545,14 @@
         <translation>還原上次選區</translation>
     </message>
     <message>
+        <location filename="../capturetoolbar.cpp" line="1849"/>
+        <source>移动指针 1 px</source>
+        <translation>移動游標 1 px</translation>
+    </message>
+    <message>
         <location filename="../capturetoolbar.cpp" line="1844"/>
         <source>取消</source>
         <translation>取消</translation>
-    </message>
-    <message>
-        <location filename="../capturetoolbar.cpp" line="401"/>
-        <location filename="../capturetoolbar.cpp" line="511"/>
-        <source>画笔（B）</source>
-        <translation>畫筆（B）</translation>
-    </message>
-    <message>
-        <location filename="../capturetoolbar.cpp" line="402"/>
-        <location filename="../capturetoolbar.cpp" line="513"/>
-        <source>马赛克（M）</source>
-        <translation>馬賽克（M）</translation>
     </message>
     <message>
         <location filename="../capturetoolbar.cpp" line="405"/>
@@ -3471,19 +3561,14 @@
         <translation>繪製設定</translation>
     </message>
     <message>
-        <location filename="../capturetoolbar.cpp" line="406"/>
-        <location filename="../capturetoolbar.cpp" line="517"/>
-        <source>撤销绘制（Ctrl+Z）</source>
-        <translation>復原繪製（Ctrl+Z）</translation>
-    </message>
-    <message>
         <location filename="../capturetoolbar.cpp" line="631"/>
         <source>撤销绘制后可开始长截图</source>
         <translation>復原繪製後即可開始長截圖</translation>
     </message>
     <message>
-        <location filename="../capturetoolbar.cpp" line="1754"/>
-        <location filename="../capturetoolbar.cpp" line="1835"/>
+        <location filename="../capturetoolbar.cpp" line="401"/>
+        <location filename="../capturetoolbar.cpp" line="518"/>
+        <location filename="../capturetoolbar.cpp" line="1762"/>
         <source>画笔</source>
         <translation>畫筆</translation>
     </message>
@@ -3548,12 +3633,14 @@
         <translation>強度</translation>
     </message>
     <message>
-        <location filename="../capturetoolbar.cpp" line="1836"/>
+        <location filename="../capturetoolbar.cpp" line="402"/>
+        <location filename="../capturetoolbar.cpp" line="520"/>
         <source>马赛克</source>
         <translation>馬賽克</translation>
     </message>
     <message>
-        <location filename="../capturetoolbar.cpp" line="1837"/>
+        <location filename="../capturetoolbar.cpp" line="406"/>
+        <location filename="../capturetoolbar.cpp" line="524"/>
         <source>撤销绘制</source>
         <translation>復原繪製</translation>
     </message>
@@ -3591,21 +3678,29 @@
         <translation>設定未能儲存：</translation>
     </message>
     <message>
-        <location filename="../controller.cpp" line="184"/>
-        <source>截图快捷键未能注册，请右键托盘打开设置修改。</source>
-        <translation>截圖快速鍵未能註冊，請在系統匣圖示上按右鍵開啟設定修改。</translation>
-    </message>
-    <message>
         <location filename="../controller.cpp" line="322"/>
         <source>打开图片或项目</source>
         <translation>開啟圖片或專案</translation>
     </message>
     <message>
-        <location filename="../controller.cpp" line="321"/>
-        <location filename="../controller.cpp" line="333"/>
-        <location filename="../controller.cpp" line="334"/>
+        <location filename="../controller.cpp" line="332"/>
         <source>新建批注（空窗口）</source>
         <translation>新增批註（空視窗）</translation>
+    </message>
+    <message>
+        <location filename="../controller.cpp" line="194"/>
+        <source>“%1”快捷键未能注册，请右键托盘打开设置修改。</source>
+        <translation>無法註冊「%1」快捷鍵，請從系統匣選單開啟設定並修改。</translation>
+    </message>
+    <message>
+        <location filename="../controller.cpp" line="333"/>
+        <source>贴图（剪贴板）</source>
+        <translation>釘選圖片（剪貼簿）</translation>
+    </message>
+    <message>
+        <location filename="../controller.cpp" line="334"/>
+        <source>隐藏 / 显示所有贴图</source>
+        <translation>隱藏 / 顯示所有釘選圖片</translation>
     </message>
     <message>
         <location filename="../controller.cpp" line="323"/>
@@ -3628,7 +3723,6 @@
         <translation>結束</translation>
     </message>
     <message>
-        <location filename="../controller.cpp" line="320"/>
         <location filename="../controller.cpp" line="331"/>
         <source>截图</source>
         <translation>截圖</translation>
@@ -3644,28 +3738,11 @@
         <translation>介面語言載入失敗，請重新安裝 EditHere。</translation>
     </message>
     <message>
-        <location filename="../controller.cpp" line="424"/>
-        <source>截图快捷键无法注册，请更换组合键。</source>
-        <translation>截圖快速鍵無法註冊，請更換組合鍵。</translation>
-    </message>
-    <message>
-        <location filename="../controller.cpp" line="404"/>
-        <source>
-原快捷键未能恢复，请重新设置截图快捷键。</source>
-        <translation>
-原快速鍵未能還原，請重新設定截圖快速鍵。</translation>
-    </message>
-    <message>
         <location filename="../controller.cpp" line="398"/>
         <source>
 开机自启未能恢复：</source>
         <translation>
 開機自動啟動未能還原：</translation>
-    </message>
-    <message>
-        <location filename="../controller.cpp" line="517"/>
-        <source>截图快捷键未能恢复，请在设置中更换组合键。</source>
-        <translation>截圖快速鍵未能還原，請在設定中更換組合鍵。</translation>
     </message>
     <message>
         <location filename="../controller.cpp" line="529"/>
@@ -3712,33 +3789,6 @@
         <location filename="../controller.cpp" line="1067"/>
         <source>找不到选区下可滚动的窗口，请重试。</source>
         <translation>找不到選區下可捲動的視窗，請重試。</translation>
-    </message>
-    <message>
-        <location filename="../controller.cpp" line="188"/>
-        <source>新建批注快捷键未能注册，请右键托盘打开设置修改。</source>
-        <translation>新增批註快速鍵未能註冊，請在系統匣圖示上按右鍵開啟設定修改。</translation>
-    </message>
-    <message>
-        <location filename="../controller.cpp" line="406"/>
-        <source>
-原快捷键未能恢复，请重新设置新建批注快捷键。</source>
-        <translation>
-原快速鍵未能還原，請重新設定新增批註快速鍵。</translation>
-    </message>
-    <message>
-        <location filename="../controller.cpp" line="427"/>
-        <source>新建批注快捷键无法注册，请更换组合键。</source>
-        <translation>新增批註快速鍵無法註冊，請更換組合鍵。</translation>
-    </message>
-    <message>
-        <location filename="../controller.cpp" line="428"/>
-        <source>新建批注（空窗口）：</source>
-        <translation>新增批註（空視窗）：</translation>
-    </message>
-    <message>
-        <location filename="../controller.cpp" line="522"/>
-        <source>新建批注快捷键未能恢复，请在设置中更换组合键。</source>
-        <translation>新增批註快速鍵未能還原，請在設定中更換組合鍵。</translation>
     </message>
     <message>
         <location filename="../controller.cpp" line="582"/>
@@ -3913,6 +3963,11 @@
         <translation>無法開啟歷史截圖</translation>
     </message>
     <message>
+        <location filename="../controller.cpp" line="1869"/>
+        <source>剪贴板中没有图片。</source>
+        <translation>剪貼簿中沒有圖片。</translation>
+    </message>
+    <message>
         <location filename="../controller.cpp" line="1843"/>
         <source>置顶图片</source>
         <translation>置頂圖片</translation>
@@ -3937,6 +3992,17 @@
         <location filename="../controller.cpp" line="1867"/>
         <source>已保存 %1</source>
         <translation>已儲存 %1</translation>
+    </message>
+    <message>
+        <location filename="../controller.cpp" line="422"/>
+        <location filename="../controller.cpp" line="541"/>
+        <source>“%1”快捷键未能恢复，请在设置中更换组合键。</source>
+        <translation>無法還原「%1」快捷鍵，請在設定中更換組合鍵。</translation>
+    </message>
+    <message>
+        <location filename="../controller.cpp" line="444"/>
+        <source>“%1”快捷键无法注册，请更换组合键。</source>
+        <translation>無法註冊「%1」快捷鍵，請更換組合鍵。</translation>
     </message>
     <message>
         <location filename="../controller.cpp" line="1526"/>
@@ -4412,12 +4478,14 @@
         <translation>&lt;h3&gt;1. 傳送 JSON 文字被截斷，又無法傳送 JSON 檔案？&lt;/h3&gt;&lt;p&gt;在「複製 JSON 內容」按鈕內的選項中選擇「不附帶原圖資訊」，再複製 JSON 內容，並向 Agent 一起上傳原圖。&lt;/p&gt;&lt;h3&gt;2. 都不支援上傳，只支援對話怎麼辦？&lt;/h3&gt;&lt;p&gt;可以嘗試傳送不包含原圖資訊的 JSON 文字。但由於沒有附帶原圖，暫時無法確認效果。&lt;/p&gt;&lt;h3&gt;3. AI 沒認出來原圖資訊怎麼辦？&lt;/h3&gt;&lt;p&gt;可以在提示詞中加一句：「參考 JSON 檔案中的圖片資訊……」；如果仍失敗，建議使用第一種方式。&lt;/p&gt;&lt;h3&gt;4. 貼上檔案時只有 JSON，沒有圖片？&lt;/h3&gt;&lt;p&gt;部分用戶端只接收檔案清單中的一個附件。先貼上「複製 JSON 內容」，再用「複製帶批註圖片」（Ctrl+C）單獨貼上 PNG 圖片。按鈕若未顯示，可從底部「更多」選單進入。組圖和影片按需逐頁或逐影格複製，也可儲存圖片後拖入用戶端。&lt;/p&gt;</translation>
     </message>
     <message>
-        <location filename="../editor.cpp" line="2708"/>
+        <location filename="../b2window.cpp" line="1693"/>
+        <location filename="../editor.cpp" line="2715"/>
         <source>打开图片、视频或项目</source>
         <translation>開啟圖片、影片或專案</translation>
     </message>
     <message>
-        <location filename="../editor.cpp" line="2709"/>
+        <location filename="../b2window.cpp" line="1694"/>
+        <location filename="../editor.cpp" line="2716"/>
         <source>图片、视频或项目 (*.png *.jpg *.jpeg *.webp *.bmp *.mp4 *.mov *.mkv *.webm *.avi *.m4v *.json *.edithere);;所有文件 (*)</source>
         <translation>圖片、影片或專案 (*.png *.jpg *.jpeg *.webp *.bmp *.mp4 *.mov *.mkv *.webm *.avi *.m4v *.json *.edithere);;所有檔案 (*)</translation>
     </message>
@@ -5127,9 +5195,59 @@
         <translation>移動至取色位置 · C 複製顏色值 · Shift 切換格式 · Esc 結束取色</translation>
     </message>
     <message>
-        <location filename="../overlay.cpp" line="477"/>
-        <source>拖动移动选区 · 8 锚点缩放 · 双击或 Ctrl+C 复制 · 回车批注 · C 取色 · Esc 取消</source>
-        <translation>拖曳移動選區 · 8 錨點縮放 · 連按兩下或 Ctrl+C 複製 · Enter 批註 · C 取色 · Esc 取消</translation>
+        <location filename="../overlay.cpp" line="487"/>
+        <source>在选区内拖动画笔</source>
+        <translation>在選取範圍內拖曳畫筆</translation>
+    </message>
+    <message>
+        <location filename="../overlay.cpp" line="487"/>
+        <source>在选区内拖出马赛克区域</source>
+        <translation>在選取範圍內拖曳以套用馬賽克</translation>
+    </message>
+    <message>
+        <location filename="../overlay.cpp" line="488"/>
+        <source>撤销绘制</source>
+        <translation>復原繪製</translation>
+    </message>
+    <message>
+        <location filename="../overlay.cpp" line="489"/>
+        <source>Esc 退出画笔</source>
+        <translation>Esc 離開畫筆模式</translation>
+    </message>
+    <message>
+        <location filename="../overlay.cpp" line="489"/>
+        <source>Esc 退出马赛克</source>
+        <translation>Esc 離開馬賽克模式</translation>
+    </message>
+    <message>
+        <location filename="../overlay.cpp" line="491"/>
+        <source>拖动移动选区 · 8 锚点缩放 · 双击复制</source>
+        <translation>拖曳移動選取範圍 · 用 8 個控制點縮放 · 按兩下複製</translation>
+    </message>
+    <message>
+        <location filename="../overlay.cpp" line="492"/>
+        <source>复制图像</source>
+        <translation>複製影像</translation>
+    </message>
+    <message>
+        <location filename="../overlay.cpp" line="493"/>
+        <source>批注</source>
+        <translation>批註</translation>
+    </message>
+    <message>
+        <location filename="../overlay.cpp" line="494"/>
+        <source>贴图</source>
+        <translation>貼圖</translation>
+    </message>
+    <message>
+        <location filename="../overlay.cpp" line="495"/>
+        <source>取色</source>
+        <translation>取色</translation>
+    </message>
+    <message>
+        <location filename="../overlay.cpp" line="496"/>
+        <source>Esc 取消</source>
+        <translation>Esc 取消</translation>
     </message>
     <message>
         <location filename="../overlay.cpp" line="486"/>
@@ -5152,16 +5270,6 @@
         <translation>%1  ·  %2 / %3  ·  滾輪 ↑ 更大 ↓ 更小</translation>
     </message>
     <message>
-        <location filename="../overlay.cpp" line="474"/>
-        <source>在选区内拖动画笔 · Ctrl+Z 撤销 · Esc 退出画笔</source>
-        <translation>在選區內拖動畫筆 · Ctrl+Z 復原 · Esc 退出畫筆</translation>
-    </message>
-    <message>
-        <location filename="../overlay.cpp" line="476"/>
-        <source>在选区内拖出马赛克区域 · Ctrl+Z 撤销 · Esc 退出马赛克</source>
-        <translation>在選區內拖出馬賽克區域 · Ctrl+Z 復原 · Esc 退出馬賽克</translation>
-    </message>
-    <message>
         <location filename="../overlay.cpp" line="480"/>
         <source>松开鼠标完成选区 · Esc 取消</source>
         <translation>放開滑鼠完成選區 · Esc 取消</translation>
@@ -5180,9 +5288,15 @@
         <translation>批註</translation>
     </message>
     <message>
-        <location filename="../pinnedimagewindow.cpp" line="436"/>
+        <location filename="../pinnedimagewindow.cpp" line="68"/>
+        <location filename="../pinnedimagewindow.cpp" line="470"/>
         <source>复制图像</source>
         <translation>複製影像</translation>
+    </message>
+    <message>
+        <location filename="../pinnedimagewindow.cpp" line="66"/>
+        <source>拖动移动 · 拖边缘缩放 · 滚轮缩放 · Ctrl+滚轮调节透明度 · 双击关闭 · 右键更多选项</source>
+        <translation>拖曳移動 · 拖曳邊緣調整大小 · 滾輪縮放 · Ctrl+滾輪調整透明度 · 按兩下關閉 · 按右鍵開啟更多選項</translation>
     </message>
     <message>
         <location filename="../pinnedimagewindow.cpp" line="438"/>
@@ -5250,12 +5364,8 @@
         <translation>透明度</translation>
     </message>
     <message>
-        <location filename="../pinnedimagewindow.cpp" line="61"/>
-        <source>拖动移动 · 拖边缘缩放 · 滚轮缩放 · 双击关闭 · Ctrl+C 复制 · 右键更多选项 · Esc 关闭</source>
-        <translation>拖曳移動 · 拖曳邊緣縮放 · 滾輪縮放 · 雙擊關閉 · Ctrl+C 複製 · 右鍵更多選項 · Esc 關閉</translation>
-    </message>
-    <message>
-        <location filename="../pinnedimagewindow.cpp" line="478"/>
+        <location filename="../pinnedimagewindow.cpp" line="70"/>
+        <location filename="../pinnedimagewindow.cpp" line="513"/>
         <source>关闭</source>
         <translation>關閉</translation>
     </message>
@@ -5585,6 +5695,16 @@
         <location filename="../settingsdialog.cpp" line="700"/>
         <source>全局快捷键</source>
         <translation>全域快速鍵</translation>
+    </message>
+    <message>
+        <location filename="../settingsdialog.cpp" line="692"/>
+        <source>截图界面快捷键</source>
+        <translation>截圖介面快捷鍵</translation>
+    </message>
+    <message>
+        <location filename="../settingsdialog.cpp" line="693"/>
+        <source>贴图窗口快捷键</source>
+        <translation>釘選視窗快捷鍵</translation>
     </message>
     <message>
         <location filename="../settingsdialog.cpp" line="702"/>

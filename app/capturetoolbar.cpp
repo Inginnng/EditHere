@@ -398,20 +398,20 @@ CaptureToolbar::CaptureToolbar(QWidget *parent) : QWidget(parent) {
     status_->setObjectName(QStringLiteral("captureBusyStatus"));
     actions_->addWidget(status_);
     status_->hide();
-    brush_ = addButton(QStringLiteral("brush"), tr("画笔（B）"));
-    mosaic_ = addButton(QStringLiteral("mosaic"), tr("马赛克（M）"));
+    brush_ = addButton(QStringLiteral("brush"), tr("画笔"), "captureBrush");
+    mosaic_ = addButton(QStringLiteral("mosaic"), tr("马赛克"), "captureMosaic");
     for (auto *tool : {brush_, mosaic_})
         tool->setCheckable(true);
     markupSettings_ = addButton(QStringLiteral("layout-settings"), tr("绘制设置"));
-    undoMarkup_ = addButton(QStringLiteral("undo"), tr("撤销绘制（Ctrl+Z）"));
+    undoMarkup_ = addButton(QStringLiteral("undo"), tr("撤销绘制"), "captureUndo");
     actions_->addWidget(captureSeparator(this), 0, Qt::AlignVCenter);
-    (void)addButton(QStringLiteral("ocr"), tr("文字识别"));
-    (void)addButton(QStringLiteral("scroll"), tr("长截图"));
+    (void)addButton(QStringLiteral("ocr"), tr("文字识别"), "captureOcr");
+    (void)addButton(QStringLiteral("scroll"), tr("长截图"), "captureScroll");
     actions_->addWidget(captureSeparator(this), 0, Qt::AlignVCenter);
-    (void)addButton(QStringLiteral("edit"), tr("批注"));
-    (void)addButton(QStringLiteral("pin"), tr("贴图"));
-    (void)addButton(QStringLiteral("image-save"), tr("保存图片"));
-    (void)addButton(QStringLiteral("image-copy"), tr("复制图像"));
+    (void)addButton(QStringLiteral("edit"), tr("批注"), "captureAnnotate");
+    (void)addButton(QStringLiteral("pin"), tr("贴图"), "capturePin");
+    (void)addButton(QStringLiteral("image-save"), tr("保存图片"), "captureSave");
+    (void)addButton(QStringLiteral("image-copy"), tr("复制图像"), "captureCopy");
     more_ = new QPushButton(this);
     more_->setObjectName(QStringLiteral("captureMore"));
     styleCaptureToolButton(more_, QStringLiteral("more"));
@@ -454,12 +454,13 @@ void CaptureToolbar::changeEvent(QEvent *event) {
     QWidget::changeEvent(event);
 }
 
-QPushButton *CaptureToolbar::addButton(const QString &glyphName, const QString &label) {
+QPushButton *CaptureToolbar::addButton(const QString &glyphName, const QString &label, const QString &shortcutId) {
     auto *button = new QPushButton(this);
     const bool isPrimary = glyphName == QLatin1String("edit");
     if (isPrimary)
         button->setProperty("primary", true);
     styleCaptureToolButton(button, glyphName);
+    button->setProperty("shortcutId", shortcutId);
     button->setToolTip(label);
     button->setAccessibleName(label);
     connect(button, &QPushButton::clicked, this, [this, glyphName] {
@@ -489,6 +490,12 @@ QPushButton *CaptureToolbar::addButton(const QString &glyphName, const QString &
     return button;
 }
 
+void CaptureToolbar::setShortcuts(const QMap<QString, QKeySequence> &shortcuts) {
+    shortcuts_ = shortcuts;
+    retranslate();
+    updateActionAvailability();
+}
+
 void CaptureToolbar::retranslate() {
     // The buttons are found by their glyph so a language change does not have to
     // remember the order they were created in.
@@ -508,15 +515,15 @@ void CaptureToolbar::retranslate() {
         else if (name == QLatin1String("scroll"))
             label = tr("长截图");
         else if (name == QLatin1String("brush"))
-            label = tr("画笔（B）");
+            label = tr("画笔");
         else if (name == QLatin1String("mosaic"))
-            label = tr("马赛克（M）");
+            label = tr("马赛克");
         else if (name == QLatin1String("layout-settings"))
             label = tr("绘制设置");
         else if (name == QLatin1String("undo"))
-            label = tr("撤销绘制（Ctrl+Z）");
+            label = tr("撤销绘制");
         if (!label.isEmpty()) {
-            button->setToolTip(label);
+            button->setToolTip(shortcutCaption(label, shortcuts_.value(button->property("shortcutId").toString())));
             button->setAccessibleName(label);
         }
     }
@@ -628,7 +635,8 @@ void CaptureToolbar::updateActionAvailability() {
         const auto name = button->property("glyphName").toString();
         if (name == QLatin1String("scroll")) {
             button->setEnabled(!busy_ && scrollAvailable_ && !hasMarkup_);
-            button->setToolTip(hasMarkup_ ? tr("撤销绘制后可开始长截图") : tr("长截图"));
+            button->setToolTip(hasMarkup_ ? tr("撤销绘制后可开始长截图") :
+                shortcutCaption(tr("长截图"), shortcuts_.value("captureScroll")));
         } else if (button == undoMarkup_) {
             button->setEnabled(!busy_ && hasMarkup_);
         } else if (button == markupSettings_) {
@@ -1826,21 +1834,19 @@ void CaptureToolbar::buildMenu(QMenu *menu) {
     // The shortcuts are the only way to reach some of this at speed, so they are
     // written down where they can be found.
     auto *keys = menu->addMenu(tr("快捷键"));
+    for (const auto &definition : shortcutDefinitions()) {
+        const auto sequence = shortcuts_.value(definition.id);
+        if (definition.scope == "capture" && !sequence.isEmpty())
+            keys->addAction(shortcutCaption(definition.label, sequence))->setEnabled(false);
+    }
+    keys->addSeparator();
     for (const auto &line : QVector<QPair<QString, QString>>{
-             {QStringLiteral("Ctrl+C / Enter / 双击"), tr("复制图像")},
-             {QStringLiteral("Ctrl+S"), tr("保存图片")},
-             {QStringLiteral("Ctrl+T / Ctrl+2 / P"), tr("贴图")},
-             {QStringLiteral("Shift+C / T"), tr("文字识别")},
-             {QStringLiteral("C"), tr("取色")},
-             {QStringLiteral("B"), tr("画笔")},
-             {QStringLiteral("M"), tr("马赛克")},
-             {QStringLiteral("Ctrl+Z"), tr("撤销绘制")},
              {QStringLiteral("R"), tr("恢复上次选区")},
              {QStringLiteral("H"), tr("更多选项")},
              {QStringLiteral("< / >"), tr("历史截图上一张 / 下一张")},
              {QStringLiteral("Shift + 方向键"), tr("从对角收缩 1 px")},
              {QStringLiteral("Ctrl + 方向键"), tr("向外扩展 1 px")},
-             {QStringLiteral("方向键"), tr("移动选区 1 px")},
+             {QStringLiteral("方向键"), tr("移动指针 1 px")},
              {QStringLiteral("Esc"), tr("取消")}}) {
         auto *action = keys->addAction(QStringLiteral("%1  %2").arg(line.first, line.second));
         action->setEnabled(false);

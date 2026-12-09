@@ -15,13 +15,13 @@ export function resolveAnnotationRect(note: AnnotationItem, blocks: ExplodeBlock
   return preview ?? blocks.find((block) => block.id === note.blockId)?.dest ?? note.movement?.rect ?? note.rect;
 }
 
-function rectArea(rect: PixelRect) {
+export function rectArea(rect: PixelRect) {
   return (rect.x2 - rect.x1) * (rect.y2 - rect.y1);
 }
 
 export function mapRectBetween(rect: PixelRect, from: PixelRect, to: PixelRect): PixelRect {
-  const x = (value: number) => to.x1 + (value - from.x1) * (to.x2 - to.x1) / (from.x2 - from.x1);
-  const y = (value: number) => to.y1 + (value - from.y1) * (to.y2 - to.y1) / (from.y2 - from.y1);
+  const x = (value: number) => from.x1 === from.x2 ? to.x1 : to.x1 + (value - from.x1) * (to.x2 - to.x1) / (from.x2 - from.x1);
+  const y = (value: number) => from.y1 === from.y2 ? to.y1 : to.y1 + (value - from.y1) * (to.y2 - to.y1) / (from.y2 - from.y1);
   return { x1: x(rect.x1), y1: y(rect.y1), x2: x(rect.x2), y2: y(rect.y2) };
 }
 

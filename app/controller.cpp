@@ -52,7 +52,7 @@ constexpr int kScrollManualSampleMs = 60;
 Controller::Controller(QObject *parent, const AppSettings &settings, const QString &settingsFile)
     : QObject(parent), settings_(settings), settingsFile_(settingsFile), editor_(),
       tray_(trayIcon(), this),
-      shortcut_(this), annotateShortcut_(this) {
+      shortcut_(this), annotateShortcut_(this), pinClipboardShortcut_(this), togglePinsShortcut_(this) {
     useB2Ui_ = QGuiApplication::platformName() == "windows" &&
                !QCoreApplication::arguments().contains("--legacy-ui") &&
                WebView2Host::runtimeAvailable();
@@ -61,6 +61,8 @@ Controller::Controller(QObject *parent, const AppSettings &settings, const QStri
                        {{"platform", QGuiApplication::platformName()}, {"b2", useB2Ui_}});
     shortcut_.setObjectName("captureShortcut");
     annotateShortcut_.setObjectName("annotateShortcut");
+    pinClipboardShortcut_.setObjectName("pinClipboardShortcut");
+    togglePinsShortcut_.setObjectName("togglePinsShortcut");
     connect(&editor_, &Editor::agentFinishRequested, this, &Controller::finishAgentSession);
     connect(&editor_, &Editor::projectEdited, this, [this] { updateExitConfirmed_ = false; });
     connect(&editor_, &Editor::agentCancelRequested, this, [this] {
@@ -85,6 +87,10 @@ Controller::Controller(QObject *parent, const AppSettings &settings, const QStri
     captureAction_->setObjectName("trayCapture");
     annotateAction_ = addTrayAction([this] { openAnnotation(); });
     annotateAction_->setObjectName("trayAnnotate");
+    pinClipboardAction_ = addTrayAction([this] { pinClipboard(); });
+    pinClipboardAction_->setObjectName("trayPinClipboard");
+    togglePinsAction_ = addTrayAction([this] { togglePins(); });
+    connect(menu, &QMenu::aboutToShow, this, [this] { togglePinsAction_->setEnabled(!pins_.isEmpty()); });
     openAction_ = addTrayAction([this] { openFromTray(); });
     openAction_->setObjectName("trayOpen");
 #ifdef Q_OS_MAC
@@ -130,6 +136,9 @@ Controller::Controller(QObject *parent, const AppSettings &settings, const QStri
 #endif
     connect(&shortcut_, &GlobalShortcut::triggered, this, &Controller::capture);
     connect(&annotateShortcut_, &GlobalShortcut::triggered, this, &Controller::openAnnotation);
+    connect(&pinClipboardShortcut_, &GlobalShortcut::triggered, this, &Controller::pinClipboard);
+    connect(&togglePinsShortcut_, &GlobalShortcut::triggered, this, &Controller::togglePins);
+    connect(&editor_, &Editor::pinImageRequested, this, [this](const QImage &image) { pinImage(image); });
     connect(&editor_, &Editor::captureRequested, this, &Controller::capture);
     connect(&editor_, &Editor::guideDismissed, this, [this] {
         guidePending_ = false;
@@ -179,13 +188,11 @@ Controller::Controller(QObject *parent, const AppSettings &settings, const QStri
             tray_.showMessage("EditHere", tr("设置未能保存：") + error);
         }
     });
-    if (!shortcut_.start(settings_.shortcuts.value("capture"))) {
-        diagnostics::write(diagnostics::Level::Warning, "shortcuts.register", shortcut_.lastError());
-        tray_.showMessage("EditHere", tr("截图快捷键未能注册，请右键托盘打开设置修改。"));
-    }
-    if (!annotateShortcut_.start(settings_.shortcuts.value("annotate"))) {
-        diagnostics::write(diagnostics::Level::Warning, "shortcuts.annotate.register", annotateShortcut_.lastError());
-        tray_.showMessage("EditHere", tr("新建批注快捷键未能注册，请右键托盘打开设置修改。"));
+    for (const auto &[id, label, shortcut, action] : globalShortcuts()) {
+        if (!shortcut->start(settings_.shortcuts.value(id))) {
+            diagnostics::write(diagnostics::Level::Warning, "shortcuts.register", shortcut->lastError(), {{"action", id}});
+            tray_.showMessage("EditHere", tr("“%1”快捷键未能注册，请右键托盘打开设置修改。").arg(label));
+        }
     }
 }
 Controller::~Controller() = default;
@@ -320,9 +327,15 @@ void Controller::showCurrentWindow() {
     editor_.raise();
     editor_.activateWindow();
 }
+std::array<Controller::GlobalShortcutBinding, 4> Controller::globalShortcuts() {
+    return {{{"capture", tr("截图"), &shortcut_, captureAction_},
+             {"annotate", tr("新建批注（空窗口）"), &annotateShortcut_, annotateAction_},
+             {"pinClipboard", tr("贴图（剪贴板）"), &pinClipboardShortcut_, pinClipboardAction_},
+             {"togglePins", tr("隐藏 / 显示所有贴图"), &togglePinsShortcut_, togglePinsAction_}}};
+}
 void Controller::retranslate() {
-    shortcut_.setAction("capture", tr("截图"));
-    annotateShortcut_.setAction("annotate", tr("新建批注（空窗口）"));
+    for (const auto &[id, label, shortcut, action] : globalShortcuts())
+        shortcut->setAction(id, label);
     if (openAction_) openAction_->setText(tr("打开图片或项目"));
     if (accessibilityAction_) accessibilityAction_->setText(tr("启用系统元素识别"));
     if (settingsAction_) settingsAction_->setText(tr("设置…"));
@@ -332,10 +345,8 @@ void Controller::retranslate() {
 }
 void Controller::updateTrayShortcut() {
     const auto label = settings_.shortcuts.value("capture").toString(QKeySequence::NativeText);
-    captureAction_->setText(label.isEmpty() ? tr("截图") : tr("截图") + "    " + label);
-    const auto annotateLabel = settings_.shortcuts.value("annotate").toString(QKeySequence::NativeText);
-    annotateAction_->setText(annotateLabel.isEmpty() ? tr("新建批注（空窗口）")
-                                                  : tr("新建批注（空窗口）") + "    " + annotateLabel);
+    for (const auto &[id, name, shortcut, action] : globalShortcuts())
+        action->setText(shortcutCaption(name, settings_.shortcuts.value(id)));
     const auto brand = tr("EditHere");
     tray_.setToolTip(label.isEmpty() ? brand : brand + " · " + label);
 }
@@ -387,10 +398,11 @@ QString Controller::applySettingsTransaction(const AppSettings &next, bool *shor
         return error;
 
     const auto previousLanguage = settings_.language;
-    const auto oldShortcut = shortcut_.sequence();
-    const auto oldAnnotateShortcut = annotateShortcut_.sequence();
-    const bool captureChanged = next.shortcuts.value("capture") != settings_.shortcuts.value("capture");
-    const bool annotateChanged = next.shortcuts.value("annotate") != settings_.shortcuts.value("annotate");
+    const auto bindings = globalShortcuts();
+    QMap<GlobalShortcut *, QKeySequence> previousShortcuts;
+    for (const auto &[id, label, shortcut, action] : bindings)
+        if (next.shortcuts.value(id) != settings_.shortcuts.value(id))
+            previousShortcuts.insert(shortcut, shortcut->sequence());
     bool shortcutsApplied = false;
     bool startupApplied = false;
     QString startupError;
@@ -402,12 +414,13 @@ QString Controller::applySettingsTransaction(const AppSettings &next, bool *shor
                 error += tr("\n开机自启未能恢复：") + restoreError;
         }
         if (shortcutsApplied) {
-            if (captureChanged) shortcut_.stop();
-            if (annotateChanged) annotateShortcut_.stop();
-            if (captureChanged && !oldShortcut.isEmpty() && !shortcut_.start(oldShortcut))
-                error += tr("\n原快捷键未能恢复，请重新设置截图快捷键。");
-            if (annotateChanged && !oldAnnotateShortcut.isEmpty() && !annotateShortcut_.start(oldAnnotateShortcut))
-                error += tr("\n原快捷键未能恢复，请重新设置新建批注快捷键。");
+            for (auto *shortcut : previousShortcuts.keys())
+                shortcut->stop();
+            for (const auto &[id, label, shortcut, action] : bindings) {
+                const auto sequence = previousShortcuts.value(shortcut);
+                if (!sequence.isEmpty() && !shortcut->start(sequence))
+                    error += "\n" + tr("“%1”快捷键未能恢复，请在设置中更换组合键。").arg(label);
+            }
         }
         if (next.language != previousLanguage) {
             installLanguage(previousLanguage);
@@ -420,16 +433,17 @@ QString Controller::applySettingsTransaction(const AppSettings &next, bool *shor
         return rollback(startupError);
     if (!installLanguage(next.language))
         return rollback(tr("界面语言加载失败，请重新安装 EditHere。"));
-    if (captureChanged || annotateChanged) {
-        shortcutsApplied = true;
-        if (captureChanged) shortcut_.stop();
-        if (annotateChanged) annotateShortcut_.stop();
-        if (captureChanged && !shortcut_.start(next.shortcuts.value("capture")) && !shortcut_.unavailable())
-            return rollback(shortcut_.lastError().isEmpty() ? tr("截图快捷键无法注册，请更换组合键。")
-                                                            : shortcut_.lastError());
-        if (annotateChanged && !annotateShortcut_.start(next.shortcuts.value("annotate")) && !annotateShortcut_.unavailable())
-            return rollback(annotateShortcut_.lastError().isEmpty() ? tr("新建批注快捷键无法注册，请更换组合键。")
-                : tr("新建批注（空窗口）：") + annotateShortcut_.lastError());
+    shortcutsApplied = true;
+    // Unregister every changed shortcut before registering any so two actions can swap keys.
+    for (auto *shortcut : previousShortcuts.keys())
+        shortcut->stop();
+    for (const auto &[id, label, shortcut, action] : globalShortcuts()) {
+        if (previousShortcuts.contains(shortcut) &&
+            !shortcut->start(next.shortcuts.value(id)) && !shortcut->unavailable()) {
+            const auto details = shortcut->lastError();
+            return rollback(details.isEmpty() ? tr("“%1”快捷键无法注册，请更换组合键。").arg(label)
+                                               : label + " · " + details);
+        }
     }
 
     QString error;
@@ -442,11 +456,14 @@ QString Controller::applySettingsTransaction(const AppSettings &next, bool *shor
         return rollback(error);
 
     if (shortcutsUnavailableOut)
-        *shortcutsUnavailableOut = shortcut_.unavailable() || annotateShortcut_.unavailable();
+        *shortcutsUnavailableOut = std::any_of(bindings.cbegin(), bindings.cend(),
+            [](const auto &binding) { return binding.shortcut->unavailable(); });
     settings_ = next;
     trayClickTimer_.stop();
     editor_.setPreferences(settings_);
     editor_.setShortcuts(settings_.shortcuts);
+    for (auto *pin : pins_)
+        pin->setShortcuts(settings_.shortcuts);
     applyTheme(settings_.theme);
     retranslate();
     return {};
@@ -458,10 +475,12 @@ void Controller::openSettingsDialog(bool updates, bool toolbar, const UpdateChec
     scheduleStartupUpdate();
     if (auto menu = tray_.contextMenu())
         menu->close();
-    const auto activeShortcut = shortcut_.sequence();
-    const auto activeAnnotateShortcut = annotateShortcut_.sequence();
-    shortcut_.stop();
-    annotateShortcut_.stop();
+    const auto bindings = globalShortcuts();
+    QMap<GlobalShortcut *, QKeySequence> activeShortcuts;
+    for (const auto &[id, label, shortcut, action] : bindings) {
+        activeShortcuts.insert(shortcut, shortcut->sequence());
+        shortcut->stop();
+    }
     auto draft = settings_;
     QString startupReadError;
     const bool registered = launchAtLoginEnabled(&startupReadError);
@@ -482,7 +501,8 @@ void Controller::openSettingsDialog(bool updates, bool toolbar, const UpdateChec
         return QString();
     });
     const auto unavailableNotice = tr("当前桌面不支持全局快捷键。设置仍可保存；请使用托盘菜单，或在系统快捷键设置中绑定 EditHere --capture。");
-    if (shortcut_.unavailable() || annotateShortcut_.unavailable())
+    if (std::any_of(bindings.cbegin(), bindings.cend(),
+                    [](const auto &binding) { return binding.shortcut->unavailable(); }))
         dialog.setGlobalShortcutNotice(unavailableNotice);
     dialog.setUpdatePreparationHandler([this] { return confirmUpdateExit(); });
     dialog.setUpdateExitConfirmation([this, &dialog] { return canExitForUpdate(&dialog); });
@@ -514,16 +534,12 @@ void Controller::openSettingsDialog(bool updates, bool toolbar, const UpdateChec
         exitForUpdate();
         return;
     }
-    if (!activeShortcut.isEmpty() &&
-        (!accepted || (shortcut_.sequence().isEmpty() &&
-                       settings_.shortcuts.value("capture") == draft.shortcuts.value("capture"))) &&
-        !shortcut_.start(activeShortcut))
-        tray_.showMessage("EditHere", tr("截图快捷键未能恢复，请在设置中更换组合键。"));
-    if (!activeAnnotateShortcut.isEmpty() &&
-        (!accepted || (annotateShortcut_.sequence().isEmpty() &&
-                       settings_.shortcuts.value("annotate") == draft.shortcuts.value("annotate"))) &&
-        !annotateShortcut_.start(activeAnnotateShortcut))
-        tray_.showMessage("EditHere", tr("新建批注快捷键未能恢复，请在设置中更换组合键。"));
+    for (const auto &[id, label, shortcut, action] : globalShortcuts()) {
+        const auto sequence = activeShortcuts.value(shortcut);
+        if (!sequence.isEmpty() && shortcut->sequence().isEmpty() && settings_.shortcuts.value(id) == sequence &&
+            !shortcut->start(sequence))
+            tray_.showMessage("EditHere", tr("“%1”快捷键未能恢复，请在设置中更换组合键。").arg(label));
+    }
     if (accepted) {
         if (shortcutsUnavailable) {
             diagnostics::write(diagnostics::Level::Warning, "settings.shortcuts", unavailableNotice);
@@ -863,6 +879,7 @@ void Controller::beginCapture(bool fromTray, bool append, bool forAgent) {
             }
             for (auto &frame : frames) {
                 auto overlay = new Overlay(std::move(frame));
+                overlay->setShortcuts(owner->settings_.shortcuts);
                 owner->overlays_.append(overlay);
                 connect(overlay, &Overlay::cancelled, owner, &Controller::cancelCapture);
                 connect(overlay, &Overlay::selectionBegan, owner, [owner, overlay] {
@@ -1843,10 +1860,24 @@ void Controller::recognizeRegion(Overlay *source, OcrLanguageMode language) {
     cancelCapture();
     recognize(picture, language);
 }
+void Controller::pinClipboard() {
+    if (capturing_ || QApplication::activeModalWidget())
+        return;
+    if (auto menu = tray_.contextMenu())
+        menu->close();
+    if (!pinImage(QApplication::clipboard()->image()))
+        tray_.showMessage("EditHere", tr("剪贴板中没有图片。"));
+}
+void Controller::togglePins() {
+    const bool show = std::none_of(pins_.cbegin(), pins_.cend(), [](auto *pin) { return pin->isVisible(); });
+    for (auto *pin : pins_)
+        pin->setVisible(show);
+}
 PinnedImageWindow *Controller::pinImage(const QImage &image, QRect placement) {
     if (image.isNull())
         return nullptr;
     auto *window = new PinnedImageWindow(image, placement);
+    window->setShortcuts(settings_.shortcuts);
     pins_.append(window);
     // A pin owns itself: the window has no parent, so the only thing that ever ends it
     // is the list dropping it.

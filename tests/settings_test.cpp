@@ -1031,6 +1031,54 @@ class SettingsTests : public QObject {
         settings.shortcuts["annotate"] = settings.shortcuts["save"];
         QVERIFY(!validateSettings(settings).isEmpty());
     }
+    void scopedShortcutsAllowReuseAcrossWindows() {
+        auto settings = defaultSettings();
+        QCOMPARE(settings.shortcuts.value("pinClipboard"), QKeySequence("Alt+Shift+3"));
+        QVERIFY(settings.shortcuts.value("togglePins").isEmpty());
+        QCOMPARE(settings.shortcuts.value("pinImage"), settings.shortcuts.value("capturePin"));
+        QCOMPARE(settings.shortcuts.value("captureCopy"), settings.shortcuts.value("pinCopy"));
+        QVERIFY(validateSettings(settings).isEmpty());
+        settings.shortcuts["capturePin"] = settings.shortcuts["captureCopy"];
+        QVERIFY(!validateSettings(settings).isEmpty());
+        settings = defaultSettings();
+        settings.shortcuts["pinCopy"] = settings.shortcuts["pinSave"];
+        QVERIFY(!validateSettings(settings).isEmpty());
+        settings = defaultSettings();
+        settings.shortcuts["togglePins"] = settings.shortcuts["pinAnnotate"];
+        QVERIFY(!validateSettings(settings).isEmpty());
+        settings.shortcuts["togglePins"] = settings.shortcuts["pinClipboard"];
+        QVERIFY(!validateSettings(settings).isEmpty());
+        settings.shortcuts["togglePins"] = QKeySequence("Shift+F3");
+        settings.shortcuts["pinClipboard"] = QKeySequence("F3");
+        QVERIFY(validateSettings(settings).isEmpty());
+    }
+
+    void upgradeDefaultsYieldToExistingBindings() {
+        QTemporaryDir directory;
+        const auto path = directory.filePath("settings.ini");
+        QSettings old(path, QSettings::IniFormat);
+        old.setValue("appearance/theme", "dark");
+        old.setValue("shortcuts/capture", "Ctrl+C");
+        old.setValue("shortcuts/copy", "Ctrl+Alt+C");
+        old.setValue("shortcuts/save", "Ctrl+T");
+        old.setValue("shortcuts/point", "Alt+Shift+3");
+        old.setValue("shortcuts/pinOcr", "");
+        old.sync();
+
+        const auto settings = loadSettings(path);
+        QCOMPARE(settings.theme, ThemeMode::Dark);
+        QCOMPARE(settings.shortcuts.value("capture"), QKeySequence("Ctrl+C"));
+        QCOMPARE(settings.shortcuts.value("copy"), QKeySequence("Ctrl+Alt+C"));
+        QCOMPARE(settings.shortcuts.value("save"), QKeySequence("Ctrl+T"));
+        QCOMPARE(settings.shortcuts.value("point"), QKeySequence("Alt+Shift+3"));
+        QCOMPARE(settings.shortcuts.value("capturePin"), QKeySequence("Ctrl+T"));
+        for (const auto &id : {"pinClipboard", "pinImage", "captureCopy", "pinCopy", "pinOcr"})
+            QVERIFY2(settings.shortcuts.value(id).isEmpty(), id);
+        QVERIFY(validateSettings(settings).isEmpty());
+        QVERIFY(saveSettings(settings, nullptr, path));
+        QVERIFY(loadSettings(path) == settings);
+    }
+
     void legacyAndMalformedNewPreferences() {
         QTemporaryDir directory;
         const auto path = directory.filePath("settings.ini");
