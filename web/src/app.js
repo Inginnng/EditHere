@@ -6,6 +6,7 @@
   const uid = () => 'id-' + (globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2));
   const esc = text => String(text).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const clamp = (v, low, high) => Math.max(low, Math.min(high, v));
+  const boxDragThreshold = 6;
   const rect = (a,b) => ({x1:Math.min(a.x,b.x), y1:Math.min(a.y,b.y), x2:Math.max(a.x,b.x), y2:Math.max(a.y,b.y)});
   const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
   const contains = (r,p) => p.x >= r.x1 && p.x < r.x2 && p.y >= r.y1 && p.y < r.y2;
@@ -16,10 +17,11 @@
   let agentOptions={imageMode:'file',preview:false},pendingImport=null;
   const projectListeners = new Set();
   const selectedGroups = new Set();
-  let drag = null, hover = null, hoverIndex = 0, draftNote = null, recognizedNoteId = null, busy = false, dirty = false, toastTimer, mediaURL = null;
+  let drag = null, hover = null, hoverIndex = 0, hoverCount = 0, draftNote = null, recognizedNoteId = null, busy = false, dirty = false, toastTimer, mediaURL = null;
   let explodeEnabled = false, explosionPreview = null;
   let panX = 0, panY = 0, pan = null, spaceDown = false, spaceUsed = false, annotationsVisible = true, hoveredMovement = null;
   let suppressPinClickUntil = 0, componentWheel = null, exportData = null, exportText = '', exportCache = null, feedbackStamp = null;
+  let validationIssue = null;
   let seeking = false, presentedTime = null, frameCallback = null, linkSignature = null, detectionId = 0;
   const histories = new WeakMap(), detections = new WeakMap(), pendingDetections = new Map();
   let worker;
@@ -47,7 +49,8 @@
   function refreshPageContext(){const page=(doc?.capture||session?.capture)?.page||'';$('page-context').hidden=!page;$('page-description').textContent=page;$('page-description').title=page;}
   function makePageDoc(image,data,name) {const d=makeDoc(image,data);d.name=name||'页面';return d;}
   function isSet() {return session?.kind==='set';}
-  function syncSetOwnership(){for(const id of ['capture-page','add-pages','manage-pages','pages-dialog-add']){const button=$(id);if(button)button.disabled=agentBound&&isSet()&&!session.editablePages;}}
+  function canEditPages() {return isSet()&&(!agentBound||session.editablePages);}
+  function syncSetOwnership(){for(const id of ['capture-page','add-pages','manage-pages','pages-dialog-add'])$(id).disabled=isSet()&&!canEditPages();}
   function pageIndexOf(id=doc?.id) {return isSet()?session.pages.findIndex(page=>page.id===id):-1;}
   function pageDisplayName(page) {const at=pageIndexOf(page.id);return page.name||('页面 '+(at<0?1:at+1));}
   function pageContentCount(page) {return page?page.notes.length+movementMarkers(page).filter(marker=>!marker.noteId).length:0;}
@@ -58,7 +61,7 @@
   const snapshot = d => ({notes:clone(d.notes),layout:clone(d.layout)});
   function remember(before=snapshot(doc)) {const h=history();h.undo.push(before);if(h.undo.length>40)h.undo.shift();h.redo=[];componentWheel=null;}
   function hasContent(d) {return d.notes.length>0||rawMovements(d).some(m=>!equalRect(m.source,m.destination));}
-  function changed() {dirty=true;projectRevision++;for(const listener of projectListeners){try{listener(projectRevision);}catch{ /* Transport errors must not interrupt editing. */ }}}
+  function changed() {validationIssue=null;dirty=true;projectRevision++;for(const listener of projectListeners){try{listener(projectRevision);}catch{ /* Transport errors must not interrupt editing. */ }}}
   function commit() {if(session.kind==='video'&&hasContent(doc)&&!session.frames.includes(doc)){if(session.frames.length>=1000)throw new Error('最多支持 1000 个批注画面');session.frames.push(doc);session.frames.sort((a,b)=>a.timestampUs-b.timestampUs);}changed();refresh();}
   function viewportFit() {
     if(!session)return;
@@ -80,8 +83,9 @@
     function consider(x1,x2,y1,y2){const w=x2-x1,h=y2-y1;if(w<=0||h<=0)return;const scale=Math.min(1,w/session.width,h/session.height),area=w*h;if(!best||scale>best.scale+1e-9||Math.abs(scale-best.scale)<=1e-9&&area>best.area)best={x1,x2,y1,y2,scale,area};}
     const compact=v.clientWidth<900||v.clientWidth/v.clientHeight<=1.2;
     if(compact&&v.clientHeight>430){
-      const top=Math.max(bounds.y1,...blockers.filter(b=>['.header','.page-context','.media-bar','.view-controls'].includes(b.selector)||b.selector==='.utility-dock'&&b.y1<v.clientHeight/2).map(b=>b.y2));
-      const bottom=Math.min(bounds.y2,...blockers.filter(b=>['.set-bar','.sidebar','.tools','#video-controls'].includes(b.selector)||b.selector==='.utility-dock'&&b.y1>=v.clientHeight/2).map(b=>b.y1));
+      const movesWithViewport=b=>b.selector==='.utility-dock'||b.selector==='.set-bar';
+      const top=Math.max(bounds.y1,...blockers.filter(b=>['.header','.page-context','.media-bar','.view-controls'].includes(b.selector)||movesWithViewport(b)&&b.y1<v.clientHeight/2).map(b=>b.y2));
+      const bottom=Math.min(bounds.y2,...blockers.filter(b=>['.sidebar','.tools','#video-controls'].includes(b.selector)||movesWithViewport(b)&&b.y1>=v.clientHeight/2).map(b=>b.y1));
       consider(bounds.x1,bounds.x2,top,bottom);
     }else for(let i=0;i<edges.length-1;i++)for(let j=i+1;j<edges.length;j++){
       const x1=edges[i],x2=edges[j],occupied=blockers.filter(b=>b.x1<x2-1e-7&&b.x2>x1+1e-7).sort((a,b)=>a.y1-b.y1);
@@ -101,8 +105,8 @@
     const next=clamp(value,.00001,16),factor=next/zoom;
     panX=at.x-(at.x-panX)*factor;panY=at.y-(at.y-panY)*factor;zoom=next;fitMode=false;resizeStage();
   }
-  function changeMode(value) {if(drag)cancelDrag();mode=value;hover=null;hoveredMovement=null;selectedNote=null;document.querySelectorAll('[data-mode]').forEach(b=>{b.classList.toggle('active',b.dataset.mode===mode);b.setAttribute('aria-pressed',String(b.dataset.mode===mode));});stage.style.cursor=spaceDown||mode==='pan'?'grab':mode==='select'?'default':'crosshair';$('hint').textContent=({select:doc?.layout?'拖动或八向缩放 · Ctrl / ⌘ 多选 · 组件上滚轮缩放':'拖动批注调整位置 · 点击编号编辑文字',smart:'悬停选块 · 滚轮切换大小 · 拖动手动框选',point:'点一下，精确指向一个像素',rect:'拖出范围，写下修改意见',cut:'拖出组件范围，再拖动或缩放',pan:'拖动自由画布 · 滚轮缩放 · 0 适应画面'})[mode];render();}
-  function activate() {annotationsVisible=true;syncAnnotationVisibility();endExplosion();explodeEnabled=!!doc?.layout;$('empty').hidden=true;$('workspace').hidden=false;$('save-project').disabled=false;$('save-json').disabled=false;$('export').disabled=false;updateMediaMeta();canvas.width=session.width;canvas.height=session.height;$('overlay').setAttribute('viewBox',`0 0 ${session.width} ${session.height}`);$('video-controls').hidden=session.kind!=='video';$('set-bar').hidden=session.kind!=='set';$('group-note').hidden=session.kind!=='set';document.body.dataset.mediaKind=session.kind;selected=null;selectedNote=null;hover=null;dirty=false;changeMode('smart');refresh();viewportFit();if(doc?.notes.length)globalThis.EditHereChrome?.revealNote(null);}
+  function changeMode(value) {if(drag)cancelDrag();mode=value;clearHover();selectedNote=null;document.querySelectorAll('[data-mode]').forEach(b=>{b.classList.toggle('active',b.dataset.mode===mode);b.setAttribute('aria-pressed',String(b.dataset.mode===mode));});stage.style.cursor=spaceDown||mode==='pan'?'grab':mode==='select'?'default':'crosshair';$('hint').textContent=({select:explodeEnabled?'八向自由拉伸 · Shift 等比 · Ctrl / ⌘ 多选':'拖动批注或控制点 · Shift 等比 · 点击编号编辑文字',smart:'悬停选块 · 滚轮切换大小 · 拖动手动框选',point:'点一下，精确指向一个像素',rect:'拖出范围，写下修改意见',cut:'拖出组件范围，再拖动或缩放',pan:'拖动自由画布 · 滚轮缩放 · 0 适应画面'})[mode];render();}
+  function activate() {annotationsVisible=true;syncAnnotationVisibility();endExplosion();explodeEnabled=!!doc?.layout;$('empty').hidden=true;$('workspace').hidden=false;$('save-project').disabled=false;$('save-json').disabled=false;$('export').disabled=false;updateMediaMeta();canvas.width=session.width;canvas.height=session.height;$('overlay').setAttribute('viewBox',`0 0 ${session.width} ${session.height}`);$('video-controls').hidden=session.kind!=='video';$('set-bar').hidden=session.kind!=='set';$('group-note').hidden=session.kind!=='set';document.body.dataset.mediaKind=session.kind;selected=null;validationIssue=null;dirty=false;changeMode('smart');refresh();viewportFit();if(doc?.notes.length)globalThis.EditHereChrome?.revealNote(null);}
   function releaseVideo() {if(frameCallback!==null&&video.cancelVideoFrameCallback)video.cancelVideoFrameCallback(frameCallback);frameCallback=null;video.pause();video.removeAttribute('src');video.load();if(mediaURL)URL.revokeObjectURL(mediaURL);mediaURL=null;presentedTime=null;linkSignature=null;seeking=false;}
   function replaceOK() {if(agentBound&&session){notify('当前素材由 AI 批注会话传入；完成或取消后再打开其他素材');return false;}return !dirty||confirm('当前编辑还没有保存。要替换素材吗？可先取消并保存项目。');}
   async function imageDocFromFile(file,source='file') {const url=URL.createObjectURL(file);try{const image=new Image();image.src=url;await image.decode();sizeOK(image.naturalWidth,image.naturalHeight);const c=makeCanvas(image.naturalWidth,image.naturalHeight);c.getContext('2d').drawImage(image,0,0);const data=c.toDataURL('image/png'),decoded=await decode(data);return makeDoc(decoded,data,null,uid(),captureAt(source,file.name));}finally{URL.revokeObjectURL(url);}}
@@ -148,13 +152,19 @@
     video.pause();endExplosion();
     doc=page;session.activeId=page.id;session.width=page.image.naturalWidth;session.height=page.image.naturalHeight;
     canvas.width=session.width;canvas.height=session.height;$('overlay').setAttribute('viewBox',`0 0 ${session.width} ${session.height}`);
-    explodeEnabled=!!page.layout;selected=null;selectedNote=null;hover=null;hoveredMovement=null;selectedGroups.clear();componentWheel=null;fitMode=true;
+    explodeEnabled=!!page.layout;selected=null;selectedNote=null;clearHover();selectedGroups.clear();componentWheel=null;fitMode=true;
     refresh();viewportFit();detect(page);updateMediaMeta();
   }
   function stepPage(delta) {if(!isSet())return;const at=pageIndexOf();const next=session.pages[(at+delta+session.pages.length)%session.pages.length];if(next)selectPage(next.id);}
   function detect(d) {if(detections.has(d))return detections.get(d);const promise=(async()=>{await d.image.decode();const width=d.image.naturalWidth,height=d.image.naturalHeight,ratio=Math.min(1,1000/Math.max(width,height)),w=Math.max(1,Math.round(width*ratio)),h=Math.max(1,Math.round(height*ratio));const c=makeCanvas(w,h),context=c.getContext('2d',{willReadFrequently:true});context.fillStyle='white';context.fillRect(0,0,w,h);context.drawImage(d.image,0,0,w,h);const pixels=context.getImageData(0,0,w,h);let regions;if(worker){regions=await new Promise((resolve,reject)=>{const id=++detectionId;pendingDetections.set(id,{resolve,reject});worker.postMessage({id,buffer:pixels.data.buffer,w,h,ow:width,oh:height},[pixels.data.buffer]);});}else regions=EditHereDetector.detectRegions(pixels.data,w,h,width,height);d.candidates=regions;if(doc===d)render();return regions;})().catch(error=>{d.candidates=[];if(doc===d)notify(error.message);return [];});detections.set(d,promise);return promise;}
   function point(event) {const r=stage.getBoundingClientRect();return {x:clamp((event.clientX-r.left)/zoom,0,session.width),y:clamp((event.clientY-r.top)/zoom,0,session.height)};}
-  function candidateAt(p) {const choices=doc?.layout?L.hit(doc.layout,p.x,p.y):(doc?.candidates||[]).filter(c=>contains(c.bounds,p)).sort((a,b)=>(a.bounds.x2-a.bounds.x1)*(a.bounds.y2-a.bounds.y1)-(b.bounds.x2-b.bounds.x1)*(b.bounds.y2-b.bounds.y1));return choices[clamp(hoverIndex,0,Math.max(0,choices.length-1))]?.bounds||null;}
+  function clearHover() {hover=null;hoverIndex=0;hoverCount=0;hoveredMovement=null;}
+  function candidateAt(p,step=0) {
+    const choices=doc?.layout?L.hit(doc.layout,p.x,p.y):(doc?.candidates||[]).filter(c=>contains(c.bounds,p)).sort((a,b)=>areaOf(a.bounds)-areaOf(b.bounds));
+    hoverCount=choices.length;
+    hoverIndex=clamp(clamp(hoverIndex,0,Math.max(0,hoverCount-1))+step,0,Math.max(0,hoverCount-1));
+    return choices[hoverIndex]||null;
+  }
   function visualRect(r,stroke,fill='none',dash='') {return `<rect x="${r.x1}" y="${r.y1}" width="${r.x2-r.x1}" height="${r.y2-r.y1}" stroke="${stroke}" fill="${fill}" stroke-width="1.5" vector-effect="non-scaling-stroke" ${dash?'stroke-dasharray="'+dash+'"':''}/>`;}
   const equalRect = (a,b) => !!a&&!!b&&['x1','y1','x2','y2'].every(k=>Math.abs(a[k]-b[k])<1e-7);
   const coversRect = (a,b) => a.x1<=b.x1+1e-7&&a.y1<=b.y1+1e-7&&a.x2>=b.x2-1e-7&&a.y2>=b.y2-1e-7;
@@ -234,6 +244,7 @@
   const movementPlaceholder = '位置变化，点击可写下想法...';
   function noteEntries(d=doc) {if(!d)return [];const out=d.notes.map(n=>({...n,kind:n.movementSource?'位移意见':n.source===null?'全局意见':n.groupId||n.groupIds?'组件意见':n.source.x1===n.source.x2?'点批注':'框批注',...(n.movementSource?{movement:true,destination:movementDestination(n.movementSource,d)||n.source}:{})}));for(const m of movementMarkers(d))if(!m.noteId)out.push({...m,text:'',kind:'布局调整',movement:true,draft:true});return out;}
   function noteRect(n,d=doc) {return n.movementSource?movementDestination(n.movementSource,d)||n.source:componentNoteBounds(n,d)||n.source;}
+  function warningNote(n) {return n.parent?.state==='unknown'||validationIssue?.page===doc&&validationIssue.noteId===n.id;}
   function render() {
     if(!session)return;
     if(doc){canvas.hidden=false;video.hidden=true;ctx.clearRect(0,0,canvas.width,canvas.height);if(doc.image.complete&&doc.image.naturalWidth){if(doc.layout)L.paint(ctx,doc.image,doc.layout);else ctx.drawImage(doc.image,0,0);}}
@@ -241,18 +252,21 @@
     let svg='';
     if(explodeEnabled&&doc?.layout&&mode==='cut'){for(const id of selectionIds()){const b=L.bounds(doc.layout,id);if(b)svg+=visualRect(b,'#346df1');}}
     if(hover&&!drag)svg+=visualRect(hover,'#346df1','#346df112');
+    const level=$('hover-level');
+    level.hidden=!hover||!!drag||hoverCount<2;
+    if(!level.hidden){level.textContent=(hoverIndex+1)+' / '+hoverCount+' · 滚轮切换';level.style.left=hover.x1*zoom+'px';level.style.top=Math.max(18,hover.y1*zoom)+'px';}
     const entries=noteEntries(),markers=movementMarkers();
     if(annotationsVisible){
       for(const m of markers){const {start,end}=markerLine(m),dx=end.x-start.x,dy=end.y-start.y,length=Math.hypot(dx,dy);if(length<.0001)continue;const active=hoveredMovement===m.id||selectedNote===(m.noteId||m.id),head=Math.min(8/zoom,length*.35),ux=dx/length,uy=dy/length,tail1={x:end.x-ux*head-uy*head*.5,y:end.y-uy*head+ux*head*.5},tail2={x:end.x-ux*head+uy*head*.5,y:end.y-uy*head-ux*head*.5};
         if(active)svg+=visualRect(m.source,'#346df1','none','4 3')+visualRect(m.destination,'#346df1','#346df108','4 3');
         svg+=`<g class="movement-arrow ${active?'active':''}" data-movement="${esc(m.id)}" data-source="${esc(JSON.stringify(m.source))}" data-destination="${esc(JSON.stringify(m.destination))}"><path d="M${start.x},${start.y} L${end.x},${end.y}" stroke="white" stroke-opacity=".8" stroke-width="${active?4:3}" vector-effect="non-scaling-stroke"/><path class="movement-line" data-movement="${esc(m.id)}" data-source="${esc(JSON.stringify(m.source))}" data-destination="${esc(JSON.stringify(m.destination))}" d="M${start.x},${start.y} L${end.x},${end.y}" stroke="${active?'#2456c7':'#346df1'}" stroke-width="${active?1.8:1.2}" vector-effect="non-scaling-stroke" style="pointer-events:stroke;cursor:pointer"/><path d="M${tail1.x},${tail1.y} L${end.x},${end.y} L${tail2.x},${tail2.y}" fill="none" stroke="#346df1" stroke-width="1.5" vector-effect="non-scaling-stroke"/><circle cx="${start.x}" cy="${start.y}" r="${2.5/zoom}" fill="white" stroke="#346df1" vector-effect="non-scaling-stroke"/></g>`;
       }
-      for(const n of entries){if(n.movement)continue;const r=noteRect(n);if(r&&r.x2>r.x1)svg+=visualRect(r,n.id===selectedNote?'#2456c7':'#346df1',n.id===selectedNote?'#346df110':'none');}
+      for(const n of entries){if(n.movement)continue;const r=noteRect(n);if(r&&r.x2>r.x1)svg+=visualRect(r,warningNote(n)?'var(--annotation-error)':n.id===selectedNote?'#2456c7':'#346df1',n.id===selectedNote?'#346df110':'none');}
     }
-    if(drag?.type==='draw')svg+=visualRect(rect(drag.start,drag.current),'#346df1','#346df110','4 3');
+    if(drag?.type==='draw'&&(mode==='cut'||drag.distance>=boxDragThreshold))svg+=visualRect(rect(drag.start,drag.current),'#346df1','#346df110','4 3');
     if(mode==='select'&&explodeEnabled&&selected&&doc?.layout){const b=selectionBounds();if(b){svg+=visualRect(b,'#346df1');for(const [handle,p] of Object.entries(resizeHandles(b)))svg+=`<rect data-handle="${handle}" x="${p.x-4/zoom}" y="${p.y-4/zoom}" width="${8/zoom}" height="${8/zoom}" fill="white" stroke="#346df1" vector-effect="non-scaling-stroke" style="pointer-events:all;cursor:${handle}-resize"/>`;}}
     const adjusted=mode==='select'&&doc?.notes.find(n=>n.id===selectedNote&&!n.movementSource),adjustedBounds=adjusted&&noteRect(adjusted);
-    if(adjustedBounds&&adjustedBounds.x2>adjustedBounds.x1){svg+=visualRect(adjustedBounds,'#346df1','#346df108');for(const [handle,p] of Object.entries(resizeHandles(adjustedBounds)))svg+=`<rect data-note-handle="${handle}" x="${p.x-4/zoom}" y="${p.y-4/zoom}" width="${8/zoom}" height="${8/zoom}" fill="white" stroke="#346df1" vector-effect="non-scaling-stroke" style="pointer-events:all;cursor:${handle}-resize"/>`;}
+    if(adjustedBounds&&adjustedBounds.x2>adjustedBounds.x1){const stroke=warningNote(adjusted)?'var(--annotation-error)':'#346df1';svg+=visualRect(adjustedBounds,stroke,'#346df108');for(const [handle,p] of Object.entries(resizeHandles(adjustedBounds)))svg+=`<rect data-note-handle="${handle}" x="${p.x-4/zoom}" y="${p.y-4/zoom}" width="${8/zoom}" height="${8/zoom}" fill="white" stroke="${stroke}" vector-effect="non-scaling-stroke" style="pointer-events:all;cursor:${handle}-resize"/>`;}
     $('overlay').innerHTML=svg;
     $('pins').innerHTML=annotationsVisible?entries.map((n,i)=>{if(n.draft)return '';const r=noteRect(n),marker=markers.find(m=>m.noteId===n.id),at=marker?markerAnchor(marker):r?{x:r.x1*zoom,y:r.y1*zoom}:null,label=n.text||(n.movement?movementPlaceholder:'');return at?`<button class="pin ${n.id===selectedNote?'selected':''} ${marker?'movement-pin':''}" data-note="${esc(n.id)}" style="left:${at.x}px;top:${at.y}px" aria-label="批注 ${i+1}：${esc(label)}" title="${esc(label)}">${i+1}</button>`:'';}).join(''):'';
   }
@@ -261,22 +275,41 @@
   }
   function renderNotes() {
     const entries=noteEntries(),total=entries.length+(isSet()?session.groupNotes.length:0);$('count').textContent=total;globalThis.EditHereChrome?.refreshCount(total);
-    $('preview').disabled=!doc;
-    $('notes').innerHTML=entries.length?entries.map((n,i)=>`<article class="note-card ${n.id===selectedNote?'selected':''} ${n.movement&&!n.text.trim()?'movement-empty':''} ${n.parent?.state==='unknown'?'parent-unknown':n.parent?.state==='child'?'parent-child':''}" data-note="${esc(n.id)}" tabindex="0" title="${esc(n.movement?locationText(n.movementSource||n.source)+' → '+locationText(n.destination):locationText(noteRect(n)))}"><div class="note-top"><span class="note-number">${i+1}</span><span class="note-kind">${n.kind}</span><div class="note-actions"><button data-edit="${esc(n.id)}" aria-label="${n.draft?'添加位移意见':'编辑批注 '+(i+1)}" title="${n.draft?'添加位移意见':'编辑批注'}"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg></button><button data-delete="${esc(n.id)}" aria-label="删除批注 ${i+1}" title="删除批注"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></button></div></div><p>${esc(n.text||(n.movement?movementPlaceholder:''))}</p>${parentCard(n)}${recognitionCard(n)}</article>`).join(''):'<div class="note-empty">点选画面，添加意见</div>';
+    $('preview').disabled=$('copy-annotated').disabled=!doc;
+    $('notes').innerHTML=entries.length?entries.map((n,i)=>`<article class="note-card ${n.id===selectedNote?'selected':''} ${n.movement&&!n.text.trim()?'movement-empty':''} ${warningNote(n)?'parent-unknown':n.parent?.state==='child'?'parent-child':''}" data-note="${esc(n.id)}" tabindex="0" title="${esc(n.movement?locationText(n.movementSource||n.source)+' → '+locationText(n.destination):locationText(noteRect(n)))}"><div class="note-top"><span class="note-number">${i+1}</span><span class="note-kind">${n.kind}</span><div class="note-actions"><button data-edit="${esc(n.id)}" aria-label="${n.draft?'添加位移意见':'编辑批注 '+(i+1)}" title="${n.draft?'添加位移意见':'编辑批注'}"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg></button><button data-delete="${esc(n.id)}" aria-label="删除批注 ${i+1}" title="删除批注"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></button></div></div><p>${esc(n.text||(n.movement?movementPlaceholder:''))}</p>${parentCard(n)}${recognitionCard(n)}</article>`).join(''):'<div class="note-empty">点选画面，添加意见</div>';
   }
   function locationText(source) {if(source===null)return '整个画面';return source.x1===source.x2?`点 (${Math.round(source.x1)}, ${Math.round(source.y1)})`:`(${Math.round(source.x1)}, ${Math.round(source.y1)}) · ${Math.round(source.x2-source.x1)} × ${Math.round(source.y2-source.y1)}`;}
-  function renderGeometry() {const b=explodeEnabled?selectionBounds():null;globalThis.EditHereChrome?.syncGeometry(b?doc.id+':'+selectionIds().join(','):null);if(b){$('gx').value=Math.round(b.x1);$('gy').value=Math.round(b.y1);$('gw').value=Math.round(b.x2-b.x1);$('gh').value=Math.round(b.y2-b.y1);const title=document.querySelector('.geometry-head strong');if(title)title.textContent=selectionIds().length>1?selectionIds().length+' 个组件':'组件布局';}}
+  function renderGeometry() {
+    const b=explodeEnabled?selectionBounds():null,canResetAll=explodeEnabled&&doc?.layout?.pieces.some(piece=>!equalRect(piece.source,piece.to));
+    globalThis.EditHereChrome?.syncGeometry(b||canResetAll?doc.id+':'+selectionIds().join(','):null,!!b);
+    $('reset-all-components').disabled=!canResetAll;
+    for(const id of ['gx','gy','gw','gh','lock-ratio','apply-geometry','component-note','reset-component'])$(id).disabled=!b;
+    for(const [id,value] of Object.entries({gx:b?.x1,gy:b?.y1,gw:b&&b.x2-b.x1,gh:b&&b.y2-b.y1}))$(id).value=b?Math.round(value):'';
+    $('geometry-title').textContent=b&&selectionIds().length>1?selectionIds().length+' 个组件':'组件布局';
+  }
   function renderFrames() {if(session?.kind!=='video')return;$('frame-list').innerHTML=session.frames.filter(hasContent).map(f=>{const count=f.notes.length+movementMarkers(f).filter(m=>!m.noteId).length;return `<button data-frame="${esc(f.id)}" class="${f===doc?'active':''}" title="${count} 条意见">${timeText(f.timestampUs/1000000)} · ${count}</button>`;}).join('');}
   let pageStripSignature=null;
-  function renderPages(force=false) {
+  function renderPages() {
     if(!isSet()){pageStripSignature=null;$('page-list').innerHTML='';$('set-name').textContent='';$('set-meta').textContent='';return;}
-    const annotated=session.pages.filter(page=>hasContent(page)).length;
-    const signature=session.pages.map(page=>page.id+':'+page.name+':'+(hasContent(page)?'1':'0')+':'+pageContentCount(page)).join('|')+'#'+doc?.id;
-    if(!force&&signature===pageStripSignature)return;
-    pageStripSignature=signature;
+    const editable=!!canEditPages(),annotated=session.pages.filter(page=>hasContent(page)).length;
+    const cards=session.pages.map(page=>({
+      id:page.id,name:pageDisplayName(page),count:pageContentCount(page),
+      warning:validationIssue?.page===page||page.notes.some(note=>note.parent?.state==='unknown')
+    }));
+    const signature=JSON.stringify([editable,session.name,cards]);
+    if(signature!==pageStripSignature){
+      pageStripSignature=signature;
+      $('page-list').innerHTML=cards.map(({id,name,count,warning},index)=>{
+        const label=esc(name),key=esc(id);
+        return `<div class="page-card"><button class="page-chip" data-page="${key}" draggable="${editable}" title="${label} · ${count} 条意见${warning?' · 有待检查批注':''}" aria-label="第 ${index+1} 页 ${label}${warning?'（有待检查批注）':''}"><img src="${pageThumb(session.pages[index])}" alt="" loading="lazy" draggable="false"><span class="page-order ${warning?'page-warning':''}">${index+1}${warning?' !':''}</span><span class="page-title">${label}</span>${count?`<span class="page-count">${count}</span>`:''}</button>${editable?`<div class="page-card-actions"><button type="button" data-page-rename="${key}" title="重命名" aria-label="重命名 ${label}"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg></button><button type="button" data-page-remove="${key}" title="删除" aria-label="删除 ${label}" ${cards.length===1?'disabled':''}><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></button></div>`:''}</div>`;
+      }).join('');
+    }
+    for(const chip of $('page-list').querySelectorAll('[data-page]')){
+      const active=chip.dataset.page===doc?.id;
+      chip.classList.toggle('active',active);chip.setAttribute('aria-pressed',String(active));
+    }
     $('set-name').textContent=session.name;
     $('set-meta').textContent=session.pages.length+' 页 · '+annotated+' 页有批注';
-    $('page-list').innerHTML=session.pages.map((page,index)=>{const count=pageContentCount(page);return `<button class="page-chip ${page===doc?'active':''}" data-page="${esc(page.id)}" title="${esc(pageDisplayName(page))} · ${count} 条意见" aria-label="第 ${index+1} 页 ${esc(pageDisplayName(page))}" aria-pressed="${page===doc}"><img src="${pageThumb(page)}" alt="" loading="lazy"><span class="page-order">${index+1}</span><span class="page-title">${esc(pageDisplayName(page))}</span>${count?`<span class="page-count">${count}</span>`:''}</button>`;}).join('');
   }
   function renderGroupNotes() {
     const host=$('group-notes');
@@ -339,10 +372,10 @@
     doc.layout.movements=clone(previous);
     for(const movement of doc.layout.movements){const group=doc.layout.groups.find(g=>g.id===movement.groupId),included=group?group.pieces.every(id=>members.has(id)):doc.layout.pieces.filter(p=>Math.min(p.source.x2,movement.source.x2)>Math.max(p.source.x1,movement.source.x1)&&Math.min(p.source.y2,movement.source.y2)>Math.max(p.source.y1,movement.source.y1)).every(p=>members.has(p.id));if(included)movement.destination=clone(movement.source);}
   }
-  function resetComponent() {
-    if(!selected||!doc?.layout)return;
+  function resetComponent(all=false) {
+    if(!doc?.layout||!all&&!selected)return;
     const before=snapshot(doc),previous=rawMovements({layout:before.layout});doc.layout=clone(before.layout);
-    const ids=selectionIds(doc.layout),members=new Set(doc.layout.groups.filter(g=>ids.includes(g.id)).flatMap(g=>g.pieces));
+    const ids=selectionIds(doc.layout),members=new Set(all?doc.layout.pieces.map(p=>p.id):doc.layout.groups.filter(g=>ids.includes(g.id)).flatMap(g=>g.pieces));
     restoreMembers(members,previous);remapMovementNotes(before,previous);synchronizeMovementNotes();
     if(!same(before,snapshot(doc))){remember(before);commit();}else refresh();
   }
@@ -367,33 +400,47 @@
     doc.notes=doc.notes.filter(n=>n.id!==id);
     synchronizeMovementNotes();selectedNote=null;remember(before);commit();
   }
-  function cancelDrag() {if(drag?.before){doc.layout=drag.before.layout;doc.notes=drag.before.notes;}drag=null;render();renderGeometry();}
+  function cancelDrag() {const d=drag;drag=null;if(d?.before){doc.layout=d.before.layout;doc.notes=d.before.notes;}if(d&&stage.hasPointerCapture(d.pointerId))stage.releasePointerCapture(d.pointerId);clearHover();render();renderGeometry();}
   function resizeHandles(b) {const x=(b.x1+b.x2)/2,y=(b.y1+b.y2)/2;return {nw:{x:b.x1,y:b.y1},n:{x,y:b.y1},ne:{x:b.x2,y:b.y1},e:{x:b.x2,y},se:{x:b.x2,y:b.y2},s:{x,y:b.y2},sw:{x:b.x1,y:b.y2},w:{x:b.x1,y}};}
-  function resizeDestination(d,p) {
-    const b=d.original,h=d.handle||'se',r=clone(b);if(h.includes('w'))r.x1=clamp(p.x,0,b.x2-1);if(h.includes('e'))r.x2=clamp(p.x,b.x1+1,session.width);if(h.includes('n'))r.y1=clamp(p.y,0,b.y2-1);if(h.includes('s'))r.y2=clamp(p.y,b.y1+1,session.height);
-    if($('lock-ratio').checked){const ratio=(b.x2-b.x1)/(b.y2-b.y1),horizontal=/[ew]/.test(h),vertical=/[ns]/.test(h);let width=r.x2-r.x1,height=r.y2-r.y1;
-      if(horizontal&&vertical){if(Math.abs(width-(b.x2-b.x1))>=Math.abs(height-(b.y2-b.y1))*ratio)height=width/ratio;else width=height*ratio;}
-      else if(horizontal)height=width/ratio;else width=height*ratio;
-      width=Math.min(width,session.width);height=Math.min(height,session.height);width=Math.min(width,height*ratio);height=width/ratio;
-      if(h.includes('w'))r.x1=b.x2-width;else if(h.includes('e'))r.x2=b.x1+width;else{r.x1=(b.x1+b.x2-width)/2;r.x2=r.x1+width;}
-      if(h.includes('n'))r.y1=b.y2-height;else if(h.includes('s'))r.y2=b.y1+height;else{r.y1=(b.y1+b.y2-height)/2;r.y2=r.y1+height;}
-    }return r;
+  function resizeDestination(d,p,keepRatio) {
+    const b=d.original,h=d.handle,w=b.x2-b.x1,height=b.y2-b.y1;
+    const x=h.includes('w')?-1:h.includes('e')?1:0, y=h.includes('n')?-1:h.includes('s')?1:0;
+    const anchorX=x<0?b.x2:x>0?b.x1:(b.x1+b.x2)/2,anchorY=y<0?b.y2:y>0?b.y1:(b.y1+b.y2)/2;
+    const maxWidth=x<0?anchorX:x>0?session.width-anchorX:2*Math.min(anchorX,session.width-anchorX);
+    const maxHeight=y<0?anchorY:y>0?session.height-anchorY:2*Math.min(anchorY,session.height-anchorY);
+    let width=w+x*(p.x-d.start.x),nextHeight=height+y*(p.y-d.start.y);
+    if(keepRatio){
+      const sx=width/w,sy=nextHeight/height,maxScale=Math.min(maxWidth/w,maxHeight/height);
+      const scale=clamp(Math.abs(sx-1)>=Math.abs(sy-1)?sx:sy,Math.min(maxScale,Math.max(1/w,1/height)),maxScale);
+      width=w*scale;nextHeight=height*scale;
+    }else{
+      if(x)width=clamp(width,Math.min(1,maxWidth),maxWidth);
+      if(y)nextHeight=clamp(nextHeight,Math.min(1,maxHeight),maxHeight);
+    }
+    return {
+      x1:Math.max(0,anchorX-width*(1-x)/2),x2:Math.min(session.width,anchorX+width*(1+x)/2),
+      y1:Math.max(0,anchorY-nextHeight*(1-y)/2),y2:Math.min(session.height,anchorY+nextHeight*(1+y)/2)
+    };
   }
   function ordinaryNoteAt(p) {if(!annotationsVisible||!doc)return null;return [...doc.notes].reverse().find(n=>{if(n.source===null||n.movementSource)return false;const r=noteRect(n);return r.x1===r.x2?Math.hypot((p.x-r.x1)*zoom,(p.y-r.y1)*zoom)<10:contains(r,p);})||null;}
-  function startNoteDrag(note,p,event,handle=null,fromPin=false) {selected=null;selectedGroups.clear();selectedNote=note.id;drag={type:handle?'note-resize':'note-move',noteId:note.id,handle,fromPin,start:p,current:p,original:clone(noteRect(note)),before:snapshot(doc)};event.preventDefault();stage.setPointerCapture(event.pointerId);refresh();}
-  function applyNoteDrag(d,p) {doc.notes=clone(d.before.notes);const note=doc.notes.find(n=>n.id===d.noteId);if(!note)return;const r=d.original;
-    if(d.type==='note-resize'){const to=resizeDestination(d,p),x1=clamp(Math.round(to.x1),0,session.width-1),y1=clamp(Math.round(to.y1),0,session.height-1);note.source={x1,y1,x2:clamp(Math.round(to.x2),x1+1,session.width),y2:clamp(Math.round(to.y2),y1+1,session.height)};}
+  function startNoteDrag(note,p,event,handle=null,fromPin=false) {selected=null;selectedGroups.clear();selectedNote=note.id;drag={type:handle?'note-resize':'note-move',noteId:note.id,handle,fromPin,start:p,current:p,original:clone(noteRect(note)),before:snapshot(doc),pointerId:event.pointerId};event.preventDefault();stage.setPointerCapture(event.pointerId);refresh();}
+  function applyNoteDrag(d,p,keepRatio=false) {doc.notes=clone(d.before.notes);const note=doc.notes.find(n=>n.id===d.noteId);if(!note)return;const r=d.original;
+    if(d.type==='note-resize'){const to=resizeDestination(d,p,keepRatio),x1=clamp(Math.round(to.x1),0,session.width-1),y1=clamp(Math.round(to.y1),0,session.height-1);note.source={x1,y1,x2:clamp(Math.round(to.x2),x1+1,session.width),y2:clamp(Math.round(to.y2),y1+1,session.height)};}
     else if(r.x1===r.x2){const x=clamp(Math.round(r.x1+p.x-d.start.x),0,session.width-1),y=clamp(Math.round(r.y1+p.y-d.start.y),0,session.height-1);note.source={x1:x,y1:y,x2:x,y2:y};}
     else{const width=r.x2-r.x1,height=r.y2-r.y1,x=clamp(r.x1+Math.round(p.x-d.start.x),0,session.width-width),y=clamp(r.y1+Math.round(p.y-d.start.y),0,session.height-height);note.source={x1:x,y1:y,x2:x+width,y2:y+height};}
     if(!equalRect(note.source,r)){delete note.groupId;delete note.groupIds;if(note.recognizedText?.text)delete note.recognizedText;}
   }
   const viewport=$('viewport');
-  function startPan(event) {if(pan||drag||!session||busy)return;event.preventDefault();if(spaceDown)spaceUsed=true;pan={pointerId:event.pointerId,x:event.clientX,y:event.clientY,panX,panY};fitMode=false;viewport.setPointerCapture(event.pointerId);stage.style.cursor='grabbing';viewport.style.cursor='grabbing';}
+  function startPan(event) {if(pan||drag||!session||busy)return;event.preventDefault();if(spaceDown)spaceUsed=true;pan={pointerId:event.pointerId,x:event.clientX,y:event.clientY,panX,panY};clearHover();render();fitMode=false;viewport.setPointerCapture(event.pointerId);stage.style.cursor='grabbing';viewport.style.cursor='grabbing';}
   viewport.addEventListener('pointerdown',event=>{if(event.button===1||event.button===0&&(spaceDown||mode==='pan'||event.target===viewport))startPan(event);});
   viewport.addEventListener('pointermove',event=>{if(!pan||pan.pointerId!==event.pointerId)return;panX=pan.panX+event.clientX-pan.x;panY=pan.panY+event.clientY-pan.y;resizeStage();});
   function finishPan(event) {if(!pan||event&&event.pointerId!==pan.pointerId)return;const pointerId=pan.pointerId;pan=null;if(viewport.hasPointerCapture(pointerId))viewport.releasePointerCapture(pointerId);viewport.style.cursor='';stage.style.cursor=spaceDown||mode==='pan'?'grab':mode==='select'?'default':'crosshair';}
   viewport.addEventListener('pointerup',finishPan);viewport.addEventListener('pointercancel',finishPan);viewport.addEventListener('lostpointercapture',finishPan);
-  viewport.addEventListener('wheel',event=>{if(!session||event.target.closest('#stage'))return;event.preventDefault();if(!drag&&!pan)setZoom(zoom*Math.exp(-event.deltaY*.002),event);},{passive:false});
+  function zoomWithWheel(event) {
+    const unit=event.deltaMode,delta=event.deltaY*(unit===1?16:unit===2?viewport.clientHeight:1);
+    if(delta)setZoom(zoom*Math.exp(-delta*.002),event);
+  }
+  viewport.addEventListener('wheel',event=>{if(!session||event.target.closest('#stage'))return;event.preventDefault();if(!drag&&!pan)zoomWithWheel(event);},{passive:false});
   viewport.addEventListener('contextmenu',event=>{if(session){event.preventDefault();cancelDrag();finishPan();selectedNote=null;hover=null;hoveredMovement=null;refresh();}});
   stage.addEventListener('pointerdown',event=>{
     if(!session||event.button!==0||busy)return;
@@ -407,32 +454,73 @@
     const noteHandle=noteBounds&&noteBounds.x2>noteBounds.x1?(event.target.dataset.noteHandle||Object.entries(resizeHandles(noteBounds)).find(([,q])=>Math.hypot((p.x-q.x)*zoom,(p.y-q.y)*zoom)<10)?.[0]):null;
     if(noteHandle&&!multi){startNoteDrag(adjusted,p,event,noteHandle);return;}
     const b=selected&&doc.layout?selectionBounds():null,handle=b&&mode==='select'?(event.target.dataset.handle||Object.entries(resizeHandles(b)).find(([,q])=>Math.hypot((p.x-q.x)*zoom,(p.y-q.y)*zoom)<10)?.[0]):null;
-    if(mode==='select'&&explodeEnabled&&multi&&doc.layout){const hits=L.hit(doc.layout,p.x,p.y),picked=hits[clamp(hoverIndex,0,Math.max(0,hits.length-1))]?.id||null;chooseGroup(picked,true);refresh();return;}
+    if(mode==='select'&&explodeEnabled&&multi&&doc.layout){chooseGroup(candidateAt(p)?.id||null,true);refresh();return;}
     const movement=!handle&&hitMovement(p);if(movement){editMovement(movement);return;}
     if(mode==='select'&&!handle){const note=ordinaryNoteAt(p);if(note){startNoteDrag(note,p,event);return;}}
-    if(mode==='select'&&explodeEnabled&&doc.layout){const resize=!!handle;const hits=L.hit(doc.layout,p.x,p.y),picked=hits[clamp(hoverIndex,0,Math.max(0,hits.length-1))]?.id||null;const keepSelected=b&&contains(b,p);if(!resize&&!keepSelected)selected=picked;
-      if(!resize&&!keepSelected)chooseGroup(picked);
-      const area=selectionBounds();drag=area?{type:resize?'resize':'move',handle,start:p,original:clone(area),before:snapshot(doc),current:p,clickSelection:keepSelected&&!resize?picked:null}:null;selectedNote=null;renderGeometry();
+    if(mode==='select'&&explodeEnabled&&doc.layout){
+      const picked=candidateAt(p)?.id||null,keepSelected=b&&contains(b,p);
+      if(!handle&&!keepSelected)chooseGroup(picked);
+      const area=selectionBounds();drag=area?{type:handle?'resize':'move',handle,start:p,original:clone(area),before:snapshot(doc),current:p,clickSelection:picked}:null;selectedNote=null;renderGeometry();
     }else if(mode==='select'){selectedNote=null;drag=null;}
-    else drag={type:'draw',start:p,current:p,candidate:mode==='smart'?candidateAt(p):null};
-    if(drag)stage.setPointerCapture(event.pointerId);render();
+    else drag={type:'draw',start:p,current:p,clientX:event.clientX,clientY:event.clientY,distance:0,candidate:mode==='smart'?candidateAt(p)?.bounds:null};
+    if(drag){drag.pointerId=event.pointerId;stage.setPointerCapture(event.pointerId);}render();
   });
-  stage.addEventListener('pointermove',event=>{if(!session||pan)return;const p=point(event);$('coords').textContent=`${Math.round(p.x)}, ${Math.round(p.y)} px`;if(drag){drag.current=p;try{if(drag.type==='move'){const a=drag.original,dx=p.x-drag.start.x,dy=p.y-drag.start.y;applyTransform({x1:a.x1+dx,y1:a.y1+dy,x2:a.x2+dx,y2:a.y2+dy},drag.before);}else if(drag.type==='resize')applyTransform(resizeDestination(drag,p),drag.before);else if(drag.type==='note-move'||drag.type==='note-resize')applyNoteDrag(drag,p);}catch(error){cancelDrag();notify(error.message);return;}render();renderGeometry();}else{hoveredMovement=hitMovement(p)?.id||null;stage.style.cursor=spaceDown||mode==='pan'?'grab':hoveredMovement?'pointer':mode==='select'&&ordinaryNoteAt(p)?'move':mode==='select'?'default':'crosshair';if(!hoveredMovement&&mode==='smart')hover=candidateAt(p);else if(!hoveredMovement&&mode==='select'&&explodeEnabled&&doc?.layout)hover=L.hit(doc.layout,p.x,p.y)[clamp(hoverIndex,0,Math.max(0,L.hit(doc.layout,p.x,p.y).length-1))]?.bounds||null;else hover=null;render();}});
-  stage.addEventListener('pointerup',event=>{if(!drag)return;const d=drag;drag=null;if(stage.hasPointerCapture(event.pointerId))stage.releasePointerCapture(event.pointerId);if(d.type==='note-move'||d.type==='note-resize'){const distance=Math.hypot(d.current.x-d.start.x,d.current.y-d.start.y)*zoom;if(d.fromPin)suppressPinClickUntil=Date.now()+100;if(distance<3){doc.layout=d.before.layout;doc.notes=d.before.notes;refresh();if(d.fromPin)editNote(null,d.noteId);}else if(!same(d.before,snapshot(doc))){remember(d.before);commit();}else refresh();return;}if(d.type==='move'||d.type==='resize'){if(d.type==='move'&&Math.hypot(d.current.x-d.start.x,d.current.y-d.start.y)*zoom<3){doc.layout=d.before.layout;doc.notes=d.before.notes;if(d.clickSelection)selected=d.clickSelection;refresh();}else if(!same(d.before,snapshot(doc))){remember(d.before);commit();}else refresh();return;}let area=rect(d.start,d.current);area=Object.fromEntries(Object.entries(area).map(([k,v])=>[k,Math.round(v)]));const distance=Math.hypot(d.current.x-d.start.x,d.current.y-d.start.y)*zoom;
+  stage.addEventListener('pointermove',event=>{
+    if(!session||pan||drag&&drag.pointerId!==event.pointerId)return;
+    const p=point(event);$('coords').textContent=`${Math.round(p.x)}, ${Math.round(p.y)} px`;
+    if(!drag){
+      hoveredMovement=hitMovement(p)?.id||null;
+      stage.style.cursor=spaceDown||mode==='pan'?'grab':hoveredMovement?'pointer':mode==='select'&&ordinaryNoteAt(p)?'move':mode==='select'?'default':'crosshair';
+      hover=!hoveredMovement&&(mode==='smart'||mode==='select'&&explodeEnabled&&doc?.layout)?candidateAt(p)?.bounds||null:null;
+      render();return;
+    }
+    drag.current=p;
+    try{
+      if(drag.type==='move'){
+        const a=drag.original,dx=p.x-drag.start.x,dy=p.y-drag.start.y;
+        applyTransform({x1:a.x1+dx,y1:a.y1+dy,x2:a.x2+dx,y2:a.y2+dy},drag.before);
+      }else if(drag.type==='resize')applyTransform(resizeDestination(drag,p,$('lock-ratio').checked||event.shiftKey),drag.before);
+      else if(drag.type==='draw')drag.distance=Math.hypot(event.clientX-drag.clientX,event.clientY-drag.clientY);
+      else applyNoteDrag(drag,p,event.shiftKey);
+    }catch(error){cancelDrag();notify(error.message);return;}
+    render();renderGeometry();
+  });
+  stage.addEventListener('pointerup',event=>{
+    if(drag?.pointerId!==event.pointerId)return;
+    const d=drag;drag=null;
+    if(stage.hasPointerCapture(event.pointerId))stage.releasePointerCapture(event.pointerId);
+    if(d.before){
+      const distance=Math.hypot(d.current.x-d.start.x,d.current.y-d.start.y)*zoom;
+      const click=d.type!=='resize'&&distance<3;
+      if(d.fromPin)suppressPinClickUntil=Date.now()+100;
+      if(click){
+        doc.layout=d.before.layout;doc.notes=d.before.notes;
+        if(d.type==='move')chooseGroup(d.clickSelection);
+        refresh();if(d.fromPin)editNote(null,d.noteId);
+      }else if(!same(d.before,snapshot(doc))){remember(d.before);commit();}else refresh();
+      return;
+    }
+    const area=Object.fromEntries(Object.entries(rect(d.start,point(event))).map(([k,v])=>[k,Math.round(v)]));
+    const distance=Math.hypot(event.clientX-d.clientX,event.clientY-d.clientY);
     if(mode==='cut'){if(area.x2-area.x1<2||area.y2-area.y1<2){render();return;}try{const before=snapshot(doc),groupId=L.addRegion(doc.layout,area);if(!groupId){notify('这个范围里没有可移动的像素');return;}chooseGroup(groupId);remember(before);changed();changeMode('select');refresh();}catch(error){notify(error.message);}return;}
-    if(mode==='point'||mode==='smart'&&distance<5&&!d.candidate){const x=clamp(Math.round(d.start.x),0,session.width-1),y=clamp(Math.round(d.start.y),0,session.height-1);editNote({x1:x,y1:y,x2:x,y2:y});}else if(mode==='smart'&&distance<5&&d.candidate)editNote(d.candidate);else if(area.x2>area.x1&&area.y2>area.y1)editNote(area);render();
+    if(mode==='point'){const x=clamp(Math.round(d.start.x),0,session.width-1),y=clamp(Math.round(d.start.y),0,session.height-1);editNote({x1:x,y1:y,x2:x,y2:y});}
+    else if(mode==='smart'&&distance<boxDragThreshold){if(d.candidate)editNote(d.candidate);else notify('这里没有检测到选块，可以拖动框选或切换到点批注');}
+    else if(distance>=boxDragThreshold&&area.x2>area.x1&&area.y2>area.y1)editNote(area);
+    render();
   });
-  stage.addEventListener('pointercancel',cancelDrag);stage.addEventListener('lostpointercapture',()=>{if(drag)cancelDrag();});stage.addEventListener('pointerleave',()=>{if(!drag){hover=null;hoverIndex=0;hoveredMovement=null;render();}});
+  stage.addEventListener('pointercancel',event=>{if(drag?.pointerId===event.pointerId)cancelDrag();});
+  stage.addEventListener('lostpointercapture',event=>{if(drag?.pointerId===event.pointerId)cancelDrag();});
+  stage.addEventListener('pointerleave',()=>{if(!drag){clearHover();render();}});
   stage.addEventListener('wheel',event=>{
-    if(!session)return;event.preventDefault();if(drag||pan)return;
+    if(!session)return;event.preventDefault();if(drag||pan||!event.deltaY)return;
     const p=point(event),bounds=mode==='select'&&selectionBounds();
     if(bounds&&contains(bounds,p)&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey){
       const before=snapshot(doc),factor=clamp(Math.exp(-event.deltaY*.0015),.2,5),width=bounds.x2-bounds.x1,height=bounds.y2-bounds.y1,scale=clamp(factor,Math.max(1/width,1/height),Math.min(session.width/width,session.height/height)),cx=(bounds.x1+bounds.x2)/2,cy=(bounds.y1+bounds.y2)/2,key=doc.id+':'+selectionIds().join(',');
       try{applyTransform({x1:cx-width*scale/2,y1:cy-height*scale/2,x2:cx+width*scale/2,y2:cy+height*scale/2},before);if(!same(before,snapshot(doc))){const now=Date.now();if(!componentWheel||componentWheel.key!==key||now-componentWheel.at>250)remember(before);componentWheel={key,at:now};commit();}}
       catch(error){doc.layout=before.layout;doc.notes=before.notes;notify(error.message);refresh();}return;
     }
-    if((mode==='smart'||mode==='select'&&explodeEnabled&&doc?.layout)&&!event.ctrlKey&&!event.metaKey&&!event.altKey){hoverIndex=Math.max(0,hoverIndex+(event.deltaY<0?1:-1));if(mode==='smart')hover=candidateAt(p);else{const hits=L.hit(doc.layout,p.x,p.y);hoverIndex=clamp(hoverIndex,0,Math.max(0,hits.length-1));hover=hits[hoverIndex]?.bounds||null;}render();}
-    else setZoom(zoom*Math.exp(-event.deltaY*.002),event);
+    if((mode==='smart'||mode==='select'&&explodeEnabled&&doc?.layout)&&!event.ctrlKey&&!event.metaKey&&!event.altKey){hover=candidateAt(p,-Math.sign(event.deltaY))?.bounds||null;render();}
+    else zoomWithWheel(event);
   },{passive:false});
   $('pins').onclick=event=>{if(Date.now()<suppressPinClickUntil)return;const id=event.target.closest('[data-note]')?.dataset.note;if(!id)return;selectedNote=id;refresh();editEntry(id);};
   function setRecognizedText(id,value) {
@@ -487,7 +575,8 @@
     explodeEnabled=true;chooseGroup(null);changeMode('select');refresh();animateExplosion();
   });
   $('component-note').onclick=()=>{if(selected&&doc?.layout){const ids=selectionIds();editNote(selectionBounds(),null,ids.length===1?ids[0]:null,null,ids.length>1?ids:null);}};
-  if($('reset-component'))$('reset-component').onclick=resetComponent;
+  $('reset-component').onclick=()=>resetComponent();
+  $('reset-all-components').onclick=()=>resetComponent(true);
   function syncAnnotationVisibility() {
     const button=$('toggle-annotations'),label=annotationsVisible?'隐藏批注与位移箭头':'显示批注与位移箭头';
     button.classList.toggle('active',annotationsVisible);
@@ -498,8 +587,12 @@
   $('toggle-annotations').onclick=()=>{annotationsVisible=!annotationsVisible;syncAnnotationVisibility();hoveredMovement=null;render();};
   syncAnnotationVisibility();
   $('apply-geometry').onclick=()=>{if(!selected||!doc?.layout)return;const inputs=['gx','gy','gw','gh'].map(id=>$(id).value),values=inputs.map(Number);if(inputs.some(value=>String(value).trim()==='')||values.some(v=>!Number.isFinite(v))||values[2]<=0||values[3]<=0){notify('请输入有效的位置和尺寸');return;}const before=snapshot(doc);try{applyTransform({x1:values[0],y1:values[1],x2:values[0]+values[2],y2:values[1]+values[3]},before);if(!same(before,snapshot(doc))){remember(before);commit();}}catch(error){doc.layout=before.layout;doc.notes=before.notes;notify(error.message);}refresh();};
-  $('gw').onchange=()=>{if($('lock-ratio').checked&&selected){const b=selectionBounds();$('gh').value=Math.max(1,Math.round(Number($('gw').value)*(b.y2-b.y1)/(b.x2-b.x1)));}};
-  $('gh').onchange=()=>{if($('lock-ratio').checked&&selected){const b=selectionBounds();$('gw').value=Math.max(1,Math.round(Number($('gh').value)*(b.x2-b.x1)/(b.y2-b.y1)));}};
+  for(const [id,other] of [['gw','gh'],['gh','gw']])$(id).onchange=()=>{
+    const b=$('lock-ratio').checked&&selectionBounds(),value=$(id).valueAsNumber;
+    if(!b||!Number.isFinite(value)||value<=0)return;
+    const ratio=(b.x2-b.x1)/(b.y2-b.y1),linked=value*(id==='gw'?1/ratio:ratio);
+    if(Number.isFinite(linked))$(other).value=Math.max(1,Math.round(linked));
+  };
   function travelHistory(which) {if(!doc)return;const hadLayout=!!doc.layout,h=history(),from=h[which],to=h[which==='undo'?'redo':'undo'];if(!from.length)return;to.push(snapshot(doc));const data=from.pop();doc.notes=data.notes;doc.layout=data.layout;if(!hadLayout&&doc.layout)explodeEnabled=true;selected=null;selectedNote=null;componentWheel=null;changed();refresh();}
   $('undo').onclick=()=>travelHistory('undo');$('redo').onclick=()=>travelHistory('redo');$('fit').onclick=viewportFit;$('zoom-in').onclick=()=>setZoom(zoom*1.2);$('zoom-out').onclick=()=>setZoom(zoom/1.2);
   const imageExtension=data=>({'image/png':'png','image/jpeg':'jpg','image/webp':'webp','image/gif':'gif','image/bmp':'bmp'}[I.dataBytes(data).mimeType]);
@@ -523,6 +616,7 @@
   function feedback(mode=fileImageMode(),includePreview=false,agent=false) {
     if(typeof mode==='boolean')mode=mode?'embedded':'none';
     if(!session)throw new Error('请先打开素材');
+    requireValidFeedbackNotes();
     // Reuse the submitted snapshot until the document changes.
     if(!feedbackStamp||feedbackStamp.session!==session||feedbackStamp.revision!==projectRevision)feedbackStamp={session,revision:projectRevision,exportedAt:new Date().toISOString()};
     if(isSet())return exportSetFeedback(mode,feedbackStamp.exportedAt,agent);
@@ -633,13 +727,28 @@
   document.addEventListener('keydown',event=>{if(event.key==='Escape'){closeSaveOptions();closeCopyOptions();}});
   $('export').onclick=openExport;
   $('embed-image').onchange=()=>{rememberPreference('embedImage',String($('embed-image').checked));refreshExport();};
-  $('preview').onclick=()=>run(async()=>{if(!doc)throw new Error('请先在当前画面添加批注');const c=annotatedCanvas(doc),blob=await new Promise(resolve=>c.toBlob(resolve,'image/png'));if(!blob)throw new Error('无法保存图片');download(baseName()+(session.kind==='video'?'-'+doc.timestampUs:'')+'-annotations.png',blob);});
+  function annotatedPng() {
+    const c=annotatedCanvas();
+    return new Promise((resolve,reject)=>c.toBlob(blob=>blob?resolve(blob):reject(new Error('无法生成批注图片')),'image/png'));
+  }
+  function downloadAnnotated(blob) {download(baseName()+(session.kind==='video'?'-'+doc.timestampUs:'')+'-annotations.png',blob);}
+  $('preview').onclick=()=>run(async()=>downloadAnnotated(await annotatedPng()));
+  $('copy-annotated').onclick=()=>run(async()=>{
+    const png=annotatedPng();
+    try{
+      await navigator.clipboard.write([new ClipboardItem({'image/png':png})]);
+      notify('带批注图片已复制');
+    }catch{
+      downloadAnnotated(await png);
+      notify('图片剪贴板不可用，已发起批注 PNG 下载');
+    }
+  });
   $('include-recognized-text').onchange=()=>{rememberPreference('includeRecognizedText',String($('include-recognized-text').checked));refreshExport();};
-  $('download-json').onclick=()=>{chooseSaveMode('file');copyJsonFiles();};
-  $('copy-json').onclick=()=>{chooseSaveMode('content');copyJson();};
+  $('download-json').onclick=()=>{chooseSaveMode('file');performSave();};
+  $('copy-json').onclick=()=>{chooseSaveMode('content');performSave();};
   function serializedDoc(d) {return {id:d.id,timestampUs:d.timestampUs,image:d.data,notes:clone(d.notes),layout:clone(d.layout),...(d.capture?{capture:clone(d.capture)}:{}),...(d.name?{name:d.name}:{})};}
   function project() {const base={schemaVersion:'edithere-web-project-1',tool:'EditHere Web',savedAt:new Date().toISOString(),kind:session.kind,name:session.name,width:session.width,height:session.height};if(session.kind==='set')return {...base,pages:session.pages.map(page=>({...serializedDoc(page),width:page.image.naturalWidth,height:page.image.naturalHeight})),groupNotes:clone(session.groupNotes)};return {...base,...(session.kind==='image'?{document:serializedDoc(session.document)}:{video:clone(session.video),signature:clone(session.signature),...(session.capture?{capture:clone(session.capture)}:{}),frames:session.frames.filter(hasContent).map(serializedDoc)})};}
-  $('save-project').onclick=()=>{try{download(baseName()+'.edithere-web.json',jsonBlob(project()));dirty=false;notify(isSet()?'已发起项目下载，包含全部页面、整组意见和组件布局':session.kind==='video'?'已发起项目下载；重开后重新选择源视频即可继续播放':'已发起项目下载，包含原图、批注和组件布局');}catch(error){notify(error.message);}};
+  $('save-project').onclick=()=>{try{download(baseName()+'.edithere-web.json',jsonBlob(project()));dirty=false;const issue=findFeedbackIssue();if(issue)showFeedbackIssue(issue,true);else notify(isSet()?'已发起项目下载，包含全部页面、整组意见和组件布局':session.kind==='video'?'已发起项目下载；重开后重新选择源视频即可继续播放':'已发起项目下载，包含原图、批注和组件布局');}catch(error){notify(error.message);}};
   function annotatedCanvas(d=doc) {
     if(!d)throw new Error('请先在当前画面添加批注');
     const width=d.image.naturalWidth,height=d.image.naturalHeight,c=makeCanvas(width,height),p=c.getContext('2d');
@@ -664,7 +773,66 @@
       const a=sorted[i],b=sorted[j];if(Math.min(a.y2,b.y2)>Math.max(a.y1,b.y1)+1e-7)throw new Error('位移原始切片重复');
     }
   }
-  function validateNotes(notes,w,h,layout) {if(!Array.isArray(notes)||notes.length>1000)throw new Error('项目批注数量无效');const ids=new Set();for(const n of notes){if(typeof n.id!=='string'||!n.id||ids.has(n.id)||typeof n.text!=='string'||(!n.text.trim()&&!n.movementSource)||n.text.length>10000)throw new Error('项目批注格式无效');ids.add(n.id);validateRect(n.source,w,h);if(Object.hasOwn(n,'recognizedText')){if(n.source===null)throw new Error('全局意见不能包含截图识别文字');F.validateRecognizedText(n.recognizedText,true);}if(n.groupId&&(!layout||!layout.groups.some(g=>g.id===n.groupId)))throw new Error('项目引用了不存在的组件');F.normalizeNoteParent(n);if(n.parent)validateRect(n.parent.source,w,h,false);if(n.groupIds!==undefined){if(!layout||n.source===null||n.groupId||n.movementSource||!Array.isArray(n.groupIds)||!n.groupIds.length||n.groupIds.length>512||new Set(n.groupIds).size!==n.groupIds.length||n.groupIds.some(id=>typeof id!=='string'||!layout.groups.some(g=>g.id===id)))throw new Error('项目多选组件引用无效');validateRect(n.source,w,h,false);}if(n.movementSource){if(!layout||n.source===null)throw new Error('位移意见缺少布局或目标区域');validateRect(n.movementSource,w,h,false);validateSources(n.movementSources,n.movementSource,w,h);if(n.groupId){if(!equalRect(n.movementSource,sourceBounds(layout,n.groupId))||!equalRect(n.source,rawMovements({layout}).find(m=>m.groupId===n.groupId)?.destination||L.bounds(layout,n.groupId)))throw new Error('位移意见与组件布局不一致');}}else if(n.movementSources!==undefined)throw new Error('位移切片缺少原始范围');}}
+  function validateNote(n,w,h,layout,ids) {
+    if(typeof n.id!=='string'||!n.id||ids.has(n.id)||typeof n.text!=='string'||(!n.text.trim()&&!n.movementSource)||n.text.length>10000)throw new Error('项目批注格式无效');
+    ids.add(n.id);validateRect(n.source,w,h);
+    if(Object.hasOwn(n,'recognizedText')){
+      if(n.source===null)throw new Error('全局意见不能包含截图识别文字');
+      F.validateRecognizedText(n.recognizedText,true);
+    }
+    if(n.groupId&&(!layout||!layout.groups.some(g=>g.id===n.groupId)))throw new Error('项目引用了不存在的组件');
+    F.normalizeNoteParent(n);
+    if(n.parent)validateRect(n.parent.source,w,h,false);
+    if(n.groupIds!==undefined){
+      if(!layout||n.source===null||n.groupId||n.movementSource||!Array.isArray(n.groupIds)||!n.groupIds.length||n.groupIds.length>512||new Set(n.groupIds).size!==n.groupIds.length||n.groupIds.some(id=>typeof id!=='string'||!layout.groups.some(g=>g.id===id)))throw new Error('项目多选组件引用无效');
+      validateRect(n.source,w,h,false);
+    }
+    if(n.movementSource){
+      if(!layout||n.source===null)throw new Error('位移意见缺少布局或目标区域');
+      validateRect(n.movementSource,w,h,false);validateSources(n.movementSources,n.movementSource,w,h);
+      if(n.groupId&&(!equalRect(n.movementSource,sourceBounds(layout,n.groupId))||!equalRect(n.source,rawMovements({layout}).find(m=>m.groupId===n.groupId)?.destination||L.bounds(layout,n.groupId))))throw new Error('位移意见与组件布局不一致');
+    }else if(n.movementSources!==undefined)throw new Error('位移切片缺少原始范围');
+  }
+  function validateNotes(notes,w,h,layout) {
+    if(!Array.isArray(notes)||notes.length>1000)throw new Error('项目批注数量无效');
+    const ids=new Set();
+    for(const n of notes)validateNote(n,w,h,layout,ids);
+  }
+  function findFeedbackIssue() {
+    const documents=isSet()?session.pages:session.kind==='video'?session.frames:[session.document];
+    for(const page of documents){
+      const ids=new Set(),w=page.image.naturalWidth,h=page.image.naturalHeight;
+      for(const [index,note] of page.notes.entries()){
+        const issue={page,noteId:note.id,index};
+        if(note.parent?.state==='unknown')return {...issue,message:'归属待确认。请选择「是，作为子批注」或「否，独立对象」。'};
+        try{validateNote(note,w,h,page.layout,ids);}catch(error){return {...issue,message:error.message};}
+      }
+    }
+    return null;
+  }
+  function showFeedbackIssue(issue,draftSaved=false) {
+    validationIssue=issue;
+    const location=isSet()?pageDisplayName(issue.page)+' · ':session.kind==='video'?timeText(issue.page.timestampUs/1000000)+' · ':'';
+    $('validation-message').textContent=location+'批注 '+(issue.index+1)+'：'+issue.message;
+    $('validation-title').textContent=draftSaved?'已发起项目草稿下载':'请先检查批注';
+    renderPages();render();renderNotes();
+    if(!$('validation-dialog').open)$('validation-dialog').showModal();
+  }
+  function requireValidFeedbackNotes() {
+    const issue=findFeedbackIssue();
+    if(issue){showFeedbackIssue(issue);throw new Error(issue.message);}
+  }
+  $('locate-validation-note').onclick=async()=>{
+    const issue=validationIssue;
+    $('validation-dialog').close();
+    if(!issue)return;
+    if($('export-dialog').open)$('export-dialog').close();
+    if(isSet())selectPage(issue.page.id);
+    else if(session.kind==='video')await selectFrame(issue.page.id);
+    chooseGroup(null);selectedNote=issue.noteId;
+    annotationsVisible=true;syncAnnotationVisibility();refresh();
+    globalThis.EditHereChrome?.revealNote(selectedNote,true);
+  };
   function validateLayoutMovements(layout,w,h) {
     if(layout.movements===undefined)return;
     if(!Array.isArray(layout.movements)||layout.movements.length>8192)throw new Error('项目位移数量无效');
@@ -857,28 +1025,76 @@
     session.groupNotes=session.groupNotes.filter(note=>note.id!==remove.dataset.deleteGroup);changed();refresh();
   });
   $('group-notes').addEventListener('keydown',event=>{if(event.key!=='Enter')return;const card=event.target.closest('[data-group-note]');if(card)openGroupNote(card.dataset.groupNote);});
-  $('page-list').onclick=event=>{const id=event.target.closest('[data-page]')?.dataset.page;if(id)run(()=>selectPage(id));};
+  const pageList=$('page-list');
+  pageList.onclick=event=>{
+    const remove=event.target.closest('[data-page-remove]'),rename=event.target.closest('[data-page-rename]');
+    if(remove){removePage(remove.dataset.pageRemove);return;}
+    if(rename){openPagesDialog(rename.dataset.pageRename);return;}
+    const id=event.target.closest('[data-page]')?.dataset.page;if(id)run(()=>selectPage(id));
+  };
+  pageList.ondblclick=event=>{const title=event.target.closest('.page-title');if(title)openPagesDialog(title.closest('[data-page]').dataset.page);};
+  let draggedPage=null,pageDropTarget=null;
+  function clearPageDropTarget() {if(pageDropTarget)delete pageDropTarget.dataset.dropSide;pageDropTarget=null;}
+  pageList.ondragstart=event=>{
+    const chip=event.target.closest('[data-page]');
+    if(!chip||!canEditPages())return;
+    draggedPage=chip.dataset.page;event.dataTransfer.effectAllowed='move';event.dataTransfer.setData('text/plain',draggedPage);
+  };
+  pageList.ondragover=event=>{
+    const card=event.target.closest('.page-card');
+    if(!draggedPage||!card||!canEditPages())return;
+    event.preventDefault();event.dataTransfer.dropEffect='move';clearPageDropTarget();
+    if(card.querySelector('[data-page]').dataset.page===draggedPage)return;
+    const bounds=card.getBoundingClientRect();
+    card.dataset.dropSide=event.clientX<bounds.left+bounds.width/2?'before':'after';pageDropTarget=card;
+  };
+  pageList.ondragleave=event=>{if(pageDropTarget&&!pageDropTarget.contains(event.relatedTarget))clearPageDropTarget();};
+  pageList.ondragend=()=>{draggedPage=null;clearPageDropTarget();};
+  pageList.ondrop=event=>{
+    if(!draggedPage||!pageDropTarget||!canEditPages())return;
+    event.preventDefault();
+    const target=pageIndexOf(pageDropTarget.querySelector('[data-page]').dataset.page),from=pageIndexOf(draggedPage);
+    const insertAt=target+Number(pageDropTarget.dataset.dropSide==='after');
+    clearPageDropTarget();draggedPage=null;
+    if(target>=0&&from>=0)movePage(from,insertAt-Number(from<insertAt));
+  };
   function renderPagesEditor() {
     if(!isSet())return;
     $('pages-editor').innerHTML=session.pages.map((page,index)=>`<div class="page-row ${page===doc?'active':''}" data-page-row="${esc(page.id)}"><img src="${pageThumb(page)}" alt=""><span class="page-order">${index+1}</span><input data-page-name value="${esc(pageDisplayName(page))}" maxlength="80" aria-label="页面名称"><div class="page-row-actions"><button data-page-up aria-label="上移页面" title="上移" ${index===0?'disabled':''}>↑</button><button data-page-down aria-label="下移页面" title="下移" ${index===session.pages.length-1?'disabled':''}>↓</button><button data-page-delete aria-label="删除页面" title="删除">删除</button></div></div>`).join('');
   }
-  function openPagesDialog() {if(!isSet())return;renderPagesEditor();$('pages-dialog').showModal();}
-  $('manage-pages').onclick=openPagesDialog;
-  $('pages-editor').oninput=event=>{const input=event.target.closest('[data-page-name]');if(!input)return;const row=input.closest('[data-page-row]'),page=session.pages.find(item=>item.id===row.dataset.pageRow);if(!page)return;page.name=input.value.trim()||pageDisplayName(page);pageStripSignature=null;renderPages(true);updateMediaMeta();changed();};
+  function openPagesDialog(renameId) {
+    if(!canEditPages())return;
+    renderPagesEditor();$('pages-dialog').showModal();
+    if(renameId){
+      const input=$('pages-editor').querySelector(`[data-page-row="${CSS.escape(renameId)}"] [data-page-name]`);
+      input?.focus();input?.select();
+    }
+  }
+  function movePage(from,to) {
+    if(!canEditPages()||from===to||to<0||to>=session.pages.length)return;
+    const [page]=session.pages.splice(from,1);session.pages.splice(to,0,page);
+    changed();renderPages();updateMediaMeta();
+    if($('pages-dialog').open)renderPagesEditor();
+  }
+  function removePage(id) {
+    if(!canEditPages())return;
+    const at=pageIndexOf(id);
+    if(at<0)return;
+    if(session.pages.length<=1){notify('组图至少保留一个页面');return;}
+    if(!confirm('从组图中删除「'+pageDisplayName(session.pages[at])+'」？'))return;
+    session.pages.splice(at,1);changed();
+    if(doc?.id===id)selectPage(session.pages[Math.min(at,session.pages.length-1)].id);
+    else{renderPages();updateMediaMeta();}
+    if($('pages-dialog').open)renderPagesEditor();
+  }
+  $('manage-pages').onclick=()=>openPagesDialog();
+  $('pages-editor').oninput=event=>{const input=event.target.closest('[data-page-name]');if(!input||!canEditPages())return;const page=session.pages[pageIndexOf(input.closest('[data-page-row]').dataset.pageRow)];if(!page)return;const name=input.value.trim();if(!name||name===page.name)return;page.name=name;changed();renderPages();updateMediaMeta();};
   $('pages-editor').onclick=event=>{
     const row=event.target.closest('[data-page-row]');if(!row)return;
-    const id=row.dataset.pageRow,at=session.pages.findIndex(page=>page.id===id);if(at<0)return;
-    if(event.target.closest('[data-page-up]')){
-      if(at>0){[session.pages[at-1],session.pages[at]]=[session.pages[at],session.pages[at-1]];pageStripSignature=null;renderPagesEditor();renderPages(true);changed();}
-    }else if(event.target.closest('[data-page-down]')){
-      if(at<session.pages.length-1){[session.pages[at+1],session.pages[at]]=[session.pages[at],session.pages[at+1]];pageStripSignature=null;renderPagesEditor();renderPages(true);changed();}
-    }else if(event.target.closest('[data-page-delete]')){
-      if(session.pages.length<=1){notify('组图至少保留一个页面');return;}
-      if(!confirm('从组图中删除「'+pageDisplayName(session.pages[at])+'」？'))return;
-      session.pages.splice(at,1);
-      if(doc?.id===id){const next=session.pages[Math.min(at,session.pages.length-1)];selectPage(next.id);}else{pageStripSignature=null;renderPages(true);}
-      renderPagesEditor();changed();
-    }
+    const id=row.dataset.pageRow,at=pageIndexOf(id);if(at<0)return;
+    if(event.target.closest('[data-page-up]'))movePage(at,at-1);
+    else if(event.target.closest('[data-page-down]'))movePage(at,at+1);
+    else if(event.target.closest('[data-page-delete]'))removePage(id);
   };
   $('pages-dialog-add').onclick=()=>{$('pages-dialog').close();$('file-input').click();};
   $('page-prev').onclick=()=>stepPage(-1);$('page-next').onclick=()=>stepPage(1);
@@ -898,7 +1114,8 @@
     if(ctrl&&key==='s'){event.preventDefault();$(event.shiftKey?'save-project':'save-json').click();return;}
     if(ctrl&&key==='e'){event.preventDefault();$('export').click();return;}
     if(ctrl&&(key==='z'||key==='y')){event.preventDefault();travelHistory(key==='y'||event.shiftKey?'redo':'undo');return;}
-    if(key==='0'){event.preventDefault();viewportFit();return;}if(key==='1'&&!ctrl){event.preventDefault();setZoom(1);return;}
+    if(key==='0'){event.preventDefault();viewportFit();return;}
+    if(key==='1'&&!ctrl){event.preventDefault();if(!event.repeat){if(!fitMode&&zoom===1)viewportFit();else setZoom(1);}return;}
     if(event.key==='Escape'){event.preventDefault();cancelDrag();finishPan();selected=null;selectedNote=null;hover=null;hoveredMovement=null;refresh();return;}
     if(event.code==='Space'){event.preventDefault();if(!event.repeat){spaceDown=true;spaceUsed=false;stage.style.cursor='grab';}return;}
     if(event.key==='Delete'||event.key==='Backspace'){if(selectedNote&&doc?.notes.some(n=>n.id===selectedNote)){event.preventDefault();deleteNote(selectedNote);}return;}
@@ -968,7 +1185,7 @@
         page.name=item.name;pages.push({...serializedDoc(page),width:page.image.naturalWidth,height:page.image.naturalHeight});
       }
       await importJSON({name:value.name,size:0,text:async()=>JSON.stringify({schemaVersion:'edithere-web-project-1',tool:'EditHere Web',savedAt:new Date().toISOString(),kind:'set',name:value.name,width:pages[0].width,height:pages[0].height,pages,groupNotes:value.feedback.groupNotes.map(note=>({id:uid(),text:note.text}))})});
-      agentBound=true;
+      agentBound=true;refresh();
     },
     async addAgentPages(items) {
       if(!isSet())throw new Error('当前不是组图会话');
@@ -988,6 +1205,7 @@
     feedbackForDsh() {
       if(isSet())return {feedback:clone(feedback('embedded',false,true)),annotated:annotatedPageExports()};
       if(session?.kind==='image'){
+        requireValidFeedbackNotes();
         if(!hasContent(doc))throw new Error('还没有批注：请先在画面上添加意见');
         const exportedAt=new Date().toISOString(),page=session.document,name=page.name||session.name;
         const value=F.exportSet({name:session.name,
@@ -1023,7 +1241,7 @@
     feedbackSubmission() {if(isSet())return {feedback:clone(feedback('embedded',false,true))};return {feedback:clone(feedback(agentOptions.imageMode,agentOptions.preview,true)),...(agentOptions.preview?{previewDataUrl:annotatedData(session.document)}:{})};},
     notify,
     canCancel() {return !dirty||confirm('取消这次 AI 批注会话？当前编辑仍会保留在页面中，可保存项目。');},
-    releaseAgent() {agentBound=false;},
+    releaseAgent() {agentBound=false;syncSetOwnership();renderPages();},
     completedAgent() {
       dirty=false;document.body.dataset.agentState='completed';
       $('workspace').inert=true;$('open').disabled=true;

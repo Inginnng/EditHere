@@ -178,10 +178,11 @@ async function sendSavedFeedback() {
 async function complete() {
   if(working||!alive||!session||receipt)return;
   if($('note-dialog').open||$('group-note-dialog').open){editor.notify('请先保存或关闭正在编辑的批注');return;}
-  setBusy(true);label(submit,'保存中');clearTimeout(draftTimer);
-  $('workspace').inert=true;document.body.dataset.agentLocked='true';
+  setBusy(true);label(submit,'保存中');
   try{
     snapshot ||= editor.feedbackSubmission();
+    clearTimeout(draftTimer);
+    $('workspace').inert=true;document.body.dataset.agentLocked='true';
     // A draft failure must not prevent the final, idempotent feedback save.
     await persistDraft().catch(()=>{});
     const {feedback,previewDataUrl}=snapshot;
