@@ -126,10 +126,10 @@
     if (sending || document.body.dataset.dshState !== 'pending') return;
     if ($('note-dialog').open || $('group-note-dialog').open) { app.notify('请先保存或关闭正在编辑的批注'); return; }
     sending = true; submit.disabled = true; cancel.disabled = true; label(submit, '返回中');
-    clearTimeout(draftTimer);
-    $('workspace').inert = true; document.body.dataset.agentLocked = 'true';
     try {
       const payload = app.feedbackForDsh();
+      clearTimeout(draftTimer);
+      $('workspace').inert = true; document.body.dataset.agentLocked = 'true';
       const result = await request('feedback', payload);
       if (result.state !== 'completed') throw new Error('反馈尚未完成，请重试');
       receipt = result;

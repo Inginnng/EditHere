@@ -13,7 +13,14 @@ async function main(){
   const context=await browser.newContext({offline:true,acceptDownloads:true,viewport:{width:480,height:720}});
   const page=await context.newPage(),errors=[],downloads=[];page.on('pageerror',error=>errors.push(error.stack));page.on('dialog',dialog=>dialog.accept());page.on('download',download=>downloads.push(download.suggestedFilename()));
   // Isolate clipboard and preferences from the user's actual browser.
-  await page.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{if(window.rejectCopy)throw Error('denied');window.copiedJSON=text;}}}));
+  await page.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{
+    writeText:async text=>{if(window.rejectCopy)throw Error('denied');window.copiedJSON=text;},
+    write:async ([item])=>{
+      if(window.rejectImageCopy)throw Error('denied');
+      const png=await item.getType('image/png');
+      window.copiedPNG=Array.from(new Uint8Array(await png.arrayBuffer()));
+    }
+  }}));
   const url=pathToFileURL(path.join(web,'EditHere.html')).href;
   async function note(){await page.locator('#demo').click();await page.locator('#inspect-toggle').click();await page.locator('#global').click();await page.locator('#note-text').fill('游戏主页更清晰 ✨');await page.locator('#note-form [type="submit"]').click();}
   async function menu(){await page.locator('#save-options-toggle').click();await page.locator('#save-options').waitFor({state:'visible'});}
@@ -60,6 +67,21 @@ async function main(){
     const projectDownload=await pending;assert(projectDownload.suggestedFilename().endsWith('.edithere-web.json'));
     const stream=await projectDownload.createReadStream(),chunks=[];for await(const chunk of stream)chunks.push(chunk);
     assert.equal(JSON.parse(Buffer.concat(chunks)).schemaVersion,'edithere-web-project-1');assert.equal(await page.locator('body').getAttribute('data-save-mode'),'project');
+    await utility();await page.locator('#copy-annotated').click();
+    await page.waitForFunction(()=>document.querySelector('#toast').textContent==='带批注图片已复制');
+    const png=Buffer.from(await page.evaluate(()=>window.copiedPNG));
+    assert.deepEqual(png.subarray(0,8),Buffer.from([137,80,78,71,13,10,26,10]));
+    assert.equal(downloads.length,downloadsBefore+1,'copy success must not download another file');
+    await page.evaluate(()=>{window.rejectImageCopy=true;});await utility();
+    const fallbackPending=page.waitForEvent('download');
+    await page.locator('#copy-annotated').click();
+    const fallback=await fallbackPending;
+    assert.match(fallback.suggestedFilename(),/-annotations\.png$/);
+    const fallbackPng=await fallback.createReadStream(),fallbackChunks=[];
+    for await(const chunk of fallbackPng)fallbackChunks.push(chunk);
+    assert.deepEqual(Buffer.concat(fallbackChunks),png);
+    assert.match(await page.locator('#toast').textContent(),/图片剪贴板不可用/);
+    assert.equal(await page.locator('body').getAttribute('data-save-mode'),'project');
     await utility();assert.equal(await page.locator('#save-project use').getAttribute('href'),'#i-save');
     await page.locator('#help').click();
     for(const id of ['edit','share','recover']){await page.locator('#help-tab-'+id).click();assert(await page.locator('#help-panel-'+id).isVisible());}
@@ -84,7 +106,11 @@ async function main(){
       await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
       const row=await page.locator('.header').evaluate(header=>{const r=header.getBoundingClientRect();return {y:r.y,height:r.height,width:innerWidth,groups:Array.from(header.children).map(el=>{const b=el.getBoundingClientRect();return {y:b.y,height:b.height,right:b.right};})};});
       assert(row.groups.every(g=>Math.abs(g.y-row.y)<1&&Math.abs(g.height-row.height)<1&&g.right<=width),'new save control keeps one header row');
-      await utility();await page.locator('#help').click();await page.locator('#help-tab-recover').click();
+      await utility();
+      const copyImage=await page.locator('#copy-annotated').boundingBox();
+      assert(copyImage.x>=0&&copyImage.x+copyImage.width<=width&&copyImage.y>=0&&copyImage.y+copyImage.height<=height);
+      if(width===320||width===480)await page.screenshot({path:path.join(output,'more-tools-'+width+'.png')});
+      await page.locator('#help').click();await page.locator('#help-tab-recover').click();
       const help=await page.locator('#help-dialog').boundingBox();assert(help.x>=0&&help.y>=0&&help.x+help.width<=width&&help.y+help.height<=height);
       assert(await page.locator('#help-dialog').evaluate(el=>el.scrollWidth<=el.clientWidth));
       await page.screenshot({path:path.join(output,'help-'+width+'x'+height+'.png')});await page.locator('[data-close="help-dialog"]').click();

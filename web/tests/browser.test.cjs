@@ -274,7 +274,7 @@ async function run() {
     });
     await checkpoint('component resize, undo and redo restore exact feedback', async () => {
       await geometry();
-      await page.locator('#lock-ratio').uncheck();
+      assert.equal(await page.locator('#lock-ratio').isChecked(), false);
       await page.locator('#gw').fill('220'); await page.locator('#gh').fill('135');
       await page.locator('#apply-geometry').click();
       assert.deepEqual(await geometry(), [285, 210, 220, 135]);
@@ -390,6 +390,20 @@ async function run() {
       await page.keyboard.press('1');
       const actual = await page.locator('#stage').boundingBox();
       assert(Math.abs(actual.width - 1100) < 1 && Math.abs(actual.height - 700) < 1, JSON.stringify(actual));
+      await page.keyboard.press('1');
+      assert.deepEqual(await page.locator('#stage').boundingBox(), initial, '1 toggles back to fit');
+      await page.keyboard.press('+');
+      assert((await page.locator('#stage').boundingBox()).width > initial.width);
+      await page.keyboard.press('-');
+      await page.keyboard.press('Control+0');
+      assert.deepEqual(await page.locator('#stage').boundingBox(), initial);
+      const blank = { x: 20, y: 110 };
+      assert.equal(await page.evaluate(({x,y})=>document.elementFromPoint(x,y)?.id,blank),'viewport');
+      await page.mouse.move(blank.x,blank.y);
+      await page.keyboard.down('Control');await page.mouse.wheel(0,-180);await page.keyboard.up('Control');
+      const fromBlank = await page.locator('#stage').boundingBox();
+      assert(Math.abs(fromBlank.width/initial.width-enlarged.width/panned.width)<.001);
+      assert(Math.abs((blank.x-fromBlank.x)/fromBlank.width-(blank.x-initial.x)/initial.width)<.001);
       await page.locator('#fit').click();
       assert(await page.locator('#pins .pin').count() > 0);
       await page.locator('#toggle-annotations').click();
@@ -417,7 +431,7 @@ async function run() {
         await clickAt(640, 240, editor);
         if (await editor.locator('body').getAttribute('data-inspector-open') !== 'true') await editor.locator('#inspect-toggle').click();
         await editor.locator('#geometry-toggle').click();
-        await editor.locator('#lock-ratio').uncheck();
+        await editor.locator('#lock-ratio').check();
         await drag(350, 240, 390, 270, editor);
         let changed = await readFeedback(editor);
         assert.deepEqual(changed.objects.find(object => object.annotations.some(annotation => annotation.text === 'rectangle to adjust')).source, { x1: 290, y1: 210, x2: 490, y2: 330 });
@@ -425,6 +439,11 @@ async function run() {
         await dragSvgHandle(editor, '[data-note-handle="se"]', 30, 20);
         changed = await readFeedback(editor);
         assert.deepEqual(changed.objects.find(object => object.annotations.some(annotation => annotation.text === 'rectangle to adjust')).source, { x1: 290, y1: 210, x2: 520, y2: 350 });
+        await editor.keyboard.down('Shift');
+        await dragSvgHandle(editor, '[data-note-handle="e"]', 46, 0);
+        await editor.keyboard.up('Shift');
+        changed = await readFeedback(editor);
+        assert.deepEqual(changed.objects.find(object => object.annotations.some(annotation => annotation.text === 'rectangle to adjust')).source, { x1: 290, y1: 196, x2: 566, y2: 364 });
         const beforePoint = changed;
         await drag(50, 70, 85, 95, editor);
         assert.equal(await editor.locator('#note-dialog').isVisible(), false, 'dragging a point should adjust its location without opening text editing');
@@ -463,7 +482,7 @@ async function run() {
         assert.deepEqual(F.legacyObject(objectFor(translated, 520)).movements, [{ to: { x1: 555, y1: 200, x2: 800, y2: 350 } }]);
         if (await editor.locator('#geometry').isHidden()) await editor.locator('#geometry-toggle').click();
         if (!await editor.locator('#geometry-details').evaluate(details => details.open)) await editor.locator('#geometry-details summary').click();
-        await editor.locator('#lock-ratio').uncheck();
+        assert.equal(await editor.locator('#lock-ratio').isChecked(), false);
         if (await editor.locator('body').getAttribute('data-inspector-open') !== 'true') await editor.locator('#inspect-toggle').click();
         await editor.locator('#gw').fill('572'); await editor.locator('#gh').fill('165'); await editor.locator('#apply-geometry').click();
         const scaled = await readFeedback(editor), first = F.legacyObject(objectFor(scaled, 245)).movements[0].to, second = F.legacyObject(objectFor(scaled, 520)).movements[0].to;
@@ -491,6 +510,101 @@ async function run() {
         await editor.screenshot({ path: path.join(output, '10-multi-selection-failure.png'), fullPage: true }).catch(() => {});
         throw error;
       } finally { await editor.close(); }
+    });
+    await checkpoint('nested hover levels clamp, nested clicks update multi-selection, and component resets are undoable', async () => {
+      const editor = await context.newPage();
+      try {
+        await editor.goto(pathToFileURL(bundle).href);
+        const parent = { x1: 160, y1: 40, x2: 480, y2: 200 };
+        const child = { x1: 195, y1: 70, x2: 290, y2: 125 };
+        const edge = { x1: 520, y1: 3, x2: 720, y2: 103 };
+        const pieces = layout.create(1100, 700, [
+          {label:'parent',bounds:parent},{label:'child',bounds:child},{label:'edge',bounds:edge}
+        ]);
+        const ids = Object.fromEntries(pieces.groups.map(group => [group.label, group.id]));
+        const fixture = { schemaVersion:'edithere-web-project-1', tool:'EditHere Web', kind:'image', name:'nested.png', width:1100, height:700,
+          document:{ id:'nested', timestampUs:null, image:originalFeedback.image.dataUrl, notes:[], layout:pieces } };
+        await editor.locator('#file-input').setInputFiles({name:'nested.edithere-web.json', mimeType:'application/json', buffer:Buffer.from(JSON.stringify(fixture))});
+        await editor.locator('#workspace').waitFor({state:'visible'});
+        await ensureGlobal(editor);
+        const level = editor.locator('#hover-level');
+        const at = await coords(238, 100, editor);
+        await editor.mouse.move(at.x, at.y);
+        assert.match(await level.textContent(), /^1 \/ 2/);
+        for (let i = 0; i < 4; i++) await editor.mouse.wheel(0, -100);
+        await editor.waitForFunction(() => document.querySelector('#hover-level').textContent.startsWith('2 / 2'));
+        await editor.mouse.wheel(0, 100);
+        await editor.waitForFunction(() => document.querySelector('#hover-level').textContent.startsWith('1 / 2'));
+        await clickAt(238, 100, editor);
+        await note('Nested smart selection', editor);
+        const project = () => editor.evaluate(() => EditHereWeb.project().document);
+        assert.deepEqual((await project()).notes[0].source, child);
+        await editor.locator('#undo').click();
+        await drag(820, 210, 823, 213, editor);
+        assert(await editor.locator('#note-dialog').isHidden(), 'sub-threshold motion on blank canvas must not create a box');
+        await drag(820, 210, 880, 260, editor);
+        await note('Manual smart selection', editor);
+        assert.deepEqual((await project()).notes[0].source, {x1:820,y1:210,x2:880,y2:260});
+        const start = await coords(815, 290, editor), end = await coords(880, 360, editor);
+        await editor.mouse.move(start.x,start.y);await editor.mouse.down();await editor.mouse.move(end.x,end.y);
+        await editor.keyboard.press('Escape');await editor.mouse.up();
+        assert(await editor.locator('#note-dialog').isHidden(), 'Esc cancels a captured box drag');
+
+        await editor.keyboard.press('v');
+        await clickAt(410, 115, editor);
+        await clickAt(238, 100, editor);
+        await editor.keyboard.down('Control');await clickAt(620, 70, editor);await editor.keyboard.up('Control');
+        assert.equal(Number(await editor.locator('#gx').inputValue()), child.x1, 'the former parent must not remain in the multi-selection');
+        await editor.keyboard.press('Escape');
+        await clickAt(620, 70, editor);
+        const bounds = async id => layout.bounds((await project()).layout,id);
+        const near = (value,expected) => assert(Math.abs(value-expected)<1, `${value} != ${expected}`);
+        for(const [handle,dx,dy] of [['n',0,25],['s',0,25],['w',-30,0],['e',30,0],['nw',-30,25],['ne',30,25],['sw',-30,25],['se',30,25]]){
+          await dragSvgHandle(editor,`[data-handle="${handle}"]`,dx,dy);
+          const box=await bounds(ids.edge);
+          near(box.x1,edge.x1+(handle.includes('w')?dx:0));near(box.x2,edge.x2+(handle.includes('e')?dx:0));
+          near(box.y1,edge.y1+(handle.includes('n')?dy:0));near(box.y2,edge.y2+(handle.includes('s')?dy:0));
+          await editor.locator('#undo').click();await clickAt(620,70,editor);
+        }
+        await editor.keyboard.down('Shift');await dragSvgHandle(editor,'[data-handle="e"]',100,0);await editor.keyboard.up('Shift');
+        const constrained=await bounds(ids.edge);
+        near(constrained.x1,edge.x1);near(constrained.y1,0);near(constrained.x2,732);
+        assert(Math.abs((constrained.x2-constrained.x1)/(constrained.y2-constrained.y1)-2)<1e-7);
+        await editor.locator('#undo').click();await clickAt(620,70,editor);
+        await dragSvgHandle(editor,'[data-handle="e"]',-260,0);
+        const minimum=await bounds(ids.edge);
+        assert.equal(minimum.x2-minimum.x1,1);near(minimum.y1,edge.y1);near(minimum.y2,edge.y2);
+        await editor.locator('#undo').click();await clickAt(620,70,editor);
+        await editor.locator('#geometry-toggle').click();await editor.locator('#lock-ratio').check();
+        await editor.locator('#gw').fill('0');await editor.locator('#gw').press('Tab');
+        assert.equal(await editor.locator('#gh').inputValue(),'100','invalid width must not overwrite height');
+        await editor.locator('#gh').fill('125');await editor.locator('#gh').press('Tab');
+        assert.equal(await editor.locator('#gw').inputValue(),'250');
+        await editor.locator('#geometry-close').click();
+        await dragSvgHandle(editor,'[data-handle="se"]',50,0);
+        const locked=await bounds(ids.edge);
+        near(locked.x2,770);near(locked.y2,128);
+        assert(Math.abs((locked.x2-locked.x1)/(locked.y2-locked.y1)-2)<1e-7);
+        await drag(235,100,265,125,editor);
+        const beforeReset = await project();
+        assert.equal(beforeReset.notes.filter(n=>n.movementSource).length,2);
+        await editor.keyboard.press('Escape');await editor.locator('#geometry-toggle').click();
+        await editor.locator('#reset-all-components').click();
+        const reset = await project();
+        assert(reset.layout.pieces.every(piece=>JSON.stringify(piece.to)===JSON.stringify(piece.source)));
+        assert.deepEqual(reset.notes.map(n=>n.text),['Manual smart selection']);
+        await editor.locator('#undo').click();assert.deepEqual(await project(),beforeReset);
+        await clickAt(690,35,editor);
+        await editor.setViewportSize({width:320,height:720});
+        await editor.waitForFunction(()=>document.body.dataset.inspectorOpen==='false');
+        await ensureGlobal(editor);await ensureUtility(editor);await editor.locator('#theme-toggle').click();
+        await editor.locator('#geometry-toggle').click();
+        const popup=await editor.locator('#geometry').boundingBox();
+        const resetAll=await editor.locator('#reset-all-components').boundingBox();
+        assert(popup.x>=0&&popup.x+popup.width<=320&&resetAll.x+resetAll.width<=popup.x+popup.width);
+        assert(popup.y+popup.height<=(await editor.locator('.tools').boundingBox()).y);
+        await editor.screenshot({path:path.join(output,'geometry-reset-320-dark.png')});
+      } finally {await editor.close();}
     });
     await checkpoint('local video import, play, pause and seeks keep zero unannotated frames', async () => {
       await page.locator('#file-input').setInputFiles(videoFixture); await visible('#video-controls');

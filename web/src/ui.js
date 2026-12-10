@@ -7,9 +7,10 @@
   function placeGeometry() {
     if (geometry.hidden) return;
     const anchor = geometryToggle.getBoundingClientRect(), popup = geometry.getBoundingClientRect(), gap = 7, edge = 10;
-    const top = anchor.bottom + gap + popup.height <= innerHeight - edge ? anchor.bottom + gap : anchor.top - gap - popup.height;
+    const bottom = Math.min(innerHeight - edge, document.querySelector('.tools').getBoundingClientRect().top - gap);
+    const top = anchor.bottom + gap + popup.height <= bottom ? anchor.bottom + gap : anchor.top - gap - popup.height;
     geometry.style.left = Math.max(edge, Math.min(anchor.right - popup.width, innerWidth - popup.width - edge)) + 'px';
-    geometry.style.top = Math.max(edge, Math.min(top, innerHeight - popup.height - edge)) + 'px';
+    geometry.style.top = Math.max(edge, Math.min(top, bottom - popup.height)) + 'px';
   }
   function setGeometry(open) {
     geometry.hidden = !open || geometryToggle.disabled;
@@ -43,11 +44,11 @@
   $('panel-close').onclick = () => { manuallyChosen = true; setInspector(false); };
   compact.addEventListener('change', () => { if (!manuallyChosen) setInspector(!compact.matches); });
   globalThis.EditHereChrome = {
-    syncGeometry(key) {
+    syncGeometry(key, hasSelection = Boolean(key)) {
       if (key !== geometryKey || !key) setGeometry(false);
       geometryKey = key;
       geometryToggle.disabled = !key;
-      geometryToggle.title = key ? '调整选中组件的布局' : '选中组件后调整布局';
+      geometryToggle.title = hasSelection ? '调整选中组件的布局' : key ? '恢复当前画面的所有组件' : '选中组件后调整布局';
       placeGeometry();
     },
     refreshCount(count) {
@@ -55,10 +56,13 @@
       $('inspect-count').hidden = !count;
       $('inspect-toggle').title = count ? '修改意见 · ' + count : '修改意见';
     },
-    revealNote(id) {
+    revealNote(id, focus = false) {
       setInspector(true);
       requestAnimationFrame(() => {
-        if (id) $('notes').querySelector('[data-note="' + CSS.escape(id) + '"]')?.scrollIntoView({ block: 'nearest' });
+        if (!id) return;
+        const note = $('notes').querySelector('[data-note="' + CSS.escape(id) + '"]');
+        if (focus) note?.focus({ preventScroll: true });
+        note?.scrollIntoView({ block: 'nearest' });
       });
     }
   };

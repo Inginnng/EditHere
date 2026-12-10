@@ -9,6 +9,8 @@ const {pathToFileURL}=require('node:url');
 const root=path.resolve(process.env.EDITHERE_IMAGE_SET_ROOT||path.join(__dirname,'../..'));
 const {snapshotManifest,writeManifest,upsertPage,bundledProject,VERSION}=require(path.join(root,'web/image-set.cjs'));
 const {createPreviewServer}=require(path.join(root,'web/preview-server.cjs'));
+const {downloadText,ensureUtility}=require('./export-test-utils.cjs');
+const layout=require('../src/layout.js');
 const {chromium}=require(process.env.EDITHERE_PLAYWRIGHT_MODULE||path.resolve(root,'../EditHere宣传/动画/node_modules/playwright-core'));
 const executablePath=process.env.EDITHERE_BROWSER_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const output=path.join(root,'web/tests/output/image-set-flow',Date.now().toString());
@@ -30,6 +32,7 @@ async function main(){
   async function editSettings(){await page.locator('[data-page="settings.preferences"]').click();if(await page.locator('body').getAttribute('data-inspector-open')!=='true')await page.locator('#inspect-toggle').click();await page.locator('#global').click();await page.locator('#note-text').fill('Move the save button closer to the title');await page.locator('#note-form [type="submit"]').click();await page.locator('#note-dialog').waitFor({state:'hidden'});}
   try{
     let session=await loadReview('feedback-round1.json');await editSettings();
+    assert.equal(await page.locator('[data-page-rename],[data-page-remove],[data-page][draggable="true"]').count(),0,'Agent-managed pages must keep their existing ownership');
     await page.screenshot({path:path.join(output,'web-set-review.png')});
     await page.locator('#export').click();await page.waitForFunction(()=>document.body.dataset.agentState==='completed');
     const feedback=JSON.parse(fs.readFileSync(session.output,'utf8'));
@@ -52,6 +55,80 @@ async function main(){
     else value=JSON.parse(fs.readFileSync(downloadPath,'utf8'));
     assert.equal(value.pages.length,1);assert.equal(value.pages[0].id,'settings.preferences');
     await offline.screenshot({path:path.join(output,'offline-set-export.png')});
+    await offline.locator('[data-close="export-dialog"]').click();
+    const draft=bundledProject(manifest),issuePage=draft.pages[1];
+    const sourceRect={x1:80,y1:80,x2:300,y2:260},destination={x1:370,y1:120,x2:590,y2:300};
+    issuePage.layout=layout.create(issuePage.width,issuePage.height);
+    const groupId=layout.addRegion(issuePage.layout,sourceRect);
+    layout.transform(issuePage.layout,groupId,destination);
+    issuePage.notes=[
+      {id:'move-note',source:destination,movementSource:sourceRect,groupId,text:'Move the panel'},
+      {id:'pending-owner',source:{x1:540,y1:180,x2:650,y2:250},parent:{source:sourceRect,state:'unknown',groupId},text:'Check ownership'}
+    ];
+    await offline.locator('#file-input').setInputFiles({name:'pending.edithere-web.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(draft))});
+    await offline.locator('[data-page="settings.preferences"] .page-warning').waitFor();
+    await offline.locator('#export').click();
+    await offline.locator('#validation-dialog').waitFor();
+    assert.match(await offline.locator('#validation-message').textContent(),/Settings · 批注 2.*归属待确认/);
+    assert(await offline.locator('#export-dialog').isHidden());
+    await offline.locator('#locate-validation-note').click();
+    await offline.waitForFunction(()=>document.activeElement.dataset.note==='pending-owner');
+    assert(await offline.locator('[data-page="settings.preferences"]').evaluate(el=>el.classList.contains('active')));
+    assert.equal(await offline.locator('#overlay rect[stroke="var(--annotation-error)"]').count(),1);
+    const savedDraft=JSON.parse(await downloadText(offline,'#save-project'));
+    assert.equal(savedDraft.pages[1].notes[1].parent.state,'unknown');
+    assert.match(await offline.locator('#validation-title').textContent(),/项目草稿下载/);
+    await offline.locator('#locate-validation-note').click();
+    await offline.locator('[data-parent-alone="pending-owner"]').click();
+    assert.equal(await offline.locator('.page-warning').count(),0);
+    await offline.locator('#export').click();await offline.locator('#export-dialog').waitFor();
+    await offline.locator('[data-close="export-dialog"]').click();
+
+    const home=offline.locator('[data-page="home"]'),settings=offline.locator('[data-page="settings.preferences"]');
+    await settings.dragTo(home,{sourcePosition:{x:40,y:30},targetPosition:{x:10,y:30}});
+    assert.deepEqual(await offline.locator('[data-page]').evaluateAll(chips=>chips.map(chip=>chip.dataset.page)),['settings.preferences','home']);
+    assert.equal(await settings.getAttribute('aria-pressed'),'true','reordering must preserve the active page');
+    await home.locator('.page-title').dblclick();
+    const rename=offline.locator('[data-page-row="home"] [data-page-name]');
+    assert(await rename.evaluate(el=>el===document.activeElement));
+    await rename.fill('Overview renamed');await offline.keyboard.press('Escape');
+    assert.equal(await home.locator('.page-title').textContent(),'Overview renamed');
+    await offline.locator('[data-page-rename="settings.preferences"]').click();
+    assert(await offline.locator('[data-page-row="settings.preferences"] [data-page-name]').evaluate(el=>el===document.activeElement));
+    await offline.keyboard.press('Escape');
+    const reordered=JSON.parse(await downloadText(offline,'#save-project'));
+    assert.deepEqual(reordered.pages.map(page=>[page.id,page.name]),[['settings.preferences','Settings'],['home','Overview renamed']]);
+    const reorderedFeedback=await offline.evaluate(()=>EditHereWeb.feedback());
+    assert.deepEqual(reorderedFeedback.pageIndex.map(item=>item.id),['settings.preferences','home']);
+    for(const width of [320,480]){
+      await offline.setViewportSize({width,height:720});
+      if(width===320){await ensureUtility(offline);await offline.locator('#theme-toggle').click();}
+      await offline.locator('#fit').click();
+      const strip=await offline.locator('#set-bar').boundingBox();
+      assert(strip.x>=0&&strip.x+strip.width<=width);
+      const stage=await offline.locator('#stage').boundingBox();
+      assert(stage.x>=0&&stage.x+stage.width<=width&&stage.y>=strip.y+strip.height,'fitted image must clear the top page strip');
+      const firstCard=await settings.locator('..').evaluate(card=>{
+        const box=card.getBoundingClientRect(),actions=card.querySelector('.page-card-actions').getBoundingClientRect();
+        return {inside:actions.right<=box.right&&actions.left>=box.left&&actions.bottom<=box.bottom,clipped:document.documentElement.scrollWidth>innerWidth};
+      });
+      assert(firstCard.inside&&!firstCard.clipped);
+      await offline.screenshot({path:path.join(output,`page-actions-${width}-dark.png`)});
+    }
+    await offline.setViewportSize({width:1280,height:850});
+    await offline.locator('[data-page-remove="settings.preferences"]').click();
+    assert.equal(await home.getAttribute('aria-pressed'),'true','deleting the active page selects its neighbor');
+    assert(await offline.locator('[data-page-remove="home"]').isDisabled(),'the final page cannot be deleted');
+
+    const rejected=sessions.create({...snapshotManifest(manifest),output:path.join(output,'feedback-validation.json')});
+    sessions.saveDraft(sessions.byId(rejected.sessionId).token,draft);
+    await page.goto(rejected.url);await page.locator('[data-page="settings.preferences"] .page-warning').waitFor();
+    await page.locator('#export').click();await page.locator('#validation-dialog').waitFor();
+    assert.equal(sessions.byId(rejected.sessionId).state,'pending');
+    await page.locator('#locate-validation-note').click();
+    await page.locator('[data-parent-child="pending-owner"]').click();
+    await page.locator('#export').click();
+    await page.waitForFunction(()=>document.body.dataset.agentState==='completed');
     const {startServer}=await import(pathToFileURL(path.join(root,'dsh/server.mjs')).href);
     const dsh=await startServer({port:0,directory:path.join(output,'dsh-sessions')});
     const dshPage=await context.newPage();dshPage.on('pageerror',error=>errors.push(String(error)));

@@ -51,8 +51,8 @@
     if (sending || document.body.dataset.agentState !== 'pending') return;
     if ($('note-dialog').open || $('group-note-dialog').open) { app.notify('请先保存或关闭正在编辑的批注');return; }
     sending=true;submit.disabled=true;cancel.disabled=true;label(submit,'返回中');
-    pendingFeedback ||= app.feedbackSubmission();$('workspace').inert=true;document.body.dataset.agentLocked='true';
     try {
+      pendingFeedback ||= app.feedbackSubmission();$('workspace').inert=true;document.body.dataset.agentLocked='true';
       const receipt=await request('feedback',pendingFeedback);
       if (receipt.state !== 'completed') throw new Error('反馈尚未完成，请重试');
       app.completedAgent();label(submit,'已保存');submit.title='反馈已保存，回到对话说“继续”';
