@@ -1,0 +1,61 @@
+.image-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  pointer-events: none;
+}
+
+.image-drop-zone {
+  position: absolute;
+  display: grid;
+  place-content: center;
+  padding-inline: 8px;
+  box-sizing: border-box;
+  border: 1px dashed #a4c1fe;
+  background: rgb(23 39 66 / 58%);
+  color: #fff;
+  text-align: center;
+  font-weight: 650;
+  text-shadow: 0 1px 3px #152440;
+}
+
+.image-drop-zone.is-active {
+  border: 2px solid #80b5ff;
+  background: rgb(39 105 223 / 50%);
+}
+
+.image-drop-aim {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid white;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #2563df;
+}
+
+.embedded-image-outline {
+  position: absolute;
+  pointer-events: none;
+  outline: 1px solid #3979ee;
+}
+
+.embedded-image-handle {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border: 1px solid #3979ee;
+  background: #fff;
+  border-radius: 2px;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+}
+
+.embedded-image-handle:is([data-embed-handle="nw"], [data-embed-handle="w"], [data-embed-handle="sw"]) { left: 0; }
+.embedded-image-handle:is([data-embed-handle="n"], [data-embed-handle="s"]) { left: 50%; }
+.embedded-image-handle:is([data-embed-handle="ne"], [data-embed-handle="e"], [data-embed-handle="se"]) { left: 100%; }
+.embedded-image-handle:is([data-embed-handle="nw"], [data-embed-handle="n"], [data-embed-handle="ne"]) { top: 0; }
+.embedded-image-handle:is([data-embed-handle="w"], [data-embed-handle="e"]) { top: 50%; }
+.embedded-image-handle:is([data-embed-handle="sw"], [data-embed-handle="s"], [data-embed-handle="se"]) { top: 100%; }
+.embedded-image-handle:is([data-embed-handle="nw"], [data-embed-handle="se"]) { cursor: nwse-resize; }
+.embedded-image-handle:is([data-embed-handle="ne"], [data-embed-handle="sw"]) { cursor: nesw-resize; }
+.embedded-image-handle:is([data-embed-handle="n"], [data-embed-handle="s"]) { cursor: ns-resize; }
+.embedded-image-handle:is([data-embed-handle="w"], [data-embed-handle="e"]) { cursor: ew-resize; }

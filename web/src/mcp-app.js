@@ -185,10 +185,11 @@ async function complete() {
     $('workspace').inert=true;document.body.dataset.agentLocked='true';
     // A draft failure must not prevent the final, idempotent feedback save.
     await persistDraft().catch(()=>{});
-    const {feedback,previewDataUrl}=snapshot;
+    const {feedback,previewDataUrl,pagePreviews}=snapshot;
     if(feedback.schemaVersion==='image-set-feedback-1')feedback.pages.forEach(page=>{if(page.feedback.image?.mode==='embedded')delete page.feedback.image.dataUrl;else delete page.feedback.image;});
     if(feedback.image?.mode==='embedded')delete feedback.image.dataUrl;
-    receipt=await call('edithere_web_submit',{sessionId:session.sessionId,token:session.token,feedback,...(previewDataUrl?{previewDataUrl}:{})});
+    receipt=await call('edithere_web_submit',{sessionId:session.sessionId,token:session.token,feedback,
+      ...(previewDataUrl?{previewDataUrl}:{}),...(pagePreviews?{pagePreviews}:{})});
     if(receipt.state!=='completed'){receipt=null;throw new Error('反馈尚未保存，请重试');}
     if(!alive)return;
     editor.completedAgent();document.body.dataset.messageState='unsent';label(submit,'已保存');

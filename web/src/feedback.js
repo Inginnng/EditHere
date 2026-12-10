@@ -231,15 +231,56 @@
     }
     return entries;
   }
+  function validateEmbeddedImages(images, bounds, project = false) {
+    if (!Array.isArray(images) || !images.length || images.length > 32 || !record(bounds) ||
+        !Number.isInteger(bounds.width) || !Number.isInteger(bounds.height) || bounds.width < 1 || bounds.height < 1) {
+      throw new Error('Invalid embedded images.');
+    }
+    const keys = ['x1','y1','x2','y2'], ids = new Set();
+    const validRect = (rect, width, height) => exactKeys(rect, keys) && keys.every(key => Number.isFinite(rect[key])) &&
+      rect.x1 >= 0 && rect.y1 >= 0 && rect.x2 <= width && rect.y2 <= height && rect.x1 < rect.x2 && rect.y1 < rect.y2;
+    let pixels = 0, bytes = 0;
+    for (const image of images) {
+      const fields = ['id','name','naturalWidth','naturalHeight','rect',...(project ? ['mimeType','dataUrl'] : ['relativeRect'])];
+      if (Object.hasOwn(image ?? {}, 'sourcePath')) fields.push('sourcePath');
+      if (project && Object.hasOwn(image ?? {}, 'sourceRect')) fields.push('sourceRect');
+      if (!exactKeys(image, fields)) throw new Error('Invalid embedded image fields.');
+      const {id, name, sourcePath, naturalWidth:w, naturalHeight:h, rect} = image;
+      if (typeof id!=='string' || !id.trim() || id.length>128 || ids.has(id) ||
+          typeof name!=='string' || !name.trim() || name.length>255 || name.includes('\0') ||
+          fields.includes('sourcePath') && (typeof sourcePath!=='string' || !sourcePath.trim() || sourcePath.length>4096 || sourcePath.includes('\0')) ||
+          !Number.isInteger(w) || !Number.isInteger(h) || w<1 || h<1 || w>4096 || h>4096 || w*h>8000000 ||
+          !validRect(rect,bounds.width,bounds.height)) throw new Error('Invalid embedded image.');
+      ids.add(id);
+      pixels += w*h;
+      if (pixels>24000000) throw new Error('Embedded images exceed the pixel limit.');
+      if (project) {
+        if (image.mimeType!=='image/png' || typeof image.dataUrl!=='string' || image.dataUrl.length>11184834 ||
+            fields.includes('sourceRect') && !validRect(image.sourceRect,w,h)) throw new Error('Invalid embedded PNG.');
+        const data=imageFormat.dataBytes(image.dataUrl), size=imageFormat.dimensions(data.bytes,data.mimeType);
+        bytes += data.bytes.length;
+        if (data.mimeType!=='image/png' || data.bytes.length>8*1024*1024 || bytes>24*1024*1024 ||
+            size.width!==w || size.height!==h) throw new Error('Invalid embedded PNG size.');
+      } else {
+        const relative = image.relativeRect;
+        if (!validRect(relative,1,1) || keys.some(key=>Math.abs(relative[key]-rect[key]/(key[0]==='x'?bounds.width:bounds.height))>1e-8)) {
+          throw new Error('Invalid embedded image relative rectangle.');
+        }
+      }
+    }
+    return images;
+  }
   function normalizeImage(value) {
     const metadata = imageMetadata(value), modern = Object.hasOwn(value, 'schemaVersion');
     const objectFormat = Object.hasOwn(value, 'objects');
     const fields = [...Object.keys(metadata), ...(objectFormat ? ['objects'] : ['annotations', 'changes']),
-      ...(Object.hasOwn(value, 'annotationSpace') ? ['annotationSpace'] : []), ...(Object.hasOwn(value, 'image') ? ['image'] : [])];
+      ...(Object.hasOwn(value, 'annotationSpace') ? ['annotationSpace'] : []), ...(Object.hasOwn(value, 'image') ? ['image'] : []),
+      ...(value.schemaVersion===IMAGE_VERSION && Object.hasOwn(value,'embeddedImages') ? ['embeddedImages'] : [])];
     if (!exactKeys(value, fields) || (modern && (!objectFormat || !Object.hasOwn(value, 'annotationSpace'))) ||
         Object.hasOwn(value, 'annotationSpace') && value.annotationSpace !== 'result') throw new Error('Invalid image feedback fields.');
     const base = {...metadata, annotationSpace:'result', ...(Object.hasOwn(value, 'image') ? {image:value.image} : {})};
     if(Object.hasOwn(value,'image')&&typeof value.image!=='string')imageFormat.validate(value.image);
+    if(Object.hasOwn(value,'embeddedImages'))base.embeddedImages=validateEmbeddedImages(value.embeddedImages,value.image);
     if (objectFormat) {
       if (!Array.isArray(value.objects)) throw new Error('Invalid feedback objects.');
       if (value.schemaVersion!==IMAGE_VERSION && value.objects.some(object=>Object.hasOwn(object||{},'children'))) throw new Error('Child annotations require feedback-minimal-4.');
@@ -430,6 +471,7 @@
       tool:{name:'EditHere', version:productVersion(document)},
       ...(document.capture ? {capture:{...validateCapture(document.capture)}} : {}),
       annotationSpace:'result', objects:outputObjects.map(object => numbered(typedObject(object))),
+      ...(document.embeddedImages ? {embeddedImages:validateEmbeddedImages(document.embeddedImages,image)} : {}),
       image};
   }
 
@@ -630,5 +672,5 @@
     return lines.join('\n');
   }
 
-  return {exportImage, exportSet, normalizeSet, exportVideo, serialize, preview, summary, imageMetadata, normalizeImage, normalizeNoteParent, parentMovementResolver, upgradeImage, legacyImage, legacyObject, typedObject, flattenObjects, isTypedVersion, isImageVersion, annotationEntries, validateRecognizedText, validateVideoRecognitionIndex, validateCapture, validatePageContext, timestampWithZone, imageFormat};
+  return {exportImage, exportSet, normalizeSet, exportVideo, serialize, preview, summary, imageMetadata, normalizeImage, normalizeNoteParent, parentMovementResolver, upgradeImage, legacyImage, legacyObject, typedObject, flattenObjects, isTypedVersion, isImageVersion, annotationEntries, validateRecognizedText, validateVideoRecognitionIndex, validateCapture, validatePageContext, validateEmbeddedImages, timestampWithZone, imageFormat};
 });

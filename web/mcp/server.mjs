@@ -115,12 +115,12 @@ export function createEditHereMcpServer({dataDirectory = defaultSessionDirectory
     const chunk = image.slice(offset, offset + IMAGE_CHUNK_SIZE);
     return {...result({offset, nextOffset:offset + chunk.length, totalLength:image.length}), _meta:{edithereImageChunk:chunk}};
   });
-  appTool('edithere_web_submit', 'Save EditHere feedback', {sessionId:sessionIdSchema, token:tokenSchema, feedback:z.unknown(),previewDataUrl:z.string().optional()}, async ({sessionId,token,feedback,previewDataUrl}) => {
+  appTool('edithere_web_submit', 'Save EditHere feedback', {sessionId:sessionIdSchema, token:tokenSchema, feedback:z.unknown(),previewDataUrl:z.string().optional(),pagePreviews:z.array(z.object({id:z.string(),dataUrl:z.string()})).max(64).optional()}, async ({sessionId,token,feedback,previewDataUrl,pagePreviews}) => {
     const session = authorized(sessionId, token);
     // The immutable original belongs to the authorized session. Apps upload
     // only changes; callers that explicitly supply another image are rejected
     // by the unchanged strict native validator below.
-    if(session.kind==='set'){const complete={...feedback,pages:(feedback?.pages||[]).map(page=>({...page,feedback:{...page.feedback,image:typeof page.feedback?.image==='object'?{...page.feedback.image,dataUrl:page.feedback.image.dataUrl??session.pages.find(original=>original.id===page.id)?.image}:page.feedback?.image??session.pages.find(original=>original.id===page.id)?.image}}))};return result(publicReceipt(sessions.submit(token,complete)));}
+    if(session.kind==='set'){const complete={...feedback,pages:(feedback?.pages||[]).map(page=>({...page,feedback:{...page.feedback,image:typeof page.feedback?.image==='object'?{...page.feedback.image,dataUrl:page.feedback.image.dataUrl??session.pages.find(original=>original.id===page.id)?.image}:page.feedback?.image??session.pages.find(original=>original.id===page.id)?.image}}))};return result(publicReceipt(sessions.submit(token,complete,undefined,pagePreviews)));}
     const extension={'image/png':'png','image/jpeg':'jpg','image/webp':'webp','image/gif':'gif','image/bmp':'bmp'}[imageFormat.dataBytes(session.image).mimeType];
     const base=path.basename(session.output,path.extname(session.output)),file=base+'.'+extension;
     let complete = feedback && typeof feedback === 'object' && !Array.isArray(feedback) && !Object.hasOwn(feedback, 'image') ? {...feedback, image:sessionModule.feedbackFormat.isImageVersion(feedback.schemaVersion)?imageFormat.descriptor(session.image,session.imageMode??'file',file,{preview:session.preview?base+'.annotated.png':undefined}):session.image} : feedback;

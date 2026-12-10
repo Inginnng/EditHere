@@ -80,6 +80,30 @@ test('cancellation and whole-project comments never attach unannotated images',c
   const value=F.exportSet({name:snapshot.name,pageIndex:snapshot.pages.map(page=>({id:page.id,name:page.name,width:1,height:1})),pages:[],groupNotes:[{text:'Use dark mode'}]});
   const receipt=sessions.submit(pending.token,value);assert.equal(receipt.feedback.pages.length,0);assert.equal(JSON.stringify(receipt).includes('base64'),false);
 });
+test('a page with only an embedded image keeps its editable draft and sends a composed preview',context=>{
+  const {dir,manifest}=fixture(context), snapshot=snapshotManifest(manifest);
+  const directory=path.join(dir,'sessions'), output=path.join(dir,'layer-feedback.json');
+  const sessions=new AgentSessions({directory,credentials:false});
+  const session=sessions.byId(sessions.create({...snapshot,output}).sessionId);
+  const project=bundledProject(manifest);
+  const rect={x1:0,y1:0,x2:1,y2:1};
+  const layer={id:'logo',name:'Logo.png',naturalWidth:1,naturalHeight:1,rect};
+  project.pages[1].embeddedImages=[{...layer,mimeType:'image/png',dataUrl:PNG}];
+  sessions.saveDraft(session.token,project);
+  assert.deepEqual(hydratedDraft(sessions.byId(session.id)).pages[1].embeddedImages,project.pages[1].embeddedImages);
+  const value=feedback(snapshot);
+  const preview='page-2-settings.annotated.png';
+  value.pages[0].feedback=F.exportImage({image:PNG,imageFile:'page-2-Settings.png',previewFile:preview,
+    notes:[],embeddedImages:[{...layer,relativeRect:rect}]},'embedded');
+  assert.throws(()=>sessions.submit(session.token,value),/preview/);
+  const previews=[{id:'settings',dataUrl:PNG}];
+  const receipt=sessions.submit(session.token,value,undefined,previews);
+  assert.equal(receipt.state,'completed');
+  const saved=JSON.parse(fs.readFileSync(output));
+  assert.deepEqual(saved.pages[0].feedback.embeddedImages,[{...layer,relativeRect:rect}]);
+  assert.equal(fs.readFileSync(path.join(dir,preview),'base64'),PNG.split(',')[1]);
+  assert.deepEqual(sessions.submit(session.token,value,undefined,previews),receipt);
+});
 test('manifest CLI can create, replace, bundle and remove a page using its stable ID',context=>{
   const {dir,image}=fixture(context),manifest=path.join(dir,'cli.json'),cli=path.resolve(__dirname,'../../scripts/image-set.mjs');
   const run=(...args)=>JSON.parse(execFileSync(process.execPath,[cli,...args],{encoding:'utf8',windowsHide:true}));

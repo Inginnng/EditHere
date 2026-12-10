@@ -96,21 +96,23 @@ export default function AnalysisView({
 
   useEffect(() => {
     let cancelled = false;
-    if (!selectedPage || (mosaicCount === 0 && brushCount === 0 && !selectedPage.blocks.some(isBlockTransformed))) {
+    if (!selectedPage || (mosaicCount === 0 && brushCount === 0 && !selectedPage.embeddedImages?.length &&
+        !selectedPage.blocks.some(isBlockTransformed))) {
       setRedactedPreviewUrl(null);
       return;
     }
-    loadBitmapForPage(selectedPage).then((img) => {
+    loadBitmapForPage(selectedPage).then(async (img) => {
       if (cancelled || !img) return;
-      const rendered = composePageToPng(selectedPage, img, false);
-      if (rendered.dataUrl) {
+      const rendered = await composePageToPng(selectedPage, img, false);
+      if (!cancelled && rendered.dataUrl) {
         setRedactedPreviewUrl(rendered.dataUrl);
       }
-    });
+    }).catch(() => { if (!cancelled) setRedactedPreviewUrl(null); });
     return () => {
       cancelled = true;
     };
-  }, [selectedPage?.id, selectedPage?.imageUrl, selectedPage?.blocks, selectedPage?.mosaics, selectedPage?.brushStrokes, mosaicCount, brushCount]);
+  }, [selectedPage?.id, selectedPage?.imageUrl, selectedPage?.blocks, selectedPage?.mosaics, selectedPage?.brushStrokes,
+      selectedPage?.embeddedImages, mosaicCount, brushCount]);
 
   const handleAnalyze = async () => {
     if (busy) {

@@ -9,8 +9,8 @@ void appendImages(AiFeedbackInput &input, const Document &document, const QStrin
     input.images.append(document.image);
     input.imageLabels.append(prefix + tr("原图；像素尺寸 %1 × %2。组件移动的 source 在原图中定位。")
                                          .arg(document.image.width()).arg(document.image.height()));
-    if (document.layout && !exportLayoutChanges(*document.layout).isEmpty()) {
-        input.images.append(renderLayout(document.image, *document.layout));
+    if (!document.embeddedImages.isEmpty() || (document.layout && !exportLayoutChanges(*document.layout).isEmpty())) {
+        input.images.append(renderDocumentResult(document));
         input.imageLabels.append(prefix + tr("布局调整后的结果图，与原图尺寸相同。普通批注及 children 的 source 位于此图；movement 的 source 位于原图。"));
     } else {
         input.imageLabels.last() += tr("本帧没有布局移动，原图也是结果图。普通批注在此图中定位。");

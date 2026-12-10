@@ -1,4 +1,5 @@
 import type { Translate } from '../i18n';
+import embeddedImages from '../../../shared/embedded-images.mjs';
 import { isBlockTransformed } from '../utils/workspaceGeometry';
 import { version as productVersion } from '../../package.json';
 import type {
@@ -403,10 +404,13 @@ export function buildFeedbackPayload(pages: GalleryPage[], groupNotes: GroupNote
         },
         capture: { source: 'demo', capturedAt: exportedAt, page: page.name, pageSource: 'agent' },
         objects,
+        ...(page.embeddedImages?.length ? { embeddedImages: embeddedImages.feedback(page.embeddedImages, page) } : {}),
       },
     };
   });
-  const annotatedPages = pageFeedback.filter(({ feedback }) => feedback.objects.length > 0);
+  const hasFeedback = (feedback: (typeof pageFeedback)[number]['feedback']) =>
+    feedback.objects.length > 0 || Boolean(feedback.embeddedImages?.length);
+  const annotatedPages = pageFeedback.filter(({ feedback }) => hasFeedback(feedback));
   const notes = groupNotes.map(({ text }) => text.trim()).filter(Boolean);
   if (notes.length === 0) {
     if (pageFeedback.length === 1) return pageFeedback[0].feedback;
@@ -424,7 +428,7 @@ export function buildFeedbackPayload(pages: GalleryPage[], groupNotes: GroupNote
       annotatedPageCount: annotatedPages.length,
     },
     pageIndex: pageFeedback.map(({ feedback, imageFile, ...page }) =>
-      feedback.objects.length > 0 ? { ...page, imageFile, annotated: true } : { ...page, annotated: false }
+      hasFeedback(feedback) ? { ...page, imageFile, annotated: true } : { ...page, annotated: false }
     ),
     pages: annotatedPages,
     groupNotes: notes.map((text, index) => ({ number: index + 1, text })),

@@ -22,7 +22,6 @@ QJsonObject root(const QString &path) {
     if (error.error != QJsonParseError::NoError || !json.isObject()) fail("Invalid image set JSON.");
     return json.object();
 }
-bool annotated(const Document &document) { return !exportFeedback(document)["objects"].toArray().isEmpty(); }
 QJsonObject metadata() {
     return {{"$schema", "urn:edithere:image-set-feedback:1"}, {"schemaVersion", ImageSetFeedbackVersion},
             {"tool", QJsonObject{{"name", "EditHere"}, {"version", EDITHERE_VERSION}}},
@@ -101,6 +100,10 @@ static void validateImageSetStructure(const ImageSet &set) {
         }
         pixels += qint64(page.document.image.width()) * page.document.image.height();
         bytes += page.document.png.size();
+        for (const auto &layer : page.document.embeddedImages) {
+            pixels += qint64(layer.image.width()) * layer.image.height();
+            bytes += layer.png.size();
+        }
         if (pixels > MaxSetPixels || bytes > MaxSetBytes * 3 / 4) fail("Image set exceeds 128 million pixels or 384 MiB of images.");
     }
 }
@@ -152,6 +155,7 @@ ImageSet loadImageSet(const QString &path) {
             document.favorite = page["favorite"].toBool();
         }
         pixels += qint64(document.image.width()) * document.image.height();
+        for (const auto &layer : document.embeddedImages) pixels += qint64(layer.image.width()) * layer.image.height();
         if (pixels > MaxSetPixels) fail("Image set exceeds 128 million pixels.");
         document.title = page["name"].toString();
         set.pages.append({page["id"].toString(), page["name"].toString(), std::move(document)});
@@ -179,7 +183,7 @@ FeedbackBundle buildImageSetFeedbackBundle(const ImageSet &set, const FeedbackEx
         pageOptions.previewFile = pageOptions.imageFile.chopped(4) + ".annotated.png";
         const auto pageBundle = buildFeedbackBundle(page.document, pageOptions);
         const auto feedback = QJsonDocument::fromJson(pageBundle.json).object();
-        const bool included = !feedback["objects"].toArray().isEmpty();
+        const bool included = !feedback["objects"].toArray().isEmpty() || !page.document.embeddedImages.isEmpty();
         QJsonObject item{{"id", page.id}, {"name", page.name}, {"index", i + 1}, {"width", page.document.image.width()}, {"height", page.document.image.height()}};
         if (included) {
             item["imageFile"] = pageOptions.imageFile;

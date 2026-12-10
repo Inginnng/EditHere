@@ -70,6 +70,10 @@
 <context>
     <name>h2d</name>
     <message>
+        <source>嵌入图片的格式、位置或大小无效。</source>
+        <translation>The embedded image format, position, or size is invalid.</translation>
+    </message>
+    <message>
         <location filename="../skillsync.cpp" line="157"/>
         <source>请让AI工具自行更新skills或刷新路径</source>
         <translation>Ask your AI tool to update its skills or refresh the paths.</translation>

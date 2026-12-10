@@ -76,7 +76,8 @@ export function validationSnapshotMatches(
       const current = after.pages[i];
       return page.id === current.id && page.width === current.width && page.height === current.height &&
         page.imageUrl === current.imageUrl && page.annotations === current.annotations &&
-        page.mosaics === current.mosaics && page.brushStrokes === current.brushStrokes;
+        page.mosaics === current.mosaics && page.brushStrokes === current.brushStrokes &&
+        page.embeddedImages === current.embeddedImages;
     });
 }
 

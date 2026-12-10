@@ -458,7 +458,9 @@ void WebView2Host::initialize() {
                             // A postMessageWithAdditionalObjects drop carries real file paths
                             // only through EventArgs2; without that interface the paths are lost.
                             QStringList paths;
-                            const bool wantsFiles = doc.object().value("type").toString() == QLatin1String("drop-files");
+                            const bool resolvePaths = doc.object().value("type") == QLatin1String("rpc") &&
+                                doc.object().value("method") == QLatin1String("image.resolveDropPaths");
+                            const bool wantsFiles = resolvePaths || doc.object().value("type") == QLatin1String("drop-files");
                             if (wantsFiles) {
                                 auto *args2 = static_cast<ICoreWebView2WebMessageReceivedEventArgs2 *>(nullptr);
                                 if (SUCCEEDED(args->QueryInterface(kIidWebMessageReceivedEventArgs2,
@@ -469,21 +471,25 @@ void WebView2Host::initialize() {
                                         UINT32 count = 0;
                                         if (SUCCEEDED(objects->get_Count(&count))) {
                                             for (UINT32 i = 0; i < count; ++i) {
+                                                QString path;
                                                 IUnknown *item = nullptr;
-                                                if (FAILED(objects->GetValueAtIndex(i, &item)) || !item) continue;
+                                                if (FAILED(objects->GetValueAtIndex(i, &item)) || !item) {
+                                                    if (resolvePaths) paths.append(path);
+                                                    continue;
+                                                }
                                                 ICoreWebView2File *file = nullptr;
                                                 if (SUCCEEDED(item->QueryInterface(
                                                         kIidFile, reinterpret_cast<void **>(&file))) &&
                                                     file) {
                                                     LPWSTR pathStr = nullptr;
                                                     if (SUCCEEDED(file->get_Path(&pathStr)) && pathStr) {
-                                                        const QString path = QString::fromWCharArray(pathStr);
+                                                        path = QString::fromWCharArray(pathStr);
                                                         CoTaskMemFree(pathStr);
-                                                        if (!path.isEmpty()) paths.append(path);
                                                     }
                                                     file->Release();
                                                 }
                                                 item->Release();
+                                                if (resolvePaths || !path.isEmpty()) paths.append(path);
                                             }
                                         }
                                         objects->Release();

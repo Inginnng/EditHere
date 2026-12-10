@@ -75,7 +75,8 @@ function validateFeedback(value, image, resolveFile) {
       ...(Object.hasOwn(object,'recognizedText')?{recognizedText:{...object.recognizedText}}:{})};
   });
   // Typed versions keep their nesting (a moved component owns its children).
-  return {...feedbackFormat.imageMetadata(value), annotationSpace:'result', image:value.image, objects:typed?value.objects:objects};
+  return {...feedbackFormat.imageMetadata(value), annotationSpace:'result', image:value.image, objects:typed?value.objects:objects,
+    ...(value.embeddedImages?{embeddedImages:value.embeddedImages}:{})};
 }
 function validateSessionFeedback(value, session) {
   if (session.kind !== 'set') return validateFeedback(value, session.image);
@@ -90,7 +91,7 @@ function validateSessionFeedback(value, session) {
     const original = session.pages.find(item => item.id === page.id);
     page.feedback = validateFeedback(page.feedback, original.image);
     if(page.feedback.image?.mode!=='embedded'&&typeof page.feedback.image!=='string')fail('Set review submissions must embed annotated originals.');
-    if (!page.feedback.objects.length) fail('Only annotated pages may include images.');
+    if (!page.feedback.objects.length && !page.feedback.embeddedImages?.length) fail('Only annotated pages may include images.');
   }
   return result;
 }
@@ -121,9 +122,16 @@ function bindFeedbackCapture(value,session){
   return bindCapture(value,session);
 }
 function validateSavedFeedback(session,feedback){
-  if(session.kind==='set')return validateSessionFeedback(feedback,session);
-  const valid=validateFeedback(bindFeedbackCapture(feedback,session),session.image,(name,mime)=>outputImage(session,name,mime));
-  if(valid.image?.preview){const data=outputImage(session,valid.image.preview,imageFormat.previewMimeType(valid.image.preview)),info=imageFormat.inspect(data);if(session.previewSha256&&digest(info.bytes)!==session.previewSha256)fail('Annotated preview SHA-256 does not match.');}
+  const valid=session.kind==='set'?validateSessionFeedback(feedback,session):
+    validateFeedback(bindFeedbackCapture(feedback,session),session.image,(name,mime)=>outputImage(session,name,mime));
+  const pages=session.kind==='set'?valid.pages.map(page=>page.feedback):[valid];
+  for(const page of pages){
+    const name=page.image?.preview;
+    if(!name)continue;
+    const mime=imageFormat.previewMimeType(name),info=imageFormat.inspect(outputImage(session,name,mime));
+    const expected=session.pendingFiles?.find(file=>file.name===name)?.sha256??session.previewSha256;
+    if(info.mimeType!==mime||expected&&digest(info.bytes)!==expected)fail('Annotated preview MIME or SHA-256 does not match.');
+  }
   return valid;
 }
 
@@ -146,7 +154,7 @@ function validateDraft(value, session) {
     if (value.kind !== 'set' || value.name !== session.name || !Array.isArray(value.pages) || value.pages.length !== session.pages.length || !Array.isArray(value.groupNotes) || value.groupNotes.length > 1000) fail('Invalid set draft.');
     const ids = new Set();
     const pages = value.pages.map(page => {
-      allowedKeys(page, ['id','name','width','height','image','timestampUs','notes','layout','capture'], 'set page draft');
+      allowedKeys(page, ['id','name','width','height','image','timestampUs','notes','layout','capture','embeddedImages'], 'set page draft');
       const original = session.pages.find(item => item.id === page.id);
       if (!original || ids.has(page.id) || typeof page.name !== 'string' || !page.name.trim() || page.name.length > 200) fail('Invalid set draft page.');
       ids.add(page.id);
@@ -170,9 +178,13 @@ function validateDraft(value, session) {
   if (value.schemaVersion !== 'edithere-web-project-1' || value.tool !== 'EditHere Web' || value.kind !== 'image' || value.name !== session.name || typeof value.savedAt !== 'string' || !Number.isFinite(Date.parse(value.savedAt))) fail('Invalid image draft project.');
   const {width, height, document:documentValue} = value;
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width > 32767 || height > 32767 || width * height > 32000000) fail('Invalid draft dimensions.');
-  allowedKeys(documentValue, ['id','timestampUs','image','notes','layout','capture'], 'draft document');
+  allowedKeys(documentValue, ['id','timestampUs','image','notes','layout','capture','embeddedImages'], 'draft document');
   if (documentValue.image !== session.image || typeof documentValue.id !== 'string' || !documentValue.id || documentValue.id.length > 256 || /[\\/:*?"<>|\u0000-\u001f]/.test(documentValue.id) || documentValue.timestampUs !== null) fail('Draft must contain this session\'s original image.');
   if (!Array.isArray(documentValue.notes) || documentValue.notes.length > 1000) fail('Invalid draft annotation list.');
+  if (Object.hasOwn(documentValue,'embeddedImages')) {
+    try { feedbackFormat.validateEmbeddedImages(documentValue.embeddedImages,{width,height},true); }
+    catch(error) { fail(error.message); }
+  }
   const layout = documentValue.layout;
   if (layout !== null) {
     allowedKeys(layout, ['width','height','pieces','groups','movements'], 'draft layout');
@@ -400,14 +412,14 @@ class AgentSessions {
     return {sessionId:session.id, name:session.name, state:session.state, expiresAt:session.expiresAt,imageMode:session.imageMode??'file',preview:session.preview??false,outputFileName:path.basename(session.output),...(session.capture?{capture:{...session.capture}}:{}),
       ...(session.state === 'pending' ? (session.kind==='set'?{kind:'set',pages:session.pages,draft:hydratedDraft(session)}:{image:session.image}) : {})};
   }
-  submit(token, input, previewDataUrl) {
+  submit(token, input, previewDataUrl, pagePreviews) {
     const id = this.byToken(token).id;
-    return this.locked(id, () => this.submitLocked(token, input,previewDataUrl));
+    return this.locked(id, () => this.submitLocked(token, input,previewDataUrl,pagePreviews));
   }
-  submitLocked(token, input,previewDataUrl) {
+  submitLocked(token, input,previewDataUrl,pagePreviews) {
     const session = this.byToken(token);
-    if(session.kind==='set')return this.submitSetLocked(token,input);
-    const feedback = validateFeedback(bindFeedbackCapture(input,session), session.image);
+    const feedback = session.kind==='set'?validateSessionFeedback(input,session):
+      validateFeedback(bindFeedbackCapture(input,session), session.image);
     const serialized = feedbackFormat.serialize(feedback), sha256 = digest(serialized);
     if (session.state === 'completed') {
       if (session.sha256 !== sha256) fail('This session already received different feedback.', 409);
@@ -416,7 +428,20 @@ class AgentSessions {
     if (session.state !== 'pending') fail('This session is ' + session.state + '.', 409);
     const companions=[];
     if(feedback.image?.mode==='file')companions.push({name:feedback.image.file,bytes:Buffer.from(imageFormat.dataBytes(session.image).bytes)});
-    if(feedback.image?.preview){if(!previewDataUrl)fail('Annotated preview data is required.');const info=imageFormat.inspect(previewDataUrl);if(info.mimeType!==imageFormat.previewMimeType(feedback.image.preview))fail('Annotated preview MIME does not match its filename.');companions.push({name:feedback.image.preview,bytes:Buffer.from(info.bytes)});session.previewSha256=digest(info.bytes);}
+    const appendPreview = (name,data) => {
+      if(!data)fail('Annotated preview data is required.');
+      const info=imageFormat.inspect(data);
+      if(info.mimeType!==imageFormat.previewMimeType(name))fail('Annotated preview MIME does not match its filename.');
+      companions.push({name,bytes:Buffer.from(info.bytes)});
+    };
+    if(feedback.image?.preview)appendPreview(feedback.image.preview,previewDataUrl);
+    if(session.kind==='set'){
+      const expected=feedback.pages.filter(page=>page.feedback.image?.preview);
+      const previews=pagePreviews===undefined?[]:pagePreviews;
+      if(!Array.isArray(previews)||previews.length!==expected.length||
+          new Set(previews.map(item=>item?.id)).size!==expected.length)fail('Invalid set preview list.');
+      for(const page of expected)appendPreview(page.feedback.image.preview,previews.find(item=>item?.id===page.id)?.dataUrl);
+    }
     if(companions.some(item=>item.name===path.basename(session.output))||new Set(companions.map(item=>item.name)).size!==companions.length)fail('Companion filenames conflict with feedback output.');
     const previousPending=session.pendingFiles||[];
     session.pendingFiles=previousPending;
@@ -432,35 +457,6 @@ class AgentSessions {
       try {
         if (digest(fs.readFileSync(session.output)) === sha256) {
           validateSavedFeedback(session,JSON.parse(fs.readFileSync(session.output,'utf8')));
-          session.state = 'completed'; session.completedAt = new Date(this.now()).toISOString(); this.persist(session);
-          return this.status(session);
-        }
-      } catch { /* No matching committed output. Keep the existing file intact. */ }
-      session.state = 'pending'; delete session.sha256; delete session.result; this.persist(session);
-      fail(error.code === 'EEXIST' ? 'Output already exists; feedback was not overwritten.' : 'Could not save feedback: ' + error.message, error.code === 'EEXIST' ? 409 : 500);
-    }
-    session.state = 'completed'; session.completedAt = new Date(this.now()).toISOString(); this.persist(session);
-    return this.status(session);
-  }
-  submitSetLocked(token, input) {
-    const session = this.byToken(token);
-    const feedback = validateSessionFeedback(input, session);
-    const serialized = feedbackFormat.serialize(feedback), sha256 = digest(serialized);
-    if (session.state === 'completed') {
-      if (session.sha256 !== sha256) fail('This session already received different feedback.', 409);
-      return this.status(session);
-    }
-    if (session.state !== 'pending') fail('This session is ' + session.state + '.', 409);
-    session.state = 'submitting'; session.sha256 = sha256;
-    session.result = feedbackReceipt(feedback);
-    this.persist(session);
-    try {
-      atomicOutput(session.output, serialized, session.id);
-    } catch (error) {
-      // A failure after publishing (for example a lost directory flush ACK)
-      // must keep the journal recoverable instead of orphaning the saved file.
-      try {
-        if (digest(fs.readFileSync(session.output)) === sha256) {
           session.state = 'completed'; session.completedAt = new Date(this.now()).toISOString(); this.persist(session);
           return this.status(session);
         }
