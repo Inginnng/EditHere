@@ -46,7 +46,7 @@ for (const [name, file] of [['STYLE', 'style.css'], ['LAYOUT', 'layout.js'], ['I
   let source = fs.readFileSync(path.join(dir, 'src', file), 'utf8');
   if (name === 'STYLE') source += ['src/help.css', '../shared/embedded-images.css'].map(file => '\n' + fs.readFileSync(path.join(dir, file), 'utf8')).join('');
   if (name === 'EMBEDDED_IMAGES') source = 'const EditHereEmbeddedImages = (() => {\n' +
-    source.replace('export default embeddedImages;', 'return embeddedImages;') + '\n})();';
+    source.replace("import '../web/src/image-format.js';", '').replace('export default embeddedImages;', 'return embeddedImages;') + '\n})();';
   if (name !== 'STYLE') new (require('node:vm').Script)(source, {filename: file});
   html = html.replace('/*__' + name + '__*/', () => source.replace(/<\/script/gi, '<\\/script'));
 }

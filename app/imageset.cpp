@@ -102,7 +102,7 @@ static void validateImageSetStructure(const ImageSet &set) {
         bytes += page.document.png.size();
         for (const auto &layer : page.document.embeddedImages) {
             pixels += qint64(layer.image.width()) * layer.image.height();
-            bytes += layer.png.size();
+            bytes += layer.bytes.size();
         }
         if (pixels > MaxSetPixels || bytes > MaxSetBytes * 3 / 4) fail("Image set exceeds 128 million pixels or 384 MiB of images.");
     }

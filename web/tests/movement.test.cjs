@@ -8,11 +8,40 @@ const layout = require('../src/layout.js');
 const feedback = require('../src/feedback.js');
 const imageFormat=require('../src/image-format.js'),bundle=require('../src/bundle.js');
 const embeddedImagesSource = fs.readFileSync(path.join(__dirname, '../../shared/embedded-images.mjs'), 'utf8')
+  .replace("import '../web/src/image-format.js';", '')
   .replace('export default embeddedImages;', 'const EditHereEmbeddedImages = embeddedImages;');
 const image=require('./image-fixture.cjs').pngData(200,100);
 const rect = (x1, y1, x2, y2) => ({ x1, y1, x2, y2 });
 const plain = value => JSON.parse(JSON.stringify(value));
 const legacyObjects = objects => objects.map(feedback.legacyObject).map(({id, ...object}) => ({...object, annotations:object.annotations.map(annotation => typeof annotation === 'string' ? annotation : annotation.text)}));
+
+test('rotated image hit testing, resize anchors and crop use the same local frame', async () => {
+  const {default:E} = await import('../../shared/embedded-images.mjs');
+  const layer = {rect:rect(20,40,100,70), rotation:45, naturalWidth:80, naturalHeight:40};
+  const bounds = {width:160,height:120};
+  const distance = (a,b) => Math.hypot(a[0]-b[0],a[1]-b[1]);
+  assert(E.contains(layer,{x:80,y:76}));
+  assert(!E.contains(layer,{x:96,y:43}));
+  for (const [handle,x,y] of [['nw',1,1],['n',0,1],['ne',-1,1],['e',-1,0],
+    ['se',-1,-1],['s',0,-1],['sw',1,-1],['w',1,0]]) {
+    const anchor = ({x1,y1,x2,y2}) => {
+      const dx = x*(x2-x1)/2, dy = y*(y2-y1)/2;
+      return [(x1+x2)/2+Math.SQRT1_2*(dx-dy),(y1+y2)/2+Math.SQRT1_2*(dx+dy)];
+    };
+    for (const shift of [false,true]) {
+      const resized = E.resize(layer,handle,12,18,bounds,shift);
+      assert.notDeepEqual(resized,layer.rect);
+      assert(distance(anchor(layer.rect),anchor(resized)) < 1e-8);
+      if (shift) assert(Math.abs((resized.x2-resized.x1)/(resized.y2-resized.y1)-2) < 1e-8);
+    }
+  }
+  const [cropped] = E.cropImage(layer,rect(30,50,82,78));
+  assert.deepEqual(cropped,{...layer,rect:rect(-10,-10,70,20)});
+  assert.deepEqual(E.cropImage(layer,rect(120,0,160,40)),[]);
+  const [unrotated] = E.cropImage({...layer,rotation:0},rect(30,50,82,78));
+  assert.deepEqual(unrotated.rect,rect(0,0,52,20));
+  assert.ok(unrotated.sourceRect.x1>0 && unrotated.sourceRect.y1>0);
+});
 
 // Execute the complete production app. Only browser rendering and DOM storage
 // are stubbed; transforms, note submission, reset, history and feedback export

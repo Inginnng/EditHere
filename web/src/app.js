@@ -3,6 +3,7 @@
   'use strict';
   const $ = id => document.getElementById(id), L = globalThis.EditHereLayout, F = globalThis.EditHereFeedback,I=globalThis.EditHereImage,B=globalThis.EditHereBundle;
   const E = EditHereEmbeddedImages;
+  const setProjectBytes = 512 * 1024 * 1024, videoProjectBytes = 160 * 1024 * 1024;
   const clone = value => JSON.parse(JSON.stringify(value));
   const uid = () => 'id-' + (globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2));
   const esc = text => String(text).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -22,6 +23,13 @@
     element.dataset.embedHandle = handle;
     embeddedOutline.append(element);
   }
+  const rotateHandle = document.createElement('span'), rotationLabel = document.createElement('span');
+  rotateHandle.className = 'embedded-image-rotate';
+  rotateHandle.dataset.embedHandle = 'rotate';
+  rotationLabel.className = 'embedded-image-angle';
+  rotationLabel.hidden = true;
+  rotateHandle.append(rotationLabel);
+  embeddedOutline.append(rotateHandle);
   let agentBound = false, projectRevision = 0;
   let agentOptions={imageMode:'file',preview:false},pendingImport=null;
   const projectListeners = new Set();
@@ -50,7 +58,7 @@
     catch(error){notify(error.message||'操作未完成');}
     finally{busy=false;delete document.body.dataset.busy;controls.forEach(element=>element.inert=false);updateTime();}
   }
-  function sizeOK(w,h) {if(!Number.isInteger(w)||!Number.isInteger(h)||w<1||h<1||w>32767||h>32767||w*h>32000000)throw new Error('素材尺寸过大或无效，最多支持 3200 万像素');}
+  function sizeOK(w,h) {if(!I.validSize(w,h))throw new Error('素材尺寸过大或无效，最多支持 3200 万像素');}
   function makeCanvas(w,h) {sizeOK(w,h);const c=document.createElement('canvas');c.width=w;c.height=h;return c;}
   async function decode(data) {if(typeof data!=='string'||!/^data:image\/(png|jpeg|webp|bmp|gif|avif);base64,/i.test(data))throw new Error('项目必须包含本地内嵌图片');const image=new Image();image.src=data;await image.decode();sizeOK(image.naturalWidth,image.naturalHeight);return image;}
   function makeDoc(image,data,timestampUs=null,id=uid(),capture) {return {id,image,data,timestampUs,notes:[],layout:null,...(capture!==undefined?{capture:clone(F.validateCapture(capture))}:{})};}
@@ -258,16 +266,25 @@
   function warningNote(n) {return n.parent?.state==='unknown'||validationIssue?.page===doc&&validationIssue.noteId===n.id;}
   function paintEmbedded(ctx, d, preview) {
     for (const image of d.embeddedImages ?? []) {
-      E.draw(ctx, preview?.image === image ? {...image, rect:preview.rect} : image, image.bitmap);
+      E.draw(ctx, preview?.image === image ? preview.layer : image, image.bitmap);
     }
   }
   function renderEmbeddedOutline() {
     const image = mode==='select' && doc?.embeddedImages?.find(image => image.id===selectedEmbed);
     embeddedOutline.hidden = !image;
     if (!image) return;
-    const r = drag?.image===image ? drag.rect : image.rect;
+    const layer = drag?.image===image ? drag.layer : image;
+    const r = layer.rect, angle = layer.rotation ?? 0;
     Object.assign(embeddedOutline.style, {left:r.x1*zoom+'px',top:r.y1*zoom+'px',
-      width:(r.x2-r.x1)*zoom+'px',height:(r.y2-r.y1)*zoom+'px'});
+      width:(r.x2-r.x1)*zoom+'px',height:(r.y2-r.y1)*zoom+'px',transform:`rotate(${angle}deg)`});
+    embeddedOutline.style.setProperty('--embed-angle', angle+'deg');
+    for(const handle of E.handles) {
+      embeddedOutline.querySelector(`[data-embed-handle="${handle}"]`).style.cursor = E.resizeCursor(handle,angle);
+    }
+    const rotating = drag?.image===image && drag.handle==='rotate';
+    embeddedOutline.classList.toggle('is-rotating', rotating);
+    rotationLabel.hidden = !rotating;
+    if(rotating) rotationLabel.textContent = angle+'°';
   }
   function render() {
     if(!session)return;
@@ -467,14 +484,19 @@
   }
   viewport.addEventListener('wheel',event=>{if(!session||event.target.closest('#stage'))return;event.preventDefault();if(!drag&&!pan)zoomWithWheel(event);},{passive:false});
   viewport.addEventListener('contextmenu',event=>{if(session){event.preventDefault();cancelDrag();finishPan();selectedNote=null;hover=null;hoveredMovement=null;refresh();}});
-  function embeddedDragRect(drag, event) {
+  function previewEmbeddedDrag(drag, event) {
     const dx = (event.clientX - drag.clientX) / zoom, dy = (event.clientY - drag.clientY) / zoom;
-    return drag.handle ? E.resize(drag.image, drag.handle, dx, dy, session, event.shiftKey) :
+    if (drag.handle === 'rotate') return { ...drag.image,
+      rotation:E.dragRotation(drag.image,drag.point,{x:drag.point.x+dx,y:drag.point.y+dy},event.shiftKey) };
+    const rect = drag.handle ? E.resize(drag.image, drag.handle, dx, dy, session, event.shiftKey) :
       E.move(drag.image.rect, dx, dy, session);
+    return { ...drag.image, rect };
   }
   function startEmbeddedDrag(image, handle, event) {
     selectedEmbed=image.id;selectedNote=null;chooseGroup(null);clearHover();
-    drag={image,handle,rect:image.rect,clientX:event.clientX,clientY:event.clientY,pointerId:event.pointerId};
+    const bounds = stage.getBoundingClientRect();
+    const point = {x:(event.clientX-bounds.left)/zoom,y:(event.clientY-bounds.top)/zoom};
+    drag={image,handle,layer:image,point,clientX:event.clientX,clientY:event.clientY,pointerId:event.pointerId};
     stage.setPointerCapture(event.pointerId);
     render();renderGeometry();
   }
@@ -501,7 +523,7 @@
     if(mode==='select'&&!handle){
       const note=ordinaryNoteAt(p), bounds=note&&noteRect(note);
       const hitsOutline=bounds&&Math.min(p.x-bounds.x1,bounds.x2-p.x,p.y-bounds.y1,bounds.y2-p.y)*zoom<=4;
-      const image=!multi&&!hitsOutline&&doc.embeddedImages?.findLast(image=>E.contains(image.rect,p));
+      const image=!multi&&!hitsOutline&&doc.embeddedImages?.findLast(image=>E.contains(image,p));
       if(image){startEmbeddedDrag(image,null,event);return;}
       if(note){startNoteDrag(note,p,event);return;}
     }
@@ -516,7 +538,7 @@
   stage.addEventListener('pointermove',event=>{
     if(!session||pan||drag&&drag.pointerId!==event.pointerId)return;
     const p=point(event);$('coords').textContent=`${Math.round(p.x)}, ${Math.round(p.y)} px`;
-    if(drag?.image){drag.rect=embeddedDragRect(drag,event);render();return;}
+    if(drag?.image){drag.layer=previewEmbeddedDrag(drag,event);render();return;}
     if(!drag){
       hoveredMovement=hitMovement(p)?.id||null;
       stage.style.cursor=spaceDown||mode==='pan'?'grab':hoveredMovement?'pointer':mode==='select'&&ordinaryNoteAt(p)?'move':mode==='select'?'default':'crosshair';
@@ -539,10 +561,10 @@
     const d=drag;drag=null;
     if(stage.hasPointerCapture(event.pointerId))stage.releasePointerCapture(event.pointerId);
     if(d.image){
-      const rect=embeddedDragRect(d,event);
-      if(!same(rect,d.image.rect)){
+      const layer=previewEmbeddedDrag(d,event);
+      if(!same(layer.rect,d.image.rect)||(layer.rotation??0)!==(d.image.rotation??0)){
         const before=snapshot(doc);
-        doc.embeddedImages=doc.embeddedImages.map(image=>image===d.image?{...image,rect}:image);
+        doc.embeddedImages=doc.embeddedImages.map(image=>image===d.image?layer:image);
         remember(before);commit();
       }else refresh();
       return;
@@ -807,9 +829,19 @@
   $('include-recognized-text').onchange=()=>{rememberPreference('includeRecognizedText',String($('include-recognized-text').checked));refreshExport();};
   $('download-json').onclick=()=>{chooseSaveMode('file');performSave();};
   $('copy-json').onclick=()=>{chooseSaveMode('content');performSave();};
-  function serializedDoc(d) {return {id:d.id,timestampUs:d.timestampUs,image:d.data,notes:clone(d.notes),layout:clone(d.layout),...(d.capture?{capture:clone(d.capture)}:{}),...(d.name?{name:d.name}:{}),...(d.embeddedImages?.length?{embeddedImages:d.embeddedImages.map(({bitmap,...layer})=>layer)}:{})};}
+  function serializedDoc(d) {return {id:d.id,timestampUs:d.timestampUs,image:d.data,notes:clone(d.notes),layout:clone(d.layout),...(d.capture?{capture:clone(d.capture)}:{}),...(d.name?{name:d.name}:{}),...(d.embeddedImages?.length?{embeddedImages:d.embeddedImages.map(({bitmap,rotation,...layer})=>({...layer,rotation:E.normalizeRotation(rotation)||undefined}))}:{})};}
   function project() {const base={schemaVersion:'edithere-web-project-1',tool:'EditHere Web',savedAt:new Date().toISOString(),kind:session.kind,name:session.name,width:session.width,height:session.height};if(session.kind==='set')return {...base,pages:session.pages.map(page=>({...serializedDoc(page),width:page.image.naturalWidth,height:page.image.naturalHeight})),groupNotes:clone(session.groupNotes)};return {...base,...(session.kind==='image'?{document:serializedDoc(session.document)}:{video:clone(session.video),signature:clone(session.signature),...(session.capture?{capture:clone(session.capture)}:{}),frames:session.frames.filter(hasContent).map(serializedDoc)})};}
-  $('save-project').onclick=()=>{try{download(baseName()+'.edithere-web.json',jsonBlob(project()));dirty=false;const issue=findFeedbackIssue();if(issue)showFeedbackIssue(issue,true);else notify(isSet()?'已发起项目下载，包含全部页面、整组意见和组件布局':session.kind==='video'?'已发起项目下载；重开后重新选择源视频即可继续播放':'已发起项目下载，包含原图、批注和组件布局');}catch(error){notify(error.message);}};
+  function checkProjectBytes(size, limit) {
+    if(size>limit)throw new Error(`项目过大，最多支持 ${limit/1024/1024} MiB`);
+  }
+  function projectLimit(kind) {
+    return kind==='set'?setProjectBytes:kind==='video'?videoProjectBytes:I.limits.projectBytes;
+  }
+  $('save-project').onclick=()=>{try{
+    const value=project(), blob=jsonBlob(value);
+    for(const page of value.pages??[]) checkProjectBytes(jsonBlob(page).size,I.limits.projectBytes);
+    checkProjectBytes(blob.size,projectLimit(value.kind));
+    download(baseName()+'.edithere-web.json',blob);dirty=false;const issue=findFeedbackIssue();if(issue)showFeedbackIssue(issue,true);else notify(isSet()?'已发起项目下载，包含全部页面、整组意见和组件布局':session.kind==='video'?'已发起项目下载；重开后重新选择源视频即可继续播放':'已发起项目下载，包含原图、批注和组件布局');}catch(error){notify(error.message);}};
   function annotatedCanvas(d=doc) {
     if(!d)throw new Error('请先在当前画面添加批注');
     const width=d.image.naturalWidth,height=d.image.naturalHeight,c=makeCanvas(width,height),p=c.getContext('2d');
@@ -923,7 +955,10 @@
     if(Object.hasOwn(value,'embeddedImages')){
       if(isVideo)throw new Error('视频帧不支持嵌入图片');
       F.validateEmbeddedImages(value.embeddedImages,{width:w,height:h},true);
-      d.embeddedImages=await Promise.all(value.embeddedImages.map(async image=>({...image,bitmap:await E.bitmap(image)})));
+      E.checkBudget(value.embeddedImages,value.image.length);
+      d.embeddedImages=[];
+      for(const image of value.embeddedImages) d.embeddedImages.push({...image,
+        rotation:E.normalizeRotation(image.rotation)||undefined,bitmap:await E.bitmap(image)});
     }
     synchronizeParentNotes(d);
     return d;
@@ -993,12 +1028,13 @@
     return value.map(note=>{if(!note||typeof note.id!=='string'||!note.id||note.id.length>256||ids.has(note.id)||typeof note.text!=='string'||!note.text.trim()||note.text.length>10000)throw new Error('整组意见格式无效');ids.add(note.id);return {id:note.id,text:note.text};});
   }
   async function importJSON(file,companions=[]) {
-    if(file.size>160*1024*1024)throw new Error('项目过大，最多支持 160 MB');
+    checkProjectBytes(file.size,setProjectBytes);
     const data=JSON.parse(await file.text());let next,nextDoc;
     if(!data||typeof data!=='object'||Array.isArray(data))throw new Error('项目格式无效');
     if(data.schemaVersion==='edithere-web-project-1'){
       sizeOK(data.width,data.height);
       if(typeof data.name!=='string'||!['image','video','set'].includes(data.kind))throw new Error('项目类型无效');
+      checkProjectBytes(file.size,projectLimit(data.kind));
       next={kind:data.kind,name:data.name,width:data.width,height:data.height,...(Object.hasOwn(data,'capture')?{capture:clone(F.validateCapture(data.capture))}:{})};
       if(data.kind==='image'){
         nextDoc=await restoredDoc(data.document,data.width,data.height,false);next.document=nextDoc;
@@ -1007,6 +1043,7 @@
         const pages=[],ids=new Set();
         for(const page of data.pages){
           if(!page||typeof page!=='object')throw new Error('组图项目页面无效');
+          checkProjectBytes(jsonBlob(page).size,I.limits.projectBytes);
           sizeOK(page.width,page.height);
           if(typeof page.name!=='string'||!page.name.trim()||page.name.length>200)throw new Error('组图项目页面名称无效');
           const restored=await restoredDoc(page,page.width,page.height,false);
@@ -1197,9 +1234,14 @@
   }
   const dropLanguage = /^zh-(?:TW|HK|MO|Hant)(?:-|$)/i.test(navigator.language) ? 'zh-TW' : /^zh/i.test(navigator.language) ? 'zh-CN' : 'en';
   const dropCopy = {
-    'zh-CN':{embed:'松开以嵌入图片到当前画布',page:'拖到此处新增为页面',error:'无法嵌入图片，请检查图片格式或大小。'},
-    'zh-TW':{embed:'放開以將圖片嵌入目前畫布',page:'拖到這裡新增為頁面',error:'無法嵌入圖片，請檢查圖片格式或大小。'},
-    en:{embed:'Release to embed the image in this canvas',page:'Drop here to add as a page',error:'Could not embed the images. Check the image format or size.'},
+    'zh-CN':{embed:'松开以嵌入图片到当前画布',page:'拖到此处新增为页面'},
+    'zh-TW':{embed:'放開以將圖片嵌入目前畫布',page:'拖到這裡新增為頁面'},
+    en:{embed:'Release to embed the image in this canvas',page:'Drop here to add as a page'},
+  }[dropLanguage];
+  const embedErrors = {
+    'zh-CN': { file_too_large: "嵌入图片不能超过 48 MiB。", unsupported_format: "浏览器不支持此图片格式。请转换为 PNG 或 JPEG 后重试。", too_many_images: "每页最多嵌入 32 张图片。", budget_exceeded: "嵌入后项目将超过 96 MiB。请减少图片或缩小文件后重试。", decode_failed: "无法解码这张图片。文件可能已损坏。" },
+    'zh-TW': { file_too_large: "嵌入圖片不能超過 48 MiB。", unsupported_format: "瀏覽器不支援此圖片格式。請轉換為 PNG 或 JPEG 後重試。", too_many_images: "每頁最多嵌入 32 張圖片。", budget_exceeded: "嵌入後專案將超過 96 MiB。請減少圖片或縮小檔案後重試。", decode_failed: "無法解碼這張圖片。檔案可能已損毀。" },
+    'en': { file_too_large: "An embedded image cannot exceed 48 MiB.", unsupported_format: "This image format is unsupported by the browser. Convert it to PNG or JPEG and try again.", too_many_images: "You can embed up to 32 images per page.", budget_exceeded: "Embedding these images would exceed the 96 MiB project limit. Remove images or use smaller files.", decode_failed: "Could not decode this image. The file may be damaged." },
   }[dropLanguage];
   document.addEventListener('drop', event => event.preventDefault());
   E.watchDrop({
@@ -1216,12 +1258,13 @@
         const target=doc;
         let placed;
         try {
-          const images=await E.readFiles(files,target.embeddedImages);
+          const images=await E.readFiles(files,target.embeddedImages,target.data.length);
           const rects=E.placements(images,p,session);
           placed=await Promise.all(images.map(async (image,index)=>({
             ...image,rect:rects[index],bitmap:await E.bitmap(image),
           })));
-        } catch { throw new Error(dropCopy.error); }
+          E.checkBudget([...(target.embeddedImages??[]),...placed],target.data.length);
+        } catch(error) { throw new Error(embedErrors[error.code]??embedErrors.decode_failed); }
         if(doc!==target)return;
         if(drag)cancelDrag();
         remember();

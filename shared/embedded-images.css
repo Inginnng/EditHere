@@ -55,7 +55,47 @@
 .embedded-image-handle:is([data-embed-handle="nw"], [data-embed-handle="n"], [data-embed-handle="ne"]) { top: 0; }
 .embedded-image-handle:is([data-embed-handle="w"], [data-embed-handle="e"]) { top: 50%; }
 .embedded-image-handle:is([data-embed-handle="sw"], [data-embed-handle="s"], [data-embed-handle="se"]) { top: 100%; }
-.embedded-image-handle:is([data-embed-handle="nw"], [data-embed-handle="se"]) { cursor: nwse-resize; }
-.embedded-image-handle:is([data-embed-handle="ne"], [data-embed-handle="sw"]) { cursor: nesw-resize; }
-.embedded-image-handle:is([data-embed-handle="n"], [data-embed-handle="s"]) { cursor: ns-resize; }
-.embedded-image-handle:is([data-embed-handle="w"], [data-embed-handle="e"]) { cursor: ew-resize; }
+
+.embedded-image-rotate {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 12px;
+  height: 12px;
+  box-sizing: border-box;
+  border: 2px solid #3979ee;
+  border-radius: 50%;
+  background: #fff;
+  transform: translate(-50%, -28px) scale(var(--embed-handle-scale, 1));
+  transform-origin: 50% 28px;
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath id='a' d='M20 11a8 8 0 1 0-2 7M20 5v6h-6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cuse href='%23a' stroke='white' stroke-width='4'/%3E%3Cuse href='%23a' stroke='%23152440' stroke-width='2'/%3E%3C/svg%3E") 12 12, grab;
+  pointer-events: auto;
+}
+
+.embedded-image-rotate::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  width: 1px;
+  height: 18px;
+  background: #3979ee;
+  pointer-events: none;
+}
+
+.embedded-image-outline.is-rotating .embedded-image-rotate { cursor: grabbing; }
+
+.embedded-image-angle {
+  position: absolute;
+  left: 150%;
+  top: 0;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: #152440;
+  color: white;
+  font: 12px/1.3 system-ui, sans-serif;
+  transform-origin: left center;
+  transform: rotate(calc(-1 * var(--embed-angle, 0deg)));
+  white-space: nowrap;
+  pointer-events: none;
+}

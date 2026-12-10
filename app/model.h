@@ -20,6 +20,7 @@ class QIODevice;
 
 namespace h2d {
 constexpr qint64 MaxPixels = 32000000;
+constexpr int MaxImageSide = 32767;
 constexpr int MaxNotes = 1000;
 constexpr qint64 MaxImageFileBytes = 48LL * 1024 * 1024;
 constexpr qint64 MaxProjectFileBytes = 96LL * 1024 * 1024;
@@ -75,7 +76,9 @@ struct EmbeddedImage {
     QString id, name, sourcePath;
     QRectF rect, sourceRect;
     QImage image;
-    QByteArray png;
+    QString mimeType;
+    QByteArray bytes;
+    double rotation = 0.0;
 };
 struct Document {
     QString id = uniqueId();

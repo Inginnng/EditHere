@@ -889,6 +889,7 @@ QJsonArray B2Window::buildPagesJson() const {
             {"width", page.document.image.width()},
             {"height", page.document.image.height()},
             {"imageUrl", page.mediaUrl},
+            {"imageBytes", double(page.document.png.size())},
             {"isVideo", page.document.source == "video"},
             {"blocks", blocksForPage(page)},
             {"annotations", annArr},
