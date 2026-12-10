@@ -1042,7 +1042,8 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
         context.fillStyle = '#14ba68'; context.fillRect(0, 0, 120, 60);
         const blob = await new Promise((resolve) => canvas.toBlob(resolve));
         const transfer = new DataTransfer();
-        transfer.items.add(new File([blob], name, { type: name.endsWith('.json') ? 'application/json' : 'image/png' }));
+        transfer.items.add(name.endsWith('.heic') ? new File(['unsupported'], name, { type: 'image/heic' }) :
+          new File([blob], name, { type: name.endsWith('.json') ? 'application/json' : 'image/png' }));
         document.elementFromPoint(x, y).dispatchEvent(new DragEvent(type, {
           bubbles: true, cancelable: true, clientX: x, clientY: y, altKey: alt, dataTransfer: transfer,
         }));
@@ -1059,10 +1060,12 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     await editor.locator('.image-drop-top.is-active').waitFor();
     await drop('dragover');
     await editor.locator('.image-drop-embed.is-active').waitFor();
+    await drop('drop', { name: 'logo.heic' });
+    await editor.getByText('This image format is unsupported by the browser.', { exact: false }).waitFor();
     await drop('drop');
     await images.waitFor();
     assert.equal(await editor.locator('.gallery-thumb-btn').count(), 1);
-    assert.equal(await outline.locator('[data-embed-handle]').count(), 8);
+    assert.equal(await outline.locator('.embedded-image-handle').count(), 8);
     await editor.mouse.click(box.x + box.width / 5, box.y + box.height / 4);
     await outline.waitFor({ state: 'detached' });
     await editor.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
@@ -1125,6 +1128,49 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     assert.ok(parseFloat(await images.locator('img').evaluate(img => img.style.width)) > 100);
     await editor.keyboard.press('Control+z');
     assert.equal(await images.locator('img').evaluate(img => img.style.width), '100%');
+
+    await editor.keyboard.press('v');
+    await editor.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await outline.waitFor();
+    const rotate = async (degrees, snap) => {
+      const layer = await outline.boundingBox();
+      const handle = await outline.locator('[data-embed-handle="rotate"]').boundingBox();
+      const {x,y} = { x:handle.x+handle.width/2, y:handle.y+handle.height/2 };
+      const cx = layer.x+layer.width/2, cy = layer.y+layer.height/2, dx = x-cx, dy = y-cy;
+      const angle = degrees*Math.PI/180;
+      await editor.mouse.move(x,y);
+      if(snap) await editor.keyboard.down('Shift');
+      await editor.mouse.down();
+      await editor.mouse.move(cx+dx*Math.cos(angle)-dy*Math.sin(angle),cy+dx*Math.sin(angle)+dy*Math.cos(angle),{steps:5});
+      const value = Number((await outline.locator('.embedded-image-angle').textContent()).slice(0,-1));
+      await editor.mouse.up();
+      if(snap) await editor.keyboard.up('Shift');
+      return value;
+    };
+    const freeAngle = await rotate(32,false);
+    assert.ok(Math.abs(freeAngle-32)<3);
+    assert.equal(await rotate(15,true),45);
+    await editor.keyboard.press('Control+z');
+    assert.equal(await images.evaluate(img => img.style.transform), `rotate(${freeAngle}deg)`);
+    await editor.keyboard.press('Control+y');
+    assert.equal(await images.evaluate(img => img.style.transform), 'rotate(45deg)');
+    await editor.getByRole('button', { name: 'Crop', exact: true }).click();
+    const rotatedCrop = await board.locator('.crop-window .handle-se').boundingBox();
+    await editor.mouse.move(rotatedCrop.x + rotatedCrop.width / 2, rotatedCrop.y + rotatedCrop.height / 2);
+    await editor.mouse.down();
+    await editor.mouse.move(box.x + box.width / 2, box.y + box.height * .8, { steps: 4 });
+    await editor.mouse.up();
+    await editor.getByRole('button', { name: 'Apply Crop', exact: true }).click();
+    await editor.waitForFunction(() => document.querySelector('.artboard').style.aspectRatio !== '960 / 480');
+    assert.equal(await images.locator('img').evaluate(img => img.style.width), '100%');
+    await editor.evaluate(() => { window.testMessages.length = 0; });
+    await editor.keyboard.press('Control+s');
+    await editor.waitForFunction(() => window.testMessages.some(({ method }) => method === 'file.saveProject'));
+    const rotatedLayer = await editor.evaluate(() => window.testMessages.find(({method}) =>
+      method === 'file.saveProject').params.payload.pages[0].embeddedImages[0]);
+    assert.equal(rotatedLayer.rotation,45);
+    assert.ok(rotatedLayer.rect.x2 > 480);
+    await editor.keyboard.press('Control+z');
     await drop('drop', { alt: true, name: 'new-page.png' });
     await editor.waitForFunction(() => document.querySelectorAll('.gallery-thumb-btn').length === 2);
   });

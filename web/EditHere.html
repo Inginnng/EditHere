@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="edithere-version" content="0.14.18">
+<meta name="edithere-version" content="0.14.19">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; worker-src blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="description" content="EditHere 无边界工作台：图片批注、组件布局与视频时间点批注，在你的设备上完成。">
 <title>EditHere</title>
@@ -626,10 +626,50 @@ body[data-header-density="tight"] .header .view-controls .separator { margin:0 1
 .embedded-image-handle:is([data-embed-handle="nw"], [data-embed-handle="n"], [data-embed-handle="ne"]) { top: 0; }
 .embedded-image-handle:is([data-embed-handle="w"], [data-embed-handle="e"]) { top: 50%; }
 .embedded-image-handle:is([data-embed-handle="sw"], [data-embed-handle="s"], [data-embed-handle="se"]) { top: 100%; }
-.embedded-image-handle:is([data-embed-handle="nw"], [data-embed-handle="se"]) { cursor: nwse-resize; }
-.embedded-image-handle:is([data-embed-handle="ne"], [data-embed-handle="sw"]) { cursor: nesw-resize; }
-.embedded-image-handle:is([data-embed-handle="n"], [data-embed-handle="s"]) { cursor: ns-resize; }
-.embedded-image-handle:is([data-embed-handle="w"], [data-embed-handle="e"]) { cursor: ew-resize; }
+
+.embedded-image-rotate {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 12px;
+  height: 12px;
+  box-sizing: border-box;
+  border: 2px solid #3979ee;
+  border-radius: 50%;
+  background: #fff;
+  transform: translate(-50%, -28px) scale(var(--embed-handle-scale, 1));
+  transform-origin: 50% 28px;
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath id='a' d='M20 11a8 8 0 1 0-2 7M20 5v6h-6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cuse href='%23a' stroke='white' stroke-width='4'/%3E%3Cuse href='%23a' stroke='%23152440' stroke-width='2'/%3E%3C/svg%3E") 12 12, grab;
+  pointer-events: auto;
+}
+
+.embedded-image-rotate::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  width: 1px;
+  height: 18px;
+  background: #3979ee;
+  pointer-events: none;
+}
+
+.embedded-image-outline.is-rotating .embedded-image-rotate { cursor: grabbing; }
+
+.embedded-image-angle {
+  position: absolute;
+  left: 150%;
+  top: 0;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: #152440;
+  color: white;
+  font: 12px/1.3 system-ui, sans-serif;
+  transform-origin: left center;
+  transform: rotate(calc(-1 * var(--embed-angle, 0deg)));
+  white-space: nowrap;
+  pointer-events: none;
+}
 </style>
 </head>
 <body data-inspector-open="false">
@@ -1399,6 +1439,52 @@ SOFTWARE.
 </script><script>(function(root,factory){'use strict';const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;if(root)root.EditHereImage=api;})(typeof globalThis!=='undefined'?globalThis:this,function(){
   'use strict';
   const record=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+  const limits={bytes:48*1024*1024, side:32767, pixels:32000000, projectBytes:96*1024*1024};
+  const validSize=(width,height)=>Number.isInteger(width)&&Number.isInteger(height)&&
+    width>0&&height>0&&width<=limits.side&&height<=limits.side&&width*height<=limits.pixels;
+  function mimeOf(bytes){
+    const signature=String.fromCharCode(...bytes.subarray(0,12));
+    if(signature.startsWith('\x89PNG\r\n\x1a\n'))return 'image/png';
+    if(signature.startsWith('\xff\xd8\xff'))return 'image/jpeg';
+    if(/^GIF8[79]a/.test(signature))return 'image/gif';
+    if(signature.startsWith('BM'))return 'image/bmp';
+    if(signature.startsWith('RIFF')&&signature.endsWith('WEBP'))return 'image/webp';
+  }
+  function jpegMetadata(bytes,view) {
+    let width,height,orientation=1,offset=2;
+    while(offset+4<=bytes.length){
+      if(bytes[offset++]!==255)throw new Error('Invalid JPEG marker.');
+      while(bytes[offset]===255)offset++;
+      const marker=bytes[offset++];
+      if(marker===217||marker===218)break;
+      if(marker===1||(marker>=208&&marker<=215))continue;
+      if(offset+2>bytes.length)throw new Error('Invalid JPEG segment.');
+      const length=view.getUint16(offset),end=offset+length;
+      if(length<2||end>bytes.length)throw new Error('Invalid JPEG segment.');
+      if(marker===225&&length>=16&&view.getUint32(offset+2)===0x45786966&&view.getUint16(offset+6)===0){
+        const tiff=offset+8,order=view.getUint16(tiff),le=order===0x4949;
+        if((le||order===0x4d4d)&&view.getUint16(tiff+2,le)===42){
+          const ifd=tiff+view.getUint32(tiff+4,le);
+          if(ifd>=tiff+8&&ifd+2<=end){
+            const entries=view.getUint16(ifd,le);
+            for(let i=0,entry=ifd+2;i<entries&&entry+12<=end;i++,entry+=12){
+              if(view.getUint16(entry,le)===0x0112&&view.getUint16(entry+2,le)===3&&view.getUint32(entry+4,le)===1){
+                const value=view.getUint16(entry+8,le);
+                if(value>=2&&value<=8)orientation=value;
+                break;
+              }
+            }
+          }
+        }
+      }
+      if([192,193,194,195,197,198,199,201,202,203,205,206,207].includes(marker)){
+        if(length<8)throw new Error('Invalid JPEG dimensions.');
+        height=view.getUint16(offset+3);width=view.getUint16(offset+5);
+      }
+      offset=end;
+    }
+    return {width,height,orientation};
+  }
   const safeName=value=>typeof value==='string'&&value.length>0&&value.length<=255&&!value.startsWith('.')&&!/[\\/:*?"<>|\u0000-\u001f]/.test(value)&&!/[. ]$/.test(value)&&!/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(value);
   function sha256(bytes){
     const constants=[0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
@@ -1408,22 +1494,29 @@ SOFTWARE.
     for(let offset=0;offset<length;offset+=64){for(let i=0;i<16;i++)words[i]=view.getInt32(offset+i*4);for(let i=16;i<64;i++){const a=words[i-15],b=words[i-2];words[i]=(words[i-16]+(rotate(a,7)^rotate(a,18)^(a>>>3))+words[i-7]+(rotate(b,17)^rotate(b,19)^(b>>>10)))|0;}let[a,b,c,d,e,f,g,h]=state;for(let i=0;i<64;i++){const one=(h+(rotate(e,6)^rotate(e,11)^rotate(e,25))+((e&f)^(~e&g))+constants[i]+words[i])|0,two=((rotate(a,2)^rotate(a,13)^rotate(a,22))+((a&b)^(a&c)^(b&c)))|0;h=g;g=f;f=e;e=(d+one)|0;d=c;c=b;b=a;a=(one+two)|0;}for(const[i,value]of[a,b,c,d,e,f,g,h].entries())state[i]=(state[i]+value)|0;}
     return state.map(value=>(value>>>0).toString(16).padStart(8,'0')).join('');
   }
-  function dataBytes(value){
+  function dataBytes(value, maxBytes = 72*1024*1024){
     const match=typeof value==='string'&&/^data:(image\/(?:png|jpeg|webp|gif|bmp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
-    if(!match||match[2].length%4||match[2].length>96*1024*1024)throw new Error('Invalid image data URL.');
-    const binary=typeof atob==='function'?atob(match[2]):Buffer.from(match[2],'base64').toString('binary'),bytes=Uint8Array.from(binary,c=>c.charCodeAt(0));
+    if(!match||match[2].length%4||match[2].length>Math.ceil(maxBytes/3)*4)throw new Error('Invalid image data URL.');
+    const binary=typeof atob==='function'?atob(match[2]):Buffer.from(match[2],'base64').toString('binary'),bytes=new Uint8Array(binary.length);
+    if(bytes.length>maxBytes)throw new Error('Image data exceeds the file size limit.');
+    for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
     const canonical=typeof btoa==='function'?btoa(binary):Buffer.from(bytes).toString('base64');if(canonical!==match[2])throw new Error('Invalid image base64.');
     return{mimeType:match[1],bytes};
   }
-  function dimensions(bytes,mimeType){
-    const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);let width,height;
+  function headerDimensions(bytes,mimeType){
+    const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);let width,height,orientation;
     if(mimeType==='image/png'&&bytes.length>=33&&[137,80,78,71,13,10,26,10].every((value,index)=>bytes[index]===value)&&view.getUint32(12)===0x49484452){width=view.getUint32(16);height=view.getUint32(20);}
-    else if(mimeType==='image/jpeg'&&bytes.length>=4&&bytes[0]===255&&bytes[1]===216){let offset=2;while(offset+4<=bytes.length){if(bytes[offset++]!==255)throw new Error('Invalid JPEG marker.');while(bytes[offset]===255)offset++;const marker=bytes[offset++];if(marker===217||marker===218)break;if(marker===1||(marker>=208&&marker<=215))continue;const length=view.getUint16(offset);if(length<2||offset+length>bytes.length)throw new Error('Invalid JPEG segment.');if([192,193,194,195,197,198,199,201,202,203,205,206,207].includes(marker)){if(length<8)throw new Error('Invalid JPEG dimensions.');height=view.getUint16(offset+3);width=view.getUint16(offset+5);break;}offset+=length;}}
+    else if(mimeType==='image/jpeg'&&bytes.length>=4&&bytes[0]===255&&bytes[1]===216){({width,height,orientation}=jpegMetadata(bytes,view));}
     else if(mimeType==='image/gif'&&bytes.length>=10&&String.fromCharCode(...bytes.subarray(0,6)).match(/^GIF8[79]a$/)){width=view.getUint16(6,true);height=view.getUint16(8,true);}
     else if(mimeType==='image/bmp'&&bytes.length>=26&&bytes[0]===66&&bytes[1]===77){if(view.getUint32(14,true)===12){width=view.getUint16(18,true);height=view.getUint16(20,true);}else{width=view.getInt32(18,true);height=Math.abs(view.getInt32(22,true));}}
     else if(mimeType==='image/webp'&&bytes.length>=25&&String.fromCharCode(...bytes.subarray(0,4))==='RIFF'&&String.fromCharCode(...bytes.subarray(8,12))==='WEBP'){
       const chunk=String.fromCharCode(...bytes.subarray(12,16));if(chunk==='VP8X'&&bytes.length>=30){width=1+bytes[24]+(bytes[25]<<8)+(bytes[26]<<16);height=1+bytes[27]+(bytes[28]<<8)+(bytes[29]<<16);}else if(chunk==='VP8L'&&bytes[20]===47){const bits=view.getUint32(21,true);width=1+(bits&16383);height=1+((bits>>>14)&16383);}else if(chunk==='VP8 '&&bytes.length>=30&&bytes[23]===157&&bytes[24]===1&&bytes[25]===42){width=view.getUint16(26,true)&16383;height=view.getUint16(28,true)&16383;}}
-    if(!Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1||width>32767||height>32767||width*height>32000000)throw new Error('Invalid or unsupported image dimensions.');
+    if(!Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1)throw new Error('Invalid or unsupported image dimensions.');
+    return{width,height,orientation};
+  }
+  function dimensions(bytes,mimeType){
+    const {width,height}=headerDimensions(bytes,mimeType);
+    if(!validSize(width,height))throw new Error('Invalid or unsupported image dimensions.');
     return{width,height};
   }
   function inspect(dataUrl){const{bytes,mimeType}=dataBytes(dataUrl);return{bytes,mimeType,...dimensions(bytes,mimeType),sha256:sha256(bytes)};}
@@ -1445,13 +1538,16 @@ SOFTWARE.
   }
   function verify(value,dataUrl){const info=inspect(dataUrl);if(info.mimeType!==value.mimeType||info.width!==value.width||info.height!==value.height||info.sha256!==value.sha256?.toLowerCase())throw new Error('Original image MIME, dimensions or SHA-256 do not match.');return info;}
   function dataUrlOf(value){return typeof value==='string'?value:record(value)&&value.mode==='embedded'?(validate(value),value.dataUrl):undefined;}
-  return{safeName,sha256,dataBytes,dimensions,inspect,descriptor,previewMimeType,validate,verify,dataUrlOf};
+  return{limits,validSize,mimeOf,headerDimensions,safeName,sha256,dataBytes,dimensions,inspect,descriptor,previewMimeType,validate,verify,dataUrlOf};
 });
 </script><script>const EditHereEmbeddedImages = (() => {
-const MiB = 1024 * 1024;
-const limits = { count: 32, bytes: 8 * MiB, totalBytes: 24 * MiB, side: 4096, pixels: 8000000, totalPixels: 24000000 };
-const pngPrefix = 'data:image/png;base64,';
+
+
+const imageFormat = globalThis.EditHereImage;
+const { limits, validSize, mimeOf, headerDimensions } = imageFormat;
+const maxImages = 32;
 const handles = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
+const resizeCursors = ['nwse-resize', 'ns-resize', 'nesw-resize', 'ew-resize'];
 const clamp = (n, min, max) => Math.min(Math.max(n, min), max);
 const widthOf = (r) => r.x2 - r.x1;
 const heightOf = (r) => r.y2 - r.y1;
@@ -1459,8 +1555,38 @@ const boundedRect = (x, y, w, h, bounds) => {
   const x1 = clamp(x, 0, bounds.width - w), y1 = clamp(y, 0, bounds.height - h);
   return { x1, y1, x2: Math.min(bounds.width, x1 + w), y2: Math.min(bounds.height, y1 + h) };
 };
-const contains = (r, p) => p.x >= r.x1 && p.x <= r.x2 && p.y >= r.y1 && p.y <= r.y2;
-const move = (r, dx, dy, bounds) => boundedRect(r.x1 + dx, r.y1 + dy, widthOf(r), heightOf(r), bounds);
+const center = (r) => ({ x: (r.x1 + r.x2) / 2, y: (r.y1 + r.y2) / 2 });
+const radians = (angle = 0) => angle * Math.PI / 180;
+const rotate = (x, y, angle) => {
+  const t = radians(angle);
+  return { x: x * Math.cos(t) - y * Math.sin(t), y: x * Math.sin(t) + y * Math.cos(t) };
+};
+function normalizeRotation(angle = 0) {
+  const rounded = Math.round((angle % 360) * 100) / 100;
+  return (rounded > 180 ? rounded - 360 : rounded <= -180 ? rounded + 360 : rounded) || 0;
+}
+function dragRotation(image, start, current, snap) {
+  const c = center(image.rect);
+  if ((current.x === c.x && current.y === c.y) || (current.x === start.x && current.y === start.y)) return image.rotation;
+  const angle = (p) => Math.atan2(p.y - c.y, p.x - c.x);
+  const degrees = (image.rotation ?? 0) + (angle(current) - angle(start)) * 180 / Math.PI;
+  return normalizeRotation(snap ? Math.round(degrees / 15) * 15 : degrees) || undefined;
+}
+function resizeCursor(handle, angle = 0) {
+  return resizeCursors[(handles.indexOf(handle) + Math.round(angle / 45) + 4) % 4];
+}
+function contains(image, point) {
+  const r = image.rect, c = center(r);
+  const p = rotate(point.x - c.x, point.y - c.y, -(image.rotation ?? 0));
+  return Math.abs(p.x) <= widthOf(r) / 2 && Math.abs(p.y) <= heightOf(r) / 2;
+}
+function move(r, dx, dy, bounds) {
+  if (!dx && !dy) return r;
+  const w = widthOf(r), h = heightOf(r);
+  const x = clamp(r.x1 + dx, Math.min(0, bounds.width - w, r.x1), Math.max(0, bounds.width - w, r.x1));
+  const y = clamp(r.y1 + dy, Math.min(0, bounds.height - h, r.y1), Math.max(0, bounds.height - h, r.y1));
+  return { x1: x, y1: y, x2: x + w, y2: y + h };
+}
 
 function placements(images, point, bounds) {
   const sizes = images.map(({ naturalWidth, naturalHeight }) => {
@@ -1480,6 +1606,52 @@ function resize(image, handle, dx, dy, bounds, preserveRatio) {
   const r = image.rect;
   const x = handle.includes('w') ? -1 : handle.includes('e') ? 1 : 0;
   const y = handle.includes('n') ? -1 : handle.includes('s') ? 1 : 0;
+  if (!dx && !dy) return r;
+  if (image.rotation || r.x1 < 0 || r.y1 < 0 || r.x2 > bounds.width || r.y2 > bounds.height) {
+    const angle = image.rotation ?? 0, c = center(r), originalW = widthOf(r), originalH = heightOf(r);
+    const local = rotate(dx, dy, -angle);
+    const horizontal = rotate(x / 2, 0, angle), vertical = rotate(0, y / 2, angle);
+    const anchorX = c.x - horizontal.x * originalW - vertical.x * originalH;
+    const anchorY = c.y - horizontal.y * originalW - vertical.y * originalH;
+    const ratio = image.naturalWidth / image.naturalHeight;
+    const minW = Math.min(1, originalW), minH = Math.min(1, originalH);
+    let w = clamp(originalW + x * local.x, minW, limits.side);
+    let h = clamp(originalH + y * local.y, minH, limits.side);
+    // Each edge is linear in the local width and height about the fixed anchor.
+    const edges = [
+      [anchorX - Math.min(0, r.x1), horizontal.x - .5, vertical.x],
+      [Math.max(bounds.width, r.x2) - anchorX, -horizontal.x - .5, -vertical.x],
+      [anchorY - Math.min(0, r.y1), horizontal.y, vertical.y - .5],
+      [Math.max(bounds.height, r.y2) - anchorY, -horizontal.y, -vertical.y - .5],
+    ];
+    if (preserveRatio) {
+      let min = Math.max(minW, minH * ratio), max = Math.min(limits.side, limits.side * ratio);
+      for (const [origin, dw, dh] of edges) {
+        const slope = dw + dh / ratio;
+        if (slope > 1e-12) min = Math.max(min, -origin / slope);
+        else if (slope < -1e-12) max = Math.min(max, -origin / slope);
+        else if (origin < -1e-8) return r;
+      }
+      if (max < min) return r;
+      const proposed = x && (!y || Math.abs(local.x) >= Math.abs(local.y * ratio)) ? w : h * ratio;
+      w = clamp(proposed, min, max);
+      h = w / ratio;
+    } else {
+      let fraction = 1;
+      for (const [origin, dw, dh] of edges) {
+        const end = origin + dw * w + dh * h;
+        if (end < -1e-8) {
+          const start = Math.max(0, origin + dw * originalW + dh * originalH);
+          fraction = Math.min(fraction, start / (start - end));
+        }
+      }
+      w = originalW + (w - originalW) * fraction;
+      h = originalH + (h - originalH) * fraction;
+    }
+    const cx = anchorX + horizontal.x * w + vertical.x * h;
+    const cy = anchorY + horizontal.y * w + vertical.y * h;
+    return { x1: cx - w / 2, y1: cy - h / 2, x2: cx + w / 2, y2: cy + h / 2 };
+  }
   const anchorX = x < 0 ? r.x2 : x > 0 ? r.x1 : (r.x1 + r.x2) / 2;
   const anchorY = y < 0 ? r.y2 : y > 0 ? r.y1 : (r.y1 + r.y2) / 2;
   const maxW = x < 0 ? anchorX : x > 0 ? bounds.width - anchorX : 2 * Math.min(anchorX, bounds.width - anchorX);
@@ -1498,6 +1670,13 @@ function resize(image, handle, dx, dy, bounds, preserveRatio) {
 
 function cropImage(image, crop) {
   const r = image.rect;
+  if (image.rotation) {
+    const c = center(r), w = widthOf(r) / 2, h = heightOf(r) / 2;
+    const a = rotate(w, h, image.rotation), b = rotate(w, -h, image.rotation);
+    const dx = Math.max(Math.abs(a.x), Math.abs(b.x)), dy = Math.max(Math.abs(a.y), Math.abs(b.y));
+    if (c.x + dx <= crop.x1 || c.x - dx >= crop.x2 || c.y + dy <= crop.y1 || c.y - dy >= crop.y2) return [];
+    return [{ ...image, rect: { x1: r.x1 - crop.x1, y1: r.y1 - crop.y1, x2: r.x2 - crop.x1, y2: r.y2 - crop.y1 } }];
+  }
   const x1 = Math.max(r.x1, crop.x1), y1 = Math.max(r.y1, crop.y1);
   const x2 = Math.min(r.x2, crop.x2), y2 = Math.min(r.y2, crop.y2);
   if (x2 <= x1 || y2 <= y1) return [];
@@ -1518,39 +1697,57 @@ function sourceRect(image) {
 
 function draw(ctx, image, bitmap) {
   const s = sourceRect(image), r = image.rect;
+  if (image.rotation) {
+    const c = center(r);
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    ctx.rotate(radians(image.rotation));
+    ctx.translate(-c.x, -c.y);
+  }
   ctx.drawImage(bitmap, s.x1, s.y1, widthOf(s), heightOf(s), r.x1, r.y1, widthOf(r), heightOf(r));
+  if (image.rotation) ctx.restore();
 }
 
 const looksLikeImage = (file) => !file.type.startsWith('video/') &&
   !/\.(?:edithere|edithere-web|json|zip|mp4|mov|mkv|webm|avi|m4v|wmv|mpg|mpeg|og[gv]|ts|mts|m2ts)$/i.test(file.name) &&
   (/^image\//i.test(file.type) || /\.(?:png|jpe?g|webp|gif|bmp|avif|ico|svg|tiff?|heic|heif)$/i.test(file.name));
-const validSize = (w, h) => Number.isInteger(w) && Number.isInteger(h) && w > 0 && h > 0 &&
-  w <= limits.side && h <= limits.side && w * h <= limits.pixels;
-const pngBytes = (url) => (url.length - pngPrefix.length) / 4 * 3 -
-  (url.endsWith('==') ? 2 : url.endsWith('=') ? 1 : 0);
+function imageError(code) {
+  return Object.assign(new Error(code), { code });
+}
 
-function checkBudget(images) {
-  if (images.length > limits.count ||
-      images.reduce((sum, image) => sum + pngBytes(image.dataUrl), 0) > limits.totalBytes ||
-      images.reduce((sum, image) => sum + image.naturalWidth * image.naturalHeight, 0) > limits.totalPixels) {
-    throw new Error('Embedded image limit exceeded.');
+function checkBudget(images, originalLength = 0) {
+  if (images.length > maxImages) throw imageError('too_many_images');
+  if (images.reduce((sum, image) => sum + image.dataUrl.length, originalLength) > limits.projectBytes) {
+    throw imageError('budget_exceeded');
   }
 }
 
 const bitmaps = new Map();
-async function bitmap(image) {
+async function decodeImage(src) {
+  const element = new Image();
+  element.src = src;
+  await element.decode();
+  return element;
+}
+
+async function decodeBitmap(image) {
+  const result = image.mimeType === 'image/gif'
+    ? await createImageBitmap(new Blob([imageFormat.dataBytes(image.dataUrl, limits.bytes).bytes], { type: image.mimeType }))
+    : await decodeImage(image.dataUrl);
+  if ((result.naturalWidth ?? result.width) !== image.naturalWidth ||
+      (result.naturalHeight ?? result.height) !== image.naturalHeight) {
+    result.close?.();
+    throw imageError('decode_failed');
+  }
+  return result;
+}
+
+function bitmap(image) {
   let pending = bitmaps.get(image.dataUrl);
   if (!pending) {
-    const element = new Image();
-    element.src = image.dataUrl;
-    pending = element.decode().then(() => {
-      if (element.naturalWidth !== image.naturalWidth || element.naturalHeight !== image.naturalHeight) {
-        throw new Error('Embedded image dimensions differ.');
-      }
-      return element;
-    }).catch(error => {
+    pending = decodeBitmap(image).catch(() => {
       bitmaps.delete(image.dataUrl);
-      throw error;
+      throw imageError('decode_failed');
     });
   }
   bitmaps.delete(image.dataUrl);
@@ -1559,44 +1756,110 @@ async function bitmap(image) {
   return pending;
 }
 
-async function readFiles(files, existing = []) {
-  if (files.length + existing.length > limits.count || files.some(file => file.size > limits.bytes) ||
-      files.reduce((sum, file) => sum + file.size, 0) > limits.totalBytes) throw new Error('Embedded image limit exceeded.');
+function fittedSize(width, height, desiredScale = 1) {
+  const scale = Math.min(desiredScale, limits.side / Math.max(width, height), Math.sqrt(limits.pixels / width / height));
+  let w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
+  if (w * h > limits.pixels) {
+    if (w >= h) w = Math.floor(limits.pixels / h);
+    else h = Math.floor(limits.pixels / w);
+  }
+  return [w, h];
+}
+
+async function svgRasterSource(file) {
+  const root = new DOMParser().parseFromString(await file.text(), 'image/svg+xml').documentElement;
+  if (root.localName !== 'svg' || root.namespaceURI !== 'http://www.w3.org/2000/svg') throw imageError('decode_failed');
+  const viewBox = root.getAttribute('viewBox')?.trim().split(/[\s,]+/).map(Number);
+  const units = { px: 1, pt: 96 / 72, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6 };
+  const viewport = ['width', 'height'].map(key => {
+    const value = root.style.getPropertyValue(key) || root.getAttribute(key);
+    const match = value?.trim().toLowerCase().match(/^(\d+(?:\.\d*)?|\.\d+)(px|pt|pc|in|cm|mm|q)?$/);
+    return match ? Number(match[1]) * units[match[2] ?? 'px'] : 0;
+  });
+  const hasViewBox = viewBox?.length === 4 && viewBox.every(Number.isFinite) && viewBox[2] > 0 && viewBox[3] > 0;
+  const [w, h] = viewport.every(Boolean) ? viewport : hasViewBox ? viewBox.slice(2) : viewport;
+  if (!w || !h) return new Blob([file], { type: 'image/svg+xml' });
+  const [width, height] = fittedSize(w, h, Math.max(1, 1024 / Math.max(w, h)));
+  if (!hasViewBox) root.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  root.setAttribute('width', String(width));
+  root.setAttribute('height', String(height));
+  if (root.style.width) root.style.setProperty('width', `${width}px`, 'important');
+  if (root.style.height) root.style.setProperty('height', `${height}px`, 'important');
+  return new Blob([new XMLSerializer().serializeToString(root)], { type: 'image/svg+xml' });
+}
+
+function encodeBlob(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reader.onabort = () => reject(imageError('decode_failed'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function readFiles(files, existing = [], originalLength = 0) {
+  if (files.length + existing.length > maxImages) throw imageError('too_many_images');
+  if (files.some(file => file.size > limits.bytes)) throw imageError('file_too_large');
   const result = [];
   for (const file of files) {
-    const url = URL.createObjectURL(file);
-    const element = new Image();
+    let url, firstFrame;
     try {
-      element.src = url;
-      await element.decode();
-      const { naturalWidth, naturalHeight } = element;
-      if (!validSize(naturalWidth, naturalHeight)) throw new Error('Embedded image dimensions exceed the limit.');
-      const canvas = document.createElement('canvas');
-      canvas.width = naturalWidth;
-      canvas.height = naturalHeight;
-      let dataUrl;
+      const bytes = new Uint8Array(await file.arrayBuffer()), mime = mimeOf(bytes);
+      const svg = !mime && (file.type === 'image/svg+xml' || /\.svg$/i.test(file.name));
+      const blob = svg ? await svgRasterSource(file) : mime && file.type !== mime ? new Blob([file], { type: mime }) : file;
+      const header = mime ? headerDimensions(bytes, mime) : null;
+      url = URL.createObjectURL(blob);
+      let element;
       try {
-        canvas.getContext('2d').drawImage(element, 0, 0);
-        dataUrl = canvas.toDataURL('image/png');
-      } finally {
-        canvas.width = canvas.height = 0;
+        element = await decodeImage(url);
+      } catch {
+        const supported = mime || svg || /\.(?:png|jpe?g|webp|gif|bmp|avif|ico)$/i.test(file.name) ||
+          /^image\/(?:png|jpeg|webp|gif|bmp|avif|x-icon|vnd\.microsoft\.icon)$/.test(file.type);
+        throw imageError(supported ? 'decode_failed' : 'unsupported_format');
       }
-      if (!dataUrl.startsWith(pngPrefix) || pngBytes(dataUrl) > limits.bytes) throw new Error('Embedded PNG exceeds the limit.');
+      const { naturalWidth: w, naturalHeight: h } = element;
+      if (!w || !h) throw imageError('decode_failed');
+      const unchanged = header && validSize(w, h) && header.width === w && header.height === h &&
+        (header.orientation ?? 1) === 1;
+      let blobToStore = blob, naturalWidth = w, naturalHeight = h;
+      if (!unchanged) {
+        const canvas = document.createElement('canvas');
+        [naturalWidth, naturalHeight] = fittedSize(w, h);
+        canvas.width = naturalWidth;
+        canvas.height = naturalHeight;
+        const outputType = mime === 'image/jpeg' ? mime : 'image/png';
+        try {
+          if (mime === 'image/gif') firstFrame = await createImageBitmap(blob);
+          const ctx = canvas.getContext('2d');
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(firstFrame ?? element, 0, 0, naturalWidth, naturalHeight);
+          blobToStore = await new Promise(resolve => canvas.toBlob(resolve, outputType, 0.92));
+          if (blobToStore?.type !== outputType) throw imageError('decode_failed');
+        } finally {
+          canvas.width = canvas.height = 0;
+        }
+      }
+      if (blobToStore.size > limits.bytes) throw imageError('file_too_large');
+      const dataUrl = await encodeBlob(blobToStore);
       const id = globalThis.crypto?.randomUUID?.() ?? `embedded-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      result.push({ id, name: file.name.trim().slice(0, 255) || 'Image', mimeType: 'image/png', naturalWidth, naturalHeight, dataUrl });
-      checkBudget([...existing, ...result]);
+      result.push({ id, name: file.name.trim().slice(0, 255) || 'Image', mimeType: blobToStore.type, naturalWidth, naturalHeight, dataUrl });
+      checkBudget([...existing, ...result], originalLength);
+    } catch (error) {
+      throw error.code && typeof error.code === 'string' ? error : imageError('decode_failed');
     } finally {
-      URL.revokeObjectURL(url);
+      firstFrame?.close();
+      if (url) URL.revokeObjectURL(url);
     }
   }
   return result;
 }
 
 function feedback(images, { width, height }) {
-  return images.map(({ id, name, naturalWidth, naturalHeight, rect, sourcePath }) => ({
+  return images.map(({ id, name, naturalWidth, naturalHeight, rect, sourcePath, rotation }) => ({
     id, name, naturalWidth, naturalHeight, rect,
     relativeRect: { x1: rect.x1 / width, y1: rect.y1 / height, x2: rect.x2 / width, y2: rect.y2 / height },
     ...(sourcePath ? { sourcePath } : {}),
+    ...(rotation ? { rotation } : {}),
   }));
 }
 
@@ -1700,7 +1963,7 @@ function watchDrop({ zone, labels, onEmbed, onOpen, emptyOverlay }) {
   };
 }
 
-const embeddedImages = { handles, placements, contains, move, resize, cropImage, sourceRect, draw,
+const embeddedImages = { handles, placements, contains, move, resize, resizeCursor, normalizeRotation, dragRotation, cropImage, sourceRect, draw,
   looksLikeImage, readFiles, bitmap, checkBudget, feedback, watchDrop };
 return embeddedImages;
 
@@ -1943,33 +2206,39 @@ return embeddedImages;
       throw new Error('Invalid embedded images.');
     }
     const keys = ['x1','y1','x2','y2'], ids = new Set();
-    const validRect = (rect, width, height) => exactKeys(rect, keys) && keys.every(key => Number.isFinite(rect[key])) &&
-      rect.x1 >= 0 && rect.y1 >= 0 && rect.x2 <= width && rect.y2 <= height && rect.x1 < rect.x2 && rect.y1 < rect.y2;
-    let pixels = 0, bytes = 0;
+    const {side, bytes, projectBytes} = imageFormat.limits;
+    const coordinates = rect => exactKeys(rect, keys) && keys.every(key => Number.isFinite(rect[key])) &&
+      rect.x1 < rect.x2 && rect.y1 < rect.y2;
+    const validRect = (rect, width, height, overhang = 0) => coordinates(rect) &&
+      rect.x1 >= -overhang - 1e-8 && rect.y1 >= -overhang - 1e-8 &&
+      rect.x2 <= width + overhang + 1e-8 && rect.y2 <= height + overhang + 1e-8 &&
+      rect.x2 - rect.x1 <= side + 1e-8 && rect.y2 - rect.y1 <= side + 1e-8;
+    let encodedBytes = 0;
     for (const image of images) {
       const fields = ['id','name','naturalWidth','naturalHeight','rect',...(project ? ['mimeType','dataUrl'] : ['relativeRect'])];
       if (Object.hasOwn(image ?? {}, 'sourcePath')) fields.push('sourcePath');
       if (project && Object.hasOwn(image ?? {}, 'sourceRect')) fields.push('sourceRect');
+      if (Object.hasOwn(image ?? {}, 'rotation')) fields.push('rotation');
       if (!exactKeys(image, fields)) throw new Error('Invalid embedded image fields.');
-      const {id, name, sourcePath, naturalWidth:w, naturalHeight:h, rect} = image;
+      const {id, name, sourcePath, naturalWidth:w, naturalHeight:h, rect, rotation} = image;
       if (typeof id!=='string' || !id.trim() || id.length>128 || ids.has(id) ||
           typeof name!=='string' || !name.trim() || name.length>255 || name.includes('\0') ||
           fields.includes('sourcePath') && (typeof sourcePath!=='string' || !sourcePath.trim() || sourcePath.length>4096 || sourcePath.includes('\0')) ||
-          !Number.isInteger(w) || !Number.isInteger(h) || w<1 || h<1 || w>4096 || h>4096 || w*h>8000000 ||
-          !validRect(rect,bounds.width,bounds.height)) throw new Error('Invalid embedded image.');
+          fields.includes('rotation') && (!Number.isFinite(rotation) || rotation <= -180 || rotation > 180) ||
+          !imageFormat.validSize(w,h) ||
+          !validRect(rect,bounds.width,bounds.height,side)) throw new Error('Invalid embedded image.');
       ids.add(id);
-      pixels += w*h;
-      if (pixels>24000000) throw new Error('Embedded images exceed the pixel limit.');
       if (project) {
-        if (image.mimeType!=='image/png' || typeof image.dataUrl!=='string' || image.dataUrl.length>11184834 ||
-            fields.includes('sourceRect') && !validRect(image.sourceRect,w,h)) throw new Error('Invalid embedded PNG.');
-        const data=imageFormat.dataBytes(image.dataUrl), size=imageFormat.dimensions(data.bytes,data.mimeType);
-        bytes += data.bytes.length;
-        if (data.mimeType!=='image/png' || data.bytes.length>8*1024*1024 || bytes>24*1024*1024 ||
-            size.width!==w || size.height!==h) throw new Error('Invalid embedded PNG size.');
+        if (typeof image.dataUrl!=='string' || fields.includes('sourceRect') && !validRect(image.sourceRect,w,h))
+          throw new Error('Invalid embedded image data.');
+        encodedBytes += image.dataUrl.length;
+        if (encodedBytes > projectBytes) throw new Error('Embedded images exceed the project size limit.');
+        const data=imageFormat.dataBytes(image.dataUrl,bytes), size=imageFormat.dimensions(data.bytes,data.mimeType);
+        if (data.mimeType!==image.mimeType || size.width!==w || size.height!==h)
+          throw new Error('Invalid embedded image encoding or size.');
       } else {
         const relative = image.relativeRect;
-        if (!validRect(relative,1,1) || keys.some(key=>Math.abs(relative[key]-rect[key]/(key[0]==='x'?bounds.width:bounds.height))>1e-8)) {
+        if (!coordinates(relative) || keys.some(key=>Math.abs(relative[key]-rect[key]/(key[0]==='x'?bounds.width:bounds.height))>1e-8)) {
           throw new Error('Invalid embedded image relative rectangle.');
         }
       }
@@ -2686,6 +2955,7 @@ function dilate(input,w,h,rx,ry) {
   'use strict';
   const $ = id => document.getElementById(id), L = globalThis.EditHereLayout, F = globalThis.EditHereFeedback,I=globalThis.EditHereImage,B=globalThis.EditHereBundle;
   const E = EditHereEmbeddedImages;
+  const setProjectBytes = 512 * 1024 * 1024, videoProjectBytes = 160 * 1024 * 1024;
   const clone = value => JSON.parse(JSON.stringify(value));
   const uid = () => 'id-' + (globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2));
   const esc = text => String(text).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -2705,6 +2975,13 @@ function dilate(input,w,h,rx,ry) {
     element.dataset.embedHandle = handle;
     embeddedOutline.append(element);
   }
+  const rotateHandle = document.createElement('span'), rotationLabel = document.createElement('span');
+  rotateHandle.className = 'embedded-image-rotate';
+  rotateHandle.dataset.embedHandle = 'rotate';
+  rotationLabel.className = 'embedded-image-angle';
+  rotationLabel.hidden = true;
+  rotateHandle.append(rotationLabel);
+  embeddedOutline.append(rotateHandle);
   let agentBound = false, projectRevision = 0;
   let agentOptions={imageMode:'file',preview:false},pendingImport=null;
   const projectListeners = new Set();
@@ -2733,7 +3010,7 @@ function dilate(input,w,h,rx,ry) {
     catch(error){notify(error.message||'操作未完成');}
     finally{busy=false;delete document.body.dataset.busy;controls.forEach(element=>element.inert=false);updateTime();}
   }
-  function sizeOK(w,h) {if(!Number.isInteger(w)||!Number.isInteger(h)||w<1||h<1||w>32767||h>32767||w*h>32000000)throw new Error('素材尺寸过大或无效，最多支持 3200 万像素');}
+  function sizeOK(w,h) {if(!I.validSize(w,h))throw new Error('素材尺寸过大或无效，最多支持 3200 万像素');}
   function makeCanvas(w,h) {sizeOK(w,h);const c=document.createElement('canvas');c.width=w;c.height=h;return c;}
   async function decode(data) {if(typeof data!=='string'||!/^data:image\/(png|jpeg|webp|bmp|gif|avif);base64,/i.test(data))throw new Error('项目必须包含本地内嵌图片');const image=new Image();image.src=data;await image.decode();sizeOK(image.naturalWidth,image.naturalHeight);return image;}
   function makeDoc(image,data,timestampUs=null,id=uid(),capture) {return {id,image,data,timestampUs,notes:[],layout:null,...(capture!==undefined?{capture:clone(F.validateCapture(capture))}:{})};}
@@ -2941,16 +3218,25 @@ function dilate(input,w,h,rx,ry) {
   function warningNote(n) {return n.parent?.state==='unknown'||validationIssue?.page===doc&&validationIssue.noteId===n.id;}
   function paintEmbedded(ctx, d, preview) {
     for (const image of d.embeddedImages ?? []) {
-      E.draw(ctx, preview?.image === image ? {...image, rect:preview.rect} : image, image.bitmap);
+      E.draw(ctx, preview?.image === image ? preview.layer : image, image.bitmap);
     }
   }
   function renderEmbeddedOutline() {
     const image = mode==='select' && doc?.embeddedImages?.find(image => image.id===selectedEmbed);
     embeddedOutline.hidden = !image;
     if (!image) return;
-    const r = drag?.image===image ? drag.rect : image.rect;
+    const layer = drag?.image===image ? drag.layer : image;
+    const r = layer.rect, angle = layer.rotation ?? 0;
     Object.assign(embeddedOutline.style, {left:r.x1*zoom+'px',top:r.y1*zoom+'px',
-      width:(r.x2-r.x1)*zoom+'px',height:(r.y2-r.y1)*zoom+'px'});
+      width:(r.x2-r.x1)*zoom+'px',height:(r.y2-r.y1)*zoom+'px',transform:`rotate(${angle}deg)`});
+    embeddedOutline.style.setProperty('--embed-angle', angle+'deg');
+    for(const handle of E.handles) {
+      embeddedOutline.querySelector(`[data-embed-handle="${handle}"]`).style.cursor = E.resizeCursor(handle,angle);
+    }
+    const rotating = drag?.image===image && drag.handle==='rotate';
+    embeddedOutline.classList.toggle('is-rotating', rotating);
+    rotationLabel.hidden = !rotating;
+    if(rotating) rotationLabel.textContent = angle+'°';
   }
   function render() {
     if(!session)return;
@@ -3150,14 +3436,19 @@ function dilate(input,w,h,rx,ry) {
   }
   viewport.addEventListener('wheel',event=>{if(!session||event.target.closest('#stage'))return;event.preventDefault();if(!drag&&!pan)zoomWithWheel(event);},{passive:false});
   viewport.addEventListener('contextmenu',event=>{if(session){event.preventDefault();cancelDrag();finishPan();selectedNote=null;hover=null;hoveredMovement=null;refresh();}});
-  function embeddedDragRect(drag, event) {
+  function previewEmbeddedDrag(drag, event) {
     const dx = (event.clientX - drag.clientX) / zoom, dy = (event.clientY - drag.clientY) / zoom;
-    return drag.handle ? E.resize(drag.image, drag.handle, dx, dy, session, event.shiftKey) :
+    if (drag.handle === 'rotate') return { ...drag.image,
+      rotation:E.dragRotation(drag.image,drag.point,{x:drag.point.x+dx,y:drag.point.y+dy},event.shiftKey) };
+    const rect = drag.handle ? E.resize(drag.image, drag.handle, dx, dy, session, event.shiftKey) :
       E.move(drag.image.rect, dx, dy, session);
+    return { ...drag.image, rect };
   }
   function startEmbeddedDrag(image, handle, event) {
     selectedEmbed=image.id;selectedNote=null;chooseGroup(null);clearHover();
-    drag={image,handle,rect:image.rect,clientX:event.clientX,clientY:event.clientY,pointerId:event.pointerId};
+    const bounds = stage.getBoundingClientRect();
+    const point = {x:(event.clientX-bounds.left)/zoom,y:(event.clientY-bounds.top)/zoom};
+    drag={image,handle,layer:image,point,clientX:event.clientX,clientY:event.clientY,pointerId:event.pointerId};
     stage.setPointerCapture(event.pointerId);
     render();renderGeometry();
   }
@@ -3184,7 +3475,7 @@ function dilate(input,w,h,rx,ry) {
     if(mode==='select'&&!handle){
       const note=ordinaryNoteAt(p), bounds=note&&noteRect(note);
       const hitsOutline=bounds&&Math.min(p.x-bounds.x1,bounds.x2-p.x,p.y-bounds.y1,bounds.y2-p.y)*zoom<=4;
-      const image=!multi&&!hitsOutline&&doc.embeddedImages?.findLast(image=>E.contains(image.rect,p));
+      const image=!multi&&!hitsOutline&&doc.embeddedImages?.findLast(image=>E.contains(image,p));
       if(image){startEmbeddedDrag(image,null,event);return;}
       if(note){startNoteDrag(note,p,event);return;}
     }
@@ -3199,7 +3490,7 @@ function dilate(input,w,h,rx,ry) {
   stage.addEventListener('pointermove',event=>{
     if(!session||pan||drag&&drag.pointerId!==event.pointerId)return;
     const p=point(event);$('coords').textContent=`${Math.round(p.x)}, ${Math.round(p.y)} px`;
-    if(drag?.image){drag.rect=embeddedDragRect(drag,event);render();return;}
+    if(drag?.image){drag.layer=previewEmbeddedDrag(drag,event);render();return;}
     if(!drag){
       hoveredMovement=hitMovement(p)?.id||null;
       stage.style.cursor=spaceDown||mode==='pan'?'grab':hoveredMovement?'pointer':mode==='select'&&ordinaryNoteAt(p)?'move':mode==='select'?'default':'crosshair';
@@ -3222,10 +3513,10 @@ function dilate(input,w,h,rx,ry) {
     const d=drag;drag=null;
     if(stage.hasPointerCapture(event.pointerId))stage.releasePointerCapture(event.pointerId);
     if(d.image){
-      const rect=embeddedDragRect(d,event);
-      if(!same(rect,d.image.rect)){
+      const layer=previewEmbeddedDrag(d,event);
+      if(!same(layer.rect,d.image.rect)||(layer.rotation??0)!==(d.image.rotation??0)){
         const before=snapshot(doc);
-        doc.embeddedImages=doc.embeddedImages.map(image=>image===d.image?{...image,rect}:image);
+        doc.embeddedImages=doc.embeddedImages.map(image=>image===d.image?layer:image);
         remember(before);commit();
       }else refresh();
       return;
@@ -3490,9 +3781,19 @@ function dilate(input,w,h,rx,ry) {
   $('include-recognized-text').onchange=()=>{rememberPreference('includeRecognizedText',String($('include-recognized-text').checked));refreshExport();};
   $('download-json').onclick=()=>{chooseSaveMode('file');performSave();};
   $('copy-json').onclick=()=>{chooseSaveMode('content');performSave();};
-  function serializedDoc(d) {return {id:d.id,timestampUs:d.timestampUs,image:d.data,notes:clone(d.notes),layout:clone(d.layout),...(d.capture?{capture:clone(d.capture)}:{}),...(d.name?{name:d.name}:{}),...(d.embeddedImages?.length?{embeddedImages:d.embeddedImages.map(({bitmap,...layer})=>layer)}:{})};}
+  function serializedDoc(d) {return {id:d.id,timestampUs:d.timestampUs,image:d.data,notes:clone(d.notes),layout:clone(d.layout),...(d.capture?{capture:clone(d.capture)}:{}),...(d.name?{name:d.name}:{}),...(d.embeddedImages?.length?{embeddedImages:d.embeddedImages.map(({bitmap,rotation,...layer})=>({...layer,rotation:E.normalizeRotation(rotation)||undefined}))}:{})};}
   function project() {const base={schemaVersion:'edithere-web-project-1',tool:'EditHere Web',savedAt:new Date().toISOString(),kind:session.kind,name:session.name,width:session.width,height:session.height};if(session.kind==='set')return {...base,pages:session.pages.map(page=>({...serializedDoc(page),width:page.image.naturalWidth,height:page.image.naturalHeight})),groupNotes:clone(session.groupNotes)};return {...base,...(session.kind==='image'?{document:serializedDoc(session.document)}:{video:clone(session.video),signature:clone(session.signature),...(session.capture?{capture:clone(session.capture)}:{}),frames:session.frames.filter(hasContent).map(serializedDoc)})};}
-  $('save-project').onclick=()=>{try{download(baseName()+'.edithere-web.json',jsonBlob(project()));dirty=false;const issue=findFeedbackIssue();if(issue)showFeedbackIssue(issue,true);else notify(isSet()?'已发起项目下载，包含全部页面、整组意见和组件布局':session.kind==='video'?'已发起项目下载；重开后重新选择源视频即可继续播放':'已发起项目下载，包含原图、批注和组件布局');}catch(error){notify(error.message);}};
+  function checkProjectBytes(size, limit) {
+    if(size>limit)throw new Error(`项目过大，最多支持 ${limit/1024/1024} MiB`);
+  }
+  function projectLimit(kind) {
+    return kind==='set'?setProjectBytes:kind==='video'?videoProjectBytes:I.limits.projectBytes;
+  }
+  $('save-project').onclick=()=>{try{
+    const value=project(), blob=jsonBlob(value);
+    for(const page of value.pages??[]) checkProjectBytes(jsonBlob(page).size,I.limits.projectBytes);
+    checkProjectBytes(blob.size,projectLimit(value.kind));
+    download(baseName()+'.edithere-web.json',blob);dirty=false;const issue=findFeedbackIssue();if(issue)showFeedbackIssue(issue,true);else notify(isSet()?'已发起项目下载，包含全部页面、整组意见和组件布局':session.kind==='video'?'已发起项目下载；重开后重新选择源视频即可继续播放':'已发起项目下载，包含原图、批注和组件布局');}catch(error){notify(error.message);}};
   function annotatedCanvas(d=doc) {
     if(!d)throw new Error('请先在当前画面添加批注');
     const width=d.image.naturalWidth,height=d.image.naturalHeight,c=makeCanvas(width,height),p=c.getContext('2d');
@@ -3606,7 +3907,10 @@ function dilate(input,w,h,rx,ry) {
     if(Object.hasOwn(value,'embeddedImages')){
       if(isVideo)throw new Error('视频帧不支持嵌入图片');
       F.validateEmbeddedImages(value.embeddedImages,{width:w,height:h},true);
-      d.embeddedImages=await Promise.all(value.embeddedImages.map(async image=>({...image,bitmap:await E.bitmap(image)})));
+      E.checkBudget(value.embeddedImages,value.image.length);
+      d.embeddedImages=[];
+      for(const image of value.embeddedImages) d.embeddedImages.push({...image,
+        rotation:E.normalizeRotation(image.rotation)||undefined,bitmap:await E.bitmap(image)});
     }
     synchronizeParentNotes(d);
     return d;
@@ -3676,12 +3980,13 @@ function dilate(input,w,h,rx,ry) {
     return value.map(note=>{if(!note||typeof note.id!=='string'||!note.id||note.id.length>256||ids.has(note.id)||typeof note.text!=='string'||!note.text.trim()||note.text.length>10000)throw new Error('整组意见格式无效');ids.add(note.id);return {id:note.id,text:note.text};});
   }
   async function importJSON(file,companions=[]) {
-    if(file.size>160*1024*1024)throw new Error('项目过大，最多支持 160 MB');
+    checkProjectBytes(file.size,setProjectBytes);
     const data=JSON.parse(await file.text());let next,nextDoc;
     if(!data||typeof data!=='object'||Array.isArray(data))throw new Error('项目格式无效');
     if(data.schemaVersion==='edithere-web-project-1'){
       sizeOK(data.width,data.height);
       if(typeof data.name!=='string'||!['image','video','set'].includes(data.kind))throw new Error('项目类型无效');
+      checkProjectBytes(file.size,projectLimit(data.kind));
       next={kind:data.kind,name:data.name,width:data.width,height:data.height,...(Object.hasOwn(data,'capture')?{capture:clone(F.validateCapture(data.capture))}:{})};
       if(data.kind==='image'){
         nextDoc=await restoredDoc(data.document,data.width,data.height,false);next.document=nextDoc;
@@ -3690,6 +3995,7 @@ function dilate(input,w,h,rx,ry) {
         const pages=[],ids=new Set();
         for(const page of data.pages){
           if(!page||typeof page!=='object')throw new Error('组图项目页面无效');
+          checkProjectBytes(jsonBlob(page).size,I.limits.projectBytes);
           sizeOK(page.width,page.height);
           if(typeof page.name!=='string'||!page.name.trim()||page.name.length>200)throw new Error('组图项目页面名称无效');
           const restored=await restoredDoc(page,page.width,page.height,false);
@@ -3880,9 +4186,14 @@ function dilate(input,w,h,rx,ry) {
   }
   const dropLanguage = /^zh-(?:TW|HK|MO|Hant)(?:-|$)/i.test(navigator.language) ? 'zh-TW' : /^zh/i.test(navigator.language) ? 'zh-CN' : 'en';
   const dropCopy = {
-    'zh-CN':{embed:'松开以嵌入图片到当前画布',page:'拖到此处新增为页面',error:'无法嵌入图片，请检查图片格式或大小。'},
-    'zh-TW':{embed:'放開以將圖片嵌入目前畫布',page:'拖到這裡新增為頁面',error:'無法嵌入圖片，請檢查圖片格式或大小。'},
-    en:{embed:'Release to embed the image in this canvas',page:'Drop here to add as a page',error:'Could not embed the images. Check the image format or size.'},
+    'zh-CN':{embed:'松开以嵌入图片到当前画布',page:'拖到此处新增为页面'},
+    'zh-TW':{embed:'放開以將圖片嵌入目前畫布',page:'拖到這裡新增為頁面'},
+    en:{embed:'Release to embed the image in this canvas',page:'Drop here to add as a page'},
+  }[dropLanguage];
+  const embedErrors = {
+    'zh-CN': { file_too_large: "嵌入图片不能超过 48 MiB。", unsupported_format: "浏览器不支持此图片格式。请转换为 PNG 或 JPEG 后重试。", too_many_images: "每页最多嵌入 32 张图片。", budget_exceeded: "嵌入后项目将超过 96 MiB。请减少图片或缩小文件后重试。", decode_failed: "无法解码这张图片。文件可能已损坏。" },
+    'zh-TW': { file_too_large: "嵌入圖片不能超過 48 MiB。", unsupported_format: "瀏覽器不支援此圖片格式。請轉換為 PNG 或 JPEG 後重試。", too_many_images: "每頁最多嵌入 32 張圖片。", budget_exceeded: "嵌入後專案將超過 96 MiB。請減少圖片或縮小檔案後重試。", decode_failed: "無法解碼這張圖片。檔案可能已損毀。" },
+    'en': { file_too_large: "An embedded image cannot exceed 48 MiB.", unsupported_format: "This image format is unsupported by the browser. Convert it to PNG or JPEG and try again.", too_many_images: "You can embed up to 32 images per page.", budget_exceeded: "Embedding these images would exceed the 96 MiB project limit. Remove images or use smaller files.", decode_failed: "Could not decode this image. The file may be damaged." },
   }[dropLanguage];
   document.addEventListener('drop', event => event.preventDefault());
   E.watchDrop({
@@ -3899,12 +4210,13 @@ function dilate(input,w,h,rx,ry) {
         const target=doc;
         let placed;
         try {
-          const images=await E.readFiles(files,target.embeddedImages);
+          const images=await E.readFiles(files,target.embeddedImages,target.data.length);
           const rects=E.placements(images,p,session);
           placed=await Promise.all(images.map(async (image,index)=>({
             ...image,rect:rects[index],bitmap:await E.bitmap(image),
           })));
-        } catch { throw new Error(dropCopy.error); }
+          E.checkBudget([...(target.embeddedImages??[]),...placed],target.data.length);
+        } catch(error) { throw new Error(embedErrors[error.code]??embedErrors.decode_failed); }
         if(doc!==target)return;
         if(drag)cancelDrag();
         remember();

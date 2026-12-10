@@ -2,6 +2,7 @@
 #include "imageset.h"
 #include "layout.h"
 #include "model.h"
+#include <QBuffer>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -94,7 +95,7 @@ class LayoutTests : public QObject {
         painter.fillRect(QRect(6, 0, 6, 8), QColor(Qt::green));
         painter.end();
         const QRectF target(22, 18, 54, 30), source(6, 0, 6, 8);
-        doc.embeddedImages = {{"logo", "Logo.png", "C:/Fixtures/Logo.png", target, source, logo, encodePng(logo)}};
+        doc.embeddedImages = {{"logo", "Logo.png", "C:/Fixtures/Logo.png", target, source, logo, "image/png", encodePng(logo)}};
 
         const auto path = folder.filePath("single.edithere");
         const auto json = serializeDocument(doc, true);
@@ -147,6 +148,89 @@ class LayoutTests : public QObject {
         invalidLayer["naturalWidth"] = 13;
         invalid["embeddedImages"] = QJsonArray{invalidLayer};
         QVERIFY_EXCEPTION_THROWN(loadDocumentObject(invalid, path), std::runtime_error);
+    }
+
+    void embeddedFormatsAndRotationRoundTripThroughProjectsAndFeedback() {
+        auto doc = fromImage(sourceImage(), "file", "Canvas");
+        const auto logo = doc.image.copy(0, 0, 12, 8);
+        for (const auto &format : {"png", "jpeg", "webp", "gif", "bmp"}) {
+            const QString mime = QStringLiteral("image/") + QString::fromLatin1(format);
+            QByteArray bytes;
+            QRectF rect(80, 10 + 16 * doc.embeddedImages.size(), 24, 16);
+            double rotation = 0;
+            if (mime == "image/gif") {
+                // Two frames, red then blue.
+                bytes = QByteArray::fromBase64("R0lGODlhDAAIAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAADAAIAAAIEgABCBxIsKDBgwgTKlzIsGHBgAAh+QQBCgABACwAAAAADAAIAIEAAP8AAAAAAAAAAAAIEgABCBxIsKDBgwgTKlzIsGHBgAA7");
+                rect = QRectF(-10, 30, 44, 12);
+                rotation = 90;
+            } else {
+                QBuffer buffer(&bytes);
+                QVERIFY(buffer.open(QIODevice::WriteOnly));
+                QVERIFY2(logo.save(&buffer, format), format);
+                if (mime == "image/jpeg") rotation = 32.347;
+            }
+            const auto bitmap = QImage::fromData(bytes, format);
+            QCOMPARE(bitmap.size(), logo.size());
+            doc.embeddedImages.append({uniqueId(), QString::fromLatin1(format), {}, rect, {}, bitmap, mime, bytes, rotation});
+        }
+
+        const auto json = serializeDocument(doc, true);
+        auto root = QJsonDocument::fromJson(json).object();
+        const auto restored = loadDocumentObject(root, {});
+        QCOMPARE(restored.embeddedImages.size(), 5);
+        for (int i = 0; i < restored.embeddedImages.size(); ++i) {
+            QCOMPARE(restored.embeddedImages[i].mimeType, doc.embeddedImages[i].mimeType);
+            QCOMPARE(restored.embeddedImages[i].bytes, doc.embeddedImages[i].bytes);
+            QCOMPARE(restored.embeddedImages[i].rect, doc.embeddedImages[i].rect);
+        }
+        QCOMPARE(restored.embeddedImages[1].rotation, 32.35);
+        QCOMPARE(restored.embeddedImages[3].rotation, 90.0);
+        const auto result = renderDocumentResult(restored);
+        QCOMPARE(result.pixelColor(12, 22), QColor(Qt::red));
+        QCOMPARE(result.pixelColor(25, 36), doc.image.pixelColor(25, 36));
+
+        const auto feedback = exportFeedback(restored, true);
+        const auto layers = feedback["embeddedImages"].toArray();
+        QVERIFY(!layers[0].toObject().contains("rotation"));
+        QCOMPARE(layers[3].toObject()["relativeRect"].toObject()["x1"].toDouble(), -10.0 / 160);
+        QCOMPARE(layers[3].toObject()["rotation"].toDouble(), 90.0);
+        QCOMPARE(loadFeedback(feedback, {}).png, doc.png);
+
+        auto layersForProject = root["embeddedImages"].toArray();
+        auto badLayer = layersForProject[1].toObject();
+        badLayer["rotation"] = -180;
+        QVERIFY_EXCEPTION_THROWN(readEmbeddedImages(QJsonArray{badLayer}, doc.image.size()), std::runtime_error);
+        badLayer["rotation"] = 180;
+        badLayer["mimeType"] = "image/png";
+        badLayer["dataUrl"] = QString(badLayer["dataUrl"].toString()).replace("image/jpeg", "image/png");
+        QVERIFY_EXCEPTION_THROWN(readEmbeddedImages(QJsonArray{badLayer}, doc.image.size()), std::runtime_error);
+
+        const auto artifacts = qEnvironmentVariable("H2D_TEST_ARTIFACTS");
+        if (!artifacts.isEmpty()) {
+            QDir().mkpath(artifacts);
+            saveBytes(QDir(artifacts).filePath("project-with-rotated-images.json"), json);
+            saveBytes(QDir(artifacts).filePath("feedback-with-rotated-images.json"), QJsonDocument(feedback).toJson());
+        }
+    }
+
+    void embeddedImagesUseTheFullImageLimits() {
+        QImage large(8000, 4000, QImage::Format_RGB32);
+        large.fill(Qt::white);
+        const auto bytes = encodePng(large);
+        large = {};
+        QJsonObject layer{{"id", "large"}, {"name", "Large.png"}, {"mimeType", "image/png"},
+                          {"naturalWidth", 8000}, {"naturalHeight", 4000}, {"rect", rectJson(QRect(0, 0, 2, 1))},
+                          {"dataUrl", "data:image/png;base64," + QString::fromLatin1(bytes.toBase64())}};
+        QCOMPARE(readEmbeddedImages(QJsonArray{layer}, QSize(2, 1)).first().image.size(), QSize(8000, 4000));
+        layer["naturalHeight"] = 4001;
+        QVERIFY_EXCEPTION_THROWN(readEmbeddedImages(QJsonArray{layer}, QSize(2, 1)), std::runtime_error);
+        layer["naturalWidth"] = MaxImageSide + 1;
+        layer["naturalHeight"] = 1;
+        QVERIFY_EXCEPTION_THROWN(readEmbeddedImages(QJsonArray{layer}, QSize(2, 1)), std::runtime_error);
+        layer["naturalWidth"] = 8000;
+        layer["naturalHeight"] = 4000;
+        layer["dataUrl"] = "data:image/png;base64," + QString((MaxImageFileBytes / 3 + 1) * 4, QLatin1Char('A'));
+        QVERIFY_EXCEPTION_THROWN(readEmbeddedImages(QJsonArray{layer}, QSize(2, 1)), std::runtime_error);
     }
 
     void initialPartitionsPreserveEveryPixel() {

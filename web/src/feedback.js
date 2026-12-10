@@ -237,33 +237,39 @@
       throw new Error('Invalid embedded images.');
     }
     const keys = ['x1','y1','x2','y2'], ids = new Set();
-    const validRect = (rect, width, height) => exactKeys(rect, keys) && keys.every(key => Number.isFinite(rect[key])) &&
-      rect.x1 >= 0 && rect.y1 >= 0 && rect.x2 <= width && rect.y2 <= height && rect.x1 < rect.x2 && rect.y1 < rect.y2;
-    let pixels = 0, bytes = 0;
+    const {side, bytes, projectBytes} = imageFormat.limits;
+    const coordinates = rect => exactKeys(rect, keys) && keys.every(key => Number.isFinite(rect[key])) &&
+      rect.x1 < rect.x2 && rect.y1 < rect.y2;
+    const validRect = (rect, width, height, overhang = 0) => coordinates(rect) &&
+      rect.x1 >= -overhang - 1e-8 && rect.y1 >= -overhang - 1e-8 &&
+      rect.x2 <= width + overhang + 1e-8 && rect.y2 <= height + overhang + 1e-8 &&
+      rect.x2 - rect.x1 <= side + 1e-8 && rect.y2 - rect.y1 <= side + 1e-8;
+    let encodedBytes = 0;
     for (const image of images) {
       const fields = ['id','name','naturalWidth','naturalHeight','rect',...(project ? ['mimeType','dataUrl'] : ['relativeRect'])];
       if (Object.hasOwn(image ?? {}, 'sourcePath')) fields.push('sourcePath');
       if (project && Object.hasOwn(image ?? {}, 'sourceRect')) fields.push('sourceRect');
+      if (Object.hasOwn(image ?? {}, 'rotation')) fields.push('rotation');
       if (!exactKeys(image, fields)) throw new Error('Invalid embedded image fields.');
-      const {id, name, sourcePath, naturalWidth:w, naturalHeight:h, rect} = image;
+      const {id, name, sourcePath, naturalWidth:w, naturalHeight:h, rect, rotation} = image;
       if (typeof id!=='string' || !id.trim() || id.length>128 || ids.has(id) ||
           typeof name!=='string' || !name.trim() || name.length>255 || name.includes('\0') ||
           fields.includes('sourcePath') && (typeof sourcePath!=='string' || !sourcePath.trim() || sourcePath.length>4096 || sourcePath.includes('\0')) ||
-          !Number.isInteger(w) || !Number.isInteger(h) || w<1 || h<1 || w>4096 || h>4096 || w*h>8000000 ||
-          !validRect(rect,bounds.width,bounds.height)) throw new Error('Invalid embedded image.');
+          fields.includes('rotation') && (!Number.isFinite(rotation) || rotation <= -180 || rotation > 180) ||
+          !imageFormat.validSize(w,h) ||
+          !validRect(rect,bounds.width,bounds.height,side)) throw new Error('Invalid embedded image.');
       ids.add(id);
-      pixels += w*h;
-      if (pixels>24000000) throw new Error('Embedded images exceed the pixel limit.');
       if (project) {
-        if (image.mimeType!=='image/png' || typeof image.dataUrl!=='string' || image.dataUrl.length>11184834 ||
-            fields.includes('sourceRect') && !validRect(image.sourceRect,w,h)) throw new Error('Invalid embedded PNG.');
-        const data=imageFormat.dataBytes(image.dataUrl), size=imageFormat.dimensions(data.bytes,data.mimeType);
-        bytes += data.bytes.length;
-        if (data.mimeType!=='image/png' || data.bytes.length>8*1024*1024 || bytes>24*1024*1024 ||
-            size.width!==w || size.height!==h) throw new Error('Invalid embedded PNG size.');
+        if (typeof image.dataUrl!=='string' || fields.includes('sourceRect') && !validRect(image.sourceRect,w,h))
+          throw new Error('Invalid embedded image data.');
+        encodedBytes += image.dataUrl.length;
+        if (encodedBytes > projectBytes) throw new Error('Embedded images exceed the project size limit.');
+        const data=imageFormat.dataBytes(image.dataUrl,bytes), size=imageFormat.dimensions(data.bytes,data.mimeType);
+        if (data.mimeType!==image.mimeType || size.width!==w || size.height!==h)
+          throw new Error('Invalid embedded image encoding or size.');
       } else {
         const relative = image.relativeRect;
-        if (!validRect(relative,1,1) || keys.some(key=>Math.abs(relative[key]-rect[key]/(key[0]==='x'?bounds.width:bounds.height))>1e-8)) {
+        if (!coordinates(relative) || keys.some(key=>Math.abs(relative[key]-rect[key]/(key[0]==='x'?bounds.width:bounds.height))>1e-8)) {
           throw new Error('Invalid embedded image relative rectangle.');
         }
       }

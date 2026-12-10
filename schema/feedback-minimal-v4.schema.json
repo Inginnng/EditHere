@@ -92,6 +92,7 @@
     },
   "$defs": {
     "embeddedPixelRect": {
+      "description": "Local placement before rotation. A layer can extend past the canvas after cropping.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -102,24 +103,16 @@
       ],
       "properties": {
         "x1": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 32767
+          "type": "number"
         },
         "y1": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 32767
+          "type": "number"
         },
         "x2": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 32767
+          "type": "number"
         },
         "y2": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 32767
+          "type": "number"
         }
       }
     },
@@ -134,24 +127,16 @@
       ],
       "properties": {
         "x1": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 1
+          "type": "number"
         },
         "y1": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 1
+          "type": "number"
         },
         "x2": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 1
+          "type": "number"
         },
         "y2": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 1
+          "type": "number"
         }
       }
     },
@@ -180,15 +165,21 @@
         "naturalWidth": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 4096
+          "maximum": 32767
         },
         "naturalHeight": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 4096
+          "maximum": 32767
         },
         "rect": {
           "$ref": "#/$defs/embeddedPixelRect"
+        },
+        "rotation": {
+          "description": "Clockwise degrees about the center of rect. An omitted value is zero.",
+          "type": "number",
+          "exclusiveMinimum": -180,
+          "maximum": 180
         },
         "sourcePath": {
           "type": "string",

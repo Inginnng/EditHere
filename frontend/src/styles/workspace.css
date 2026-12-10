@@ -330,14 +330,21 @@
   overflow: hidden;
 }
 
-.artboard-embedded-image {
+.artboard-embedded-layer {
   position: absolute;
+  inset: 0;
   overflow: hidden;
   pointer-events: none;
   z-index: 6;
 }
 
-.artboard-embedded-image img {
+.artboard-embedded-image {
+  position: absolute;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.artboard-embedded-image :is(img, canvas) {
   position: absolute;
   max-width: none;
 }

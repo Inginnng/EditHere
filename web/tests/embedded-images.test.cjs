@@ -6,12 +6,94 @@ const test = require('node:test');
 const { chromium } = require(process.env.EDITHERE_PLAYWRIGHT_MODULE || '../../frontend/node_modules/playwright-core');
 const F = require('../src/feedback.js');
 const B = require('../src/bundle.js');
+const html = pathToFileURL(path.resolve(__dirname, '../EditHere.html')).href;
+
+test('embedded image import keeps bitmap bytes, normalizes EXIF, and scales large or vector images', async (t) => {
+  const browser = await chromium.launch({ executablePath: process.env.EDITHERE_BROWSER_PATH, headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ offline: true });
+  await page.goto(html);
+  const result = await page.evaluate(async () => {
+    const E = EditHereEmbeddedImages;
+    const I = EditHereImage;
+    const makeImage = async (width, height, mime) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = width; canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      for (const [x, y, color] of [[0, 0, 'red'], [1, 0, 'blue'], [0, 1, 'lime'], [1, 1, 'yellow']]) {
+        ctx.fillStyle = color;
+        ctx.fillRect(x * width / 2, y * height / 2, width / 2, height / 2);
+      }
+      return new Promise(resolve => canvas.toBlob(resolve, mime));
+    };
+    const read = async (source, name, type = source.type) => (await E.readFiles([new File([source], name, { type })]))[0];
+    const getPixels = async (image, points) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
+      const ctx = canvas.getContext('2d');
+      E.draw(ctx, {...image, rect:{x1:0,y1:0,x2:canvas.width,y2:canvas.height}}, await E.bitmap(image));
+      return points.map(([x,y]) => [...ctx.getImageData(x,y,1,1).data]);
+    };
+    const jpg = await makeImage(120, 60, 'image/jpeg');
+    const webp = await makeImage(120, 60, 'image/webp');
+    const png = await makeImage(120, 60, 'image/png');
+    const gif = new Blob([Uint8Array.from(atob('R0lGODlhDAAIAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAADAAIAAAIEgABCBxIsKDBgwgTKlzIsGHBgAAh+QQBCgABACwAAAAADAAIAIEAAP8AAAAAAAAAAAAIEgABCBxIsKDBgwgTKlzIsGHBgAA7'), c => c.charCodeAt(0))], { type: 'image/gif' });
+    // 1×1 24-bit BMP, with one padded BGR row.
+    const bmp = new Blob([Uint8Array.from('424d3a0000000000000036000000280000000100000001000000010018000000000004000000000000000000000000000000000000000000ff00'.match(/../g), value => parseInt(value, 16))], { type: 'image/bmp' });
+    const originals = [];
+    for (const [blob, name] of [[jpg,'a.jpg'],[webp,'a.webp'],[png,'a.png'],[gif,'a.gif'],[bmp,'a.bmp']]) {
+      const stored = await read(blob, name, '');
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      originals.push(stored.mimeType === blob.type && stored.dataUrl === 'data:' + blob.type + ';base64,' + btoa(String.fromCharCode(...bytes)));
+    }
+    const gifPixels = await getPixels(await read(gif, 'a.gif'), [[6,4]]);
+    const jpegBytes = new Uint8Array(await jpg.arrayBuffer());
+    const exif = Uint8Array.from('ffe100224578696600004d4d002a00000008000101120003000000010001000000000000'.match(/../g), value => parseInt(value, 16));
+    const oriented = [];
+    for (const orientation of [2, 3, 4, 6]) {
+      exif[29] = orientation;
+      const image = await read(new Blob([jpegBytes.subarray(0,2),exif,jpegBytes.subarray(2)],{type:'image/jpeg'}), 'orientation.jpg');
+      const { bytes } = I.dataBytes(image.dataUrl);
+      oriented.push({size:[image.naturalWidth,image.naturalHeight], mime:image.mimeType,
+        orientation:I.headerDimensions(bytes,image.mimeType).orientation, pixel:(await getPixels(image,[[10,10]]))[0]});
+    }
+    const svgs = [];
+    for (const attributes of ['viewBox="0 0 24 12"', 'width="24" height="12"', 'style="width:18pt;height:9pt"']) {
+      const image = await read(`<svg xmlns="http://www.w3.org/2000/svg" ${attributes}><rect width="12" height="12" fill="#ff0000"/></svg>`, 'a.svg', 'image/svg+xml');
+      svgs.push({size:[image.naturalWidth,image.naturalHeight],mime:image.mimeType,pixels:await getPixels(image,[[511,100],[512,100]])});
+    }
+    const large = await read(await makeImage(8002,4000,'image/png'), 'large.png');
+    const resizedJpeg = await read(await makeImage(32768,2,'image/jpeg'), 'large.jpg');
+    const errorCode = async (job) => {try {await job();return null;} catch(error) {return error.code;}};
+    return { originals, gifPixels, oriented, svgs, large:[large.naturalWidth,large.naturalHeight],
+      resizedJpeg:[resizedJpeg.naturalWidth,resizedJpeg.naturalHeight,resizedJpeg.mimeType], errors:[
+        await errorCode(() => read('unsupported','photo.heic','image/heic')),
+        await errorCode(() => read('broken','photo.png','image/png')),
+        await errorCode(() => E.readFiles([{size:I.limits.bytes+1}])),
+        await errorCode(() => E.readFiles(Array(33).fill(jpg))),
+        await errorCode(() => E.readFiles([new File([jpg],'a.jpg')],[],I.limits.projectBytes)),
+      ] };
+  });
+  assert.deepEqual(result.originals, [true,true,true,true,true]);
+  assert.deepEqual(result.gifPixels, [[255,0,0,255]]);
+  const expectedColors = [[0,0,255],[255,255,0],[0,255,0],[0,255,0]];
+  result.oriented.forEach(({size,mime,orientation,pixel},index) => {
+    assert.deepEqual(size,index===3?[60,120]:[120,60]);
+    assert.equal(mime,'image/jpeg');
+    assert.equal(orientation,1);
+    assert.ok(expectedColors[index].every((channel,i) => Math.abs(channel-pixel[i])<5),pixel.join(','));
+  });
+  for (const svg of result.svgs) assert.deepEqual(svg,{size:[1024,512],mime:'image/png',pixels:[[255,0,0,255],[0,0,0,0]]});
+  assert.ok(result.large[0]*result.large[1]<=32_000_000);
+  assert.ok(Math.abs(result.large[0]/result.large[1]-8002/4000)<0.001);
+  assert.deepEqual(result.resizedJpeg,[32767,2,'image/jpeg']);
+  assert.deepEqual(result.errors,['unsupported_format','decode_failed','file_too_large','too_many_images','budget_exceeded']);
+});
 
 test('offline image drop, resize, editable project and feedback bundle', async (t) => {
   const browser = await chromium.launch({ executablePath: process.env.EDITHERE_BROWSER_PATH, headless: true });
   t.after(() => browser.close());
   const context = await browser.newContext({ offline: true, acceptDownloads: true, viewport: { width: 1360, height: 900 } });
-  const html = pathToFileURL(path.resolve(__dirname, '../EditHere.html')).href;
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   const errors = [];
@@ -44,9 +126,11 @@ test('offline image drop, resize, editable project and feedback bundle', async (
       ctx.fillStyle = '#14ba68'; ctx.fillRect(0, 0, 120, 60);
       const blob = await new Promise(resolve => source.toBlob(resolve));
       const dataTransfer = new DataTransfer();
-      for (let i = 0; i < count; ++i) dataTransfer.items.add(imports
-        ? new File(['{}'], 'saved.edithere-web.json', { type: 'application/json' })
-        : new File([blob], `Logo ${i + 1}.png`, { type: 'image/png' }));
+      for (let i = 0; i < count; ++i) {
+        const jpg = i === 1 ? await new Promise(resolve => source.toBlob(resolve, 'image/jpeg')) : null;
+        dataTransfer.items.add(imports ? new File(['{}'], 'saved.edithere-web.json', { type: 'application/json' })
+          : new File([jpg ?? blob], `Logo ${i + 1}.${jpg?'jpg':'png'}`, { type: jpg?'image/jpeg':'image/png' }));
+      }
       document.elementFromPoint(x, y).dispatchEvent(new DragEvent(type, {
         dataTransfer, clientX: x, clientY: y, altKey: alt, bubbles: true, cancelable: true,
       }));
@@ -68,7 +152,7 @@ test('offline image drop, resize, editable project and feedback bundle', async (
   await drop('drop', { count: 2 });
   const outline = page.locator('#embedded-outline');
   await outline.waitFor();
-  assert.equal(await outline.locator('[data-embed-handle]').count(), 8);
+  assert.equal(await outline.locator('.embedded-image-handle').count(), 8);
 
   async function project(current) {
     const downloaded = current.waitForEvent('download');
@@ -85,9 +169,22 @@ test('offline image drop, resize, editable project and feedback bundle', async (
     await page.mouse.up();
     if (shift) await page.keyboard.up('Shift');
   }
+  async function rotateBy(degrees, snap) {
+    const r = await outline.boundingBox(), h = await outline.locator('[data-embed-handle="rotate"]').boundingBox();
+    const cx = r.x+r.width/2, cy = r.y+r.height/2, x = h.x+h.width/2, y = h.y+h.height/2;
+    const angle = degrees*Math.PI/180, dx = x-cx, dy = y-cy;
+    if(snap) await page.keyboard.down('Shift');
+    await page.mouse.move(x,y);
+    await page.mouse.down();
+    await page.mouse.move(cx+dx*Math.cos(angle)-dy*Math.sin(angle),cy+dx*Math.sin(angle)+dy*Math.cos(angle),{steps:5});
+    const value = Number((await outline.locator('.embedded-image-angle').textContent()).slice(0,-1));
+    await page.mouse.up();
+    if(snap) await page.keyboard.up('Shift');
+    return value;
+  }
   const firstSave = await project(page);
   const inserted = firstSave.document.embeddedImages;
-  assert.deepEqual(inserted.map(({ name }) => name), ['Logo 1.png', 'Logo 2.png']);
+  assert.deepEqual(inserted.map(({ name, mimeType }) => [name, mimeType]), [['Logo 1.png','image/png'],['Logo 2.jpg','image/jpeg']]);
   assert.equal(inserted[1].rect.x1 - inserted[0].rect.x1, 24);
   assert.equal(inserted[1].rect.y1 - inserted[0].rect.y1, 24);
   assert.equal(firstSave.document.image, 'data:image/png;base64,' + original);
@@ -96,7 +193,14 @@ test('offline image drop, resize, editable project and feedback bundle', async (
   assert.ok(stretched.x2 > inserted[1].rect.x2 + 20);
   assert.equal(stretched.y2, inserted[1].rect.y2);
   await dragHandle('se', 12, 42, true);
+  const rotated = await rotateBy(37,false);
+  assert.ok(Math.abs(rotated-37)<3 && rotated%15!==0);
+  assert.equal(await rotateBy(20,true),60);
+  await page.keyboard.press('Control+z');
+  assert.equal((await project(page)).document.embeddedImages[1].rotation,rotated);
+  await page.keyboard.press('Control+y');
   const resized = await project(page);
+  assert.equal(resized.document.embeddedImages[1].rotation,60);
   const placed = resized.document.embeddedImages[1].rect;
   assert.ok(Math.abs((placed.x2 - placed.x1) / (placed.y2 - placed.y1) - 2) < 1e-8);
   await page.keyboard.press('Backspace');
@@ -110,7 +214,7 @@ test('offline image drop, resize, editable project and feedback bundle', async (
 
   await page.locator('#toggle-annotations').click();
   const pixel = await page.locator('#canvas').evaluate(canvas => [...canvas.getContext('2d').getImageData(324, 224, 1, 1).data]);
-  assert.deepEqual(pixel, [20, 186, 104, 255]);
+  assert.ok([20, 186, 104, 255].every((channel,i) => Math.abs(pixel[i]-channel)<5));
   await page.locator('#export').click();
   const download = page.waitForEvent('download');
   await page.locator('#download-json').click();
@@ -120,6 +224,7 @@ test('offline image drop, resize, editable project and feedback bundle', async (
   assert.equal(feedback.objects.length, 0);
   assert.deepEqual(feedback.embeddedImages[1].rect, placed);
   assert.equal(feedback.embeddedImages[1].relativeRect.x1, placed.x1 / 600);
+  assert.equal(feedback.embeddedImages[1].rotation,60);
   const preview = Buffer.from(entries.get(feedback.image.preview)).toString('base64');
   const previewPixel = await page.evaluate(async data => {
     const image = new Image(); image.src = 'data:image/png;base64,' + data;
@@ -154,6 +259,7 @@ test('offline image drop, resize, editable project and feedback bundle', async (
   await reopened.mouse.move(x + 36, y + 24, { steps: 4 });
   await reopened.mouse.up();
   assert.ok((await project(reopened)).document.embeddedImages[1].rect.x1 > placed.x1);
+  assert.equal((await project(reopened)).document.embeddedImages[1].rotation,60);
   await reopened.keyboard.press('Delete');
   assert.equal((await project(reopened)).document.embeddedImages.length, 1);
   assert.deepEqual(errors, []);

@@ -42,6 +42,8 @@ void validateEmbeddedFeedback(const QJsonValue &value, QSize canvas);
 static void fail(const QString &text) {
     throw std::runtime_error(text.toStdString());
 }
+static QByteArray embeddedFeedbackBytes(const QString &dataUrl, const QString &mime);
+static QImage decodeFeedbackBytes(const QByteArray &bytes, const QString &expectedMime = {}, QSize expectedSize = {});
 QString uniqueId() {
     return QUuid::createUuid().toString(QUuid::WithoutBraces).remove('-');
 }
@@ -1318,7 +1320,7 @@ void validateProjectStorageSize(qint64 jsonBytes, qint64 externalImageBytes) {
 QByteArray serializeDocument(const Document &doc, bool embed) {
     // Reject an oversized embedded image before allocating its Base64 representation.
     qint64 imageBytes = 0;
-    for (const auto &layer : doc.embeddedImages) imageBytes += ((qint64(layer.png.size()) + 2) / 3) * 4;
+    for (const auto &layer : doc.embeddedImages) imageBytes += ((qint64(layer.bytes.size()) + 2) / 3) * 4;
     if (embed) imageBytes += ((qint64(doc.png.size()) + 2) / 3) * 4;
     validateProjectStorageSize(imageBytes, embed ? 0 : doc.png.size());
     auto bytes = QJsonDocument(documentObject(doc, embed, true)).toJson(QJsonDocument::Indented);
@@ -1335,26 +1337,37 @@ static void exactKeys(const QJsonObject &o, const QStringList &keys) {
 
 namespace {
 constexpr int MaxEmbeddedImages = 32;
-constexpr int MaxEmbeddedSide = 4096;
-constexpr qint64 MaxEmbeddedPixels = 8000000;
-constexpr qint64 MaxEmbeddedTotalPixels = 24000000;
-constexpr qint64 MaxEmbeddedImageBytes = 8LL * 1024 * 1024;
-constexpr qint64 MaxEmbeddedTotalBytes = 24LL * 1024 * 1024;
-const QString EmbeddedPngPrefix = QStringLiteral("data:image/png;base64,");
 
-QRectF embeddedRect(const QJsonValue &value, QSizeF bounds) {
+QRectF embeddedRect(const QJsonValue &value, QSizeF bounds, bool placement = false) {
     const auto rect = floatingJsonRect(value.toObject());
-    if (rect.left() < 0 || rect.top() < 0 || rect.right() > bounds.width() + 1e-8 || rect.bottom() > bounds.height() + 1e-8)
+    // A rotated image can straddle a crop boundary without changing its local frame.
+    const int overhang = placement ? MaxImageSide : 0;
+    if (rect.left() < -overhang - 1e-8 || rect.top() < -overhang - 1e-8 ||
+        rect.right() > bounds.width() + overhang + 1e-8 || rect.bottom() > bounds.height() + overhang + 1e-8 ||
+        rect.width() > MaxImageSide + 1e-8 || rect.height() > MaxImageSide + 1e-8)
         fail(tr("嵌入图片的格式、位置或大小无效。"));
     return rect;
 }
 
 QSize embeddedSize(const QJsonObject &value) {
     const QSize size(integer(value["naturalWidth"]), integer(value["naturalHeight"]));
-    if (size.isEmpty() || size.width() > MaxEmbeddedSide || size.height() > MaxEmbeddedSide ||
-        qint64(size.width()) * size.height() > MaxEmbeddedPixels)
+    if (size.isEmpty() || size.width() > MaxImageSide || size.height() > MaxImageSide ||
+        qint64(size.width()) * size.height() > MaxPixels)
         fail(tr("嵌入图片的格式、位置或大小无效。"));
     return size;
+}
+
+double normalizeRotation(double angle) {
+    const double rounded = std::floor(std::fmod(angle, 360.0) * 100 + 0.5) / 100;
+    return rounded > 180 ? rounded - 360 : rounded <= -180 ? rounded + 360 : rounded;
+}
+
+double embeddedRotation(const QJsonValue &value) {
+    if (value.isUndefined()) return 0;
+    const double angle = value.toDouble();
+    if (!value.isDouble() || !std::isfinite(angle) || angle <= -180 || angle > 180)
+        fail(tr("嵌入图片的格式、位置或大小无效。"));
+    return normalizeRotation(angle);
 }
 
 void validateEmbeddedIdentity(const QJsonObject &value, QSet<QString> &ids) {
@@ -1373,6 +1386,7 @@ QJsonObject embeddedMetadata(const EmbeddedImage &layer) {
                       {"naturalWidth", layer.image.width()}, {"naturalHeight", layer.image.height()},
                       {"rect", floatingRectJson(layer.rect)}};
     if (!layer.sourcePath.isEmpty()) value.insert("sourcePath", layer.sourcePath);
+    if (const double rotation = normalizeRotation(layer.rotation); rotation != 0) value.insert("rotation", rotation);
     return value;
 }
 
@@ -1394,18 +1408,18 @@ void validateEmbeddedFeedback(const QJsonValue &value, QSize canvas) {
     if (canvas.isEmpty() || layers.isEmpty() || layers.size() > MaxEmbeddedImages)
         fail(tr("嵌入图片的格式、位置或大小无效。"));
     QSet<QString> ids;
-    qint64 pixels = 0;
     for (const auto &item : layers) {
         const auto layer = item.toObject();
         QStringList fields{"id", "name", "naturalWidth", "naturalHeight", "rect", "relativeRect"};
         if (layer.contains("sourcePath")) fields.append("sourcePath");
+        if (layer.contains("rotation")) fields.append("rotation");
         exactKeys(layer, fields);
         validateEmbeddedIdentity(layer, ids);
-        const auto size = embeddedSize(layer);
-        pixels += qint64(size.width()) * size.height();
-        const auto rect = embeddedRect(layer["rect"], canvas);
-        const auto relative = embeddedRect(layer["relativeRect"], QSizeF(1, 1));
-        if (pixels > MaxEmbeddedTotalPixels || std::abs(rect.left() / canvas.width() - relative.left()) > 1e-8 ||
+        embeddedSize(layer);
+        embeddedRotation(layer["rotation"]);
+        const auto rect = embeddedRect(layer["rect"], canvas, true);
+        const auto relative = floatingJsonRect(layer["relativeRect"].toObject());
+        if (std::abs(rect.left() / canvas.width() - relative.left()) > 1e-8 ||
             std::abs(rect.right() / canvas.width() - relative.right()) > 1e-8 ||
             std::abs(rect.top() / canvas.height() - relative.top()) > 1e-8 ||
             std::abs(rect.bottom() / canvas.height() - relative.bottom()) > 1e-8)
@@ -1419,8 +1433,8 @@ QJsonArray embeddedImagesForProject(const Document &doc) {
     for (const auto &layer : doc.embeddedImages) {
         auto value = embeddedMetadata(layer);
         if (!layer.sourceRect.isNull()) value.insert("sourceRect", floatingRectJson(layer.sourceRect));
-        value.insert("mimeType", "image/png");
-        value.insert("dataUrl", EmbeddedPngPrefix + QString::fromLatin1(layer.png.toBase64()));
+        value.insert("mimeType", layer.mimeType);
+        value.insert("dataUrl", "data:" + layer.mimeType + ";base64," + QString::fromLatin1(layer.bytes.toBase64()));
         result.append(value);
     }
     return result;
@@ -1433,36 +1447,26 @@ QVector<EmbeddedImage> readEmbeddedImages(const QJsonValue &value, QSize canvas)
         fail(tr("嵌入图片的格式、位置或大小无效。"));
     QSet<QString> ids;
     QVector<EmbeddedImage> result;
-    qint64 totalBytes = 0, totalPixels = 0;
+    qint64 totalBytes = 0;
     for (const auto &item : layers) {
         const auto layer = item.toObject();
         QStringList fields{"id", "name", "naturalWidth", "naturalHeight", "rect", "mimeType", "dataUrl"};
-        for (const auto &field : {"sourcePath", "sourceRect"}) if (layer.contains(field)) fields.append(field);
+        for (const auto &field : {"sourcePath", "sourceRect", "rotation"}) if (layer.contains(field)) fields.append(field);
         exactKeys(layer, fields);
         validateEmbeddedIdentity(layer, ids);
         const auto size = embeddedSize(layer);
-        totalPixels += qint64(size.width()) * size.height();
+        const auto mime = layer["mimeType"].toString();
         const auto data = layer["dataUrl"].toString();
-        const auto encodedLength = data.size() - EmbeddedPngPrefix.size();
-        if (totalPixels > MaxEmbeddedTotalPixels || layer["mimeType"] != "image/png" ||
-            !data.startsWith(EmbeddedPngPrefix) || encodedLength <= 0 || encodedLength % 4 ||
-            encodedLength > (MaxEmbeddedImageBytes + 2) / 3 * 4)
-            fail(tr("嵌入图片的格式、位置或大小无效。"));
-        auto decoded = QByteArray::fromBase64Encoding(data.mid(EmbeddedPngPrefix.size()).toLatin1(),
-                                                       QByteArray::AbortOnBase64DecodingErrors);
-        totalBytes += decoded.decoded.size();
-        if (!decoded || totalBytes > MaxEmbeddedTotalBytes || decoded.decoded.size() > MaxEmbeddedImageBytes)
-            fail(tr("嵌入图片的格式、位置或大小无效。"));
-        QBuffer buffer(&decoded.decoded);
-        buffer.open(QIODevice::ReadOnly);
-        QImageReader reader(&buffer, "PNG");
-        const auto rect = embeddedRect(layer["rect"], canvas);
+        totalBytes += data.size();
+        validateProjectStorageSize(totalBytes);
+        if (mime.isEmpty()) fail(tr("嵌入图片的格式、位置或大小无效。"));
+        const auto rect = embeddedRect(layer["rect"], canvas, true);
         const auto sourceRect = layer.contains("sourceRect") ? embeddedRect(layer["sourceRect"], size) : QRectF{};
-        if (reader.size() != size) fail(tr("嵌入图片的格式、位置或大小无效。"));
-        auto image = reader.read();
-        if (image.size() != size) fail(tr("嵌入图片的格式、位置或大小无效。"));
+        const auto rotation = embeddedRotation(layer["rotation"]);
+        auto bytes = embeddedFeedbackBytes(data, mime);
+        auto image = decodeFeedbackBytes(bytes, mime, size);
         result.append({layer["id"].toString(), layer["name"].toString(), layer["sourcePath"].toString(),
-                       rect, sourceRect, std::move(image), std::move(decoded.decoded)});
+                       rect, sourceRect, std::move(image), mime, std::move(bytes), rotation});
     }
     return result;
 }
@@ -1472,9 +1476,18 @@ QImage renderDocumentResult(const Document &doc) {
     if (!doc.embeddedImages.isEmpty()) {
         QPainter painter(&result);
         painter.setRenderHint(QPainter::SmoothPixmapTransform);
-        for (const auto &layer : doc.embeddedImages)
+        for (const auto &layer : doc.embeddedImages) {
+            painter.save();
+            if (layer.rotation != 0) {
+                const auto center = layer.rect.center();
+                painter.translate(center);
+                painter.rotate(layer.rotation);
+                painter.translate(-center);
+            }
             painter.drawImage(layer.rect, layer.image,
                               layer.sourceRect.isNull() ? QRectF(layer.image.rect()) : layer.sourceRect);
+            painter.restore();
+        }
     }
     return result;
 }
@@ -1758,14 +1771,16 @@ static QString feedbackImageMime(const QByteArray &bytes) {
     fail(tr("不支持这个原图编码"));
     return {};
 }
-static QImage decodeFeedbackBytes(const QByteArray &bytes) {
+static QImage decodeFeedbackBytes(const QByteArray &bytes, const QString &expectedMime, QSize expectedSize) {
     if (bytes.size() <= 0 || bytes.size() > MaxImageFileBytes) fail(tr("原图不能超过 48 MiB"));
-    feedbackImageMime(bytes);
+    const auto mime = feedbackImageMime(bytes);
+    if (!expectedMime.isEmpty() && mime != expectedMime) fail(tr("嵌入图片的格式、位置或大小无效。"));
     QBuffer buffer; buffer.setData(bytes); buffer.open(QIODevice::ReadOnly);
-    QImageReader reader(&buffer); reader.setAutoTransform(false);
+    QImageReader reader(&buffer, mime.mid(6).toLatin1()); reader.setAutoTransform(false);
     const QSize size = reader.size();
-    if (!size.isValid() || size.width() > 32767 || size.height() > 32767 || qint64(size.width()) * size.height() > MaxPixels)
+    if (size.isEmpty() || size.width() > MaxImageSide || size.height() > MaxImageSide || qint64(size.width()) * size.height() > MaxPixels)
         fail(tr("原图尺寸超出限制"));
+    if (expectedSize.isValid() && size != expectedSize) fail(tr("嵌入图片的格式、位置或大小无效。"));
     const QImage image = reader.read();
     if (image.isNull() || image.size() != size) fail(tr("无法读取反馈原图"));
     return image;

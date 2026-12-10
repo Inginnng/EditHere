@@ -40,12 +40,13 @@ export interface PixelPoint {
 export interface EmbeddedImage {
   id: string;
   name: string;
-  mimeType: 'image/png';
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif' | 'image/bmp';
   naturalWidth: number;
   naturalHeight: number;
   rect: PixelRect;
   sourceRect?: PixelRect;
   sourcePath?: string;
+  rotation?: number;
   dataUrl: string;
 }
 
@@ -97,6 +98,7 @@ export interface GalleryPage {
   height: number;
   sceneId?: 'home' | 'inventory' | 'settings';
   imageUrl?: string;
+  imageBytes?: number;
   isVideo?: boolean;
   favorite?: boolean;
   blocks: ExplodeBlock[];

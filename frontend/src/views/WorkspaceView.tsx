@@ -3,8 +3,8 @@ import type { WorkspaceExportAction } from '../bridge/types';
 import { createPortal } from 'react-dom';
 import { useI18n } from '../i18n';
 import { canHandleShortcut, createShortcutMatcher, TEXT_INPUT_SELECTOR } from '../utils/shortcuts';
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
-import embeddedImages from '../../../shared/embedded-images.mjs';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject } from 'react';
+import embeddedImages, { type EmbedErrorCode } from '../../../shared/embedded-images.mjs';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import * as Tabs from '@radix-ui/react-tabs';
@@ -121,11 +121,25 @@ interface EmbeddedDrag {
   pageId: string;
   pointerId: number;
   image: EmbeddedImage;
-  handle?: ResizeHandle;
+  handle?: ResizeHandle | 'rotate';
+  point: PixelPoint;
   clientX: number;
   clientY: number;
   scaleX: number;
   scaleY: number;
+}
+
+function EmbeddedGif({ image, style }: { image: EmbeddedImage; style: CSSProperties }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    let active = true;
+    void embeddedImages.bitmap(image).then((bitmap) => {
+      if (active) ref.current?.getContext('2d')?.drawImage(bitmap, 0, 0);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [image]);
+  return <canvas ref={ref} width={image.naturalWidth} height={image.naturalHeight} style={style}
+    role="img" aria-label={image.name} />;
 }
 
 function clampZoom(zoom: number) {
@@ -301,8 +315,8 @@ function restoreCanvasStates(current: GalleryPage[], snapshot: GalleryPage[]) {
   return current.map((page) => {
     const saved = byId.get(page.id);
     if (!saved) return page;
-    const { width, height, imageUrl, sceneId, blocks, annotations, mosaics, brushStrokes, embeddedImages } = saved;
-    return { ...page, width, height, imageUrl, sceneId, blocks, annotations, mosaics, brushStrokes, embeddedImages };
+    const { width, height, imageUrl, imageBytes, sceneId, blocks, annotations, mosaics, brushStrokes, embeddedImages } = saved;
+    return { ...page, width, height, imageUrl, imageBytes, sceneId, blocks, annotations, mosaics, brushStrokes, embeddedImages };
   });
 }
 
@@ -391,7 +405,7 @@ export default function WorkspaceView({
   };
   const activePage = pages.find((p) => p.id === activePageId) ?? pages[0];
   const [selectedEmbed, setSelectedEmbed] = useState<{ pageId: string; id: string } | null>(null);
-  const [embedPreview, setEmbedPreview] = useState<PixelRect | null>(null);
+  const [embedPreview, setEmbedPreview] = useState<EmbeddedImage | null>(null);
   const embedDragRef = useRef<EmbeddedDrag | null>(null);
   const selectedImage = selectedEmbed?.pageId === activePage?.id
     ? activePage?.embeddedImages?.find(({ id }) => id === selectedEmbed?.id) : undefined;
@@ -886,22 +900,29 @@ export default function WorkspaceView({
     return true;
   };
 
-  const embeddedDragRect = (drag: EmbeddedDrag, event: React.PointerEvent) => {
+  const previewEmbeddedDrag = (drag: EmbeddedDrag, event: React.PointerEvent) => {
     const dx = (event.clientX - drag.clientX) * drag.scaleX;
     const dy = (event.clientY - drag.clientY) * drag.scaleY;
-    return drag.handle ? embeddedImages.resize(drag.image, drag.handle, dx, dy, activePage, event.shiftKey) :
+    if (drag.handle === 'rotate') {
+      const rotation = embeddedImages.dragRotation(drag.image, drag.point,
+        { x: drag.point.x + dx, y: drag.point.y + dy }, event.shiftKey);
+      return { ...drag.image, rotation };
+    }
+    const rect = drag.handle ? embeddedImages.resize(drag.image, drag.handle, dx, dy, activePage, event.shiftKey) :
       embeddedImages.move(drag.image.rect, dx, dy, activePage);
+    return { ...drag.image, rect };
   };
 
   const startEmbeddedDrag = (event: React.PointerEvent<HTMLDivElement>, point: PixelPoint) => {
-    const handle = (event.target as HTMLElement).dataset.embedHandle as ResizeHandle | undefined;
+    const handle = (event.target as HTMLElement).dataset.embedHandle as EmbeddedDrag['handle'];
     const image = handle ? selectedImage :
-      activePage.embeddedImages?.slice().reverse().find((item) => embeddedImages.contains(item.rect, point));
+      activePage.embeddedImages?.slice().reverse().find((item) => embeddedImages.contains(item, point));
     if (!image || isCropLocked(activePage.id)) return false;
     const bounds = event.currentTarget.getBoundingClientRect();
-    embedDragRef.current = { pageId: activePage.id, pointerId: event.pointerId, image, handle,
-      clientX: event.clientX, clientY: event.clientY, scaleX: activePage.width / bounds.width,
-      scaleY: activePage.height / bounds.height };
+    const scaleX = activePage.width / bounds.width, scaleY = activePage.height / bounds.height;
+    embedDragRef.current = { pageId: activePage.id, pointerId: event.pointerId, image, handle, scaleX, scaleY,
+      point: { x: (event.clientX - bounds.left) * scaleX, y: (event.clientY - bounds.top) * scaleY },
+      clientX: event.clientX, clientY: event.clientY };
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     setSelectedMosaicId(null);
@@ -931,11 +952,13 @@ export default function WorkspaceView({
       canvas,
       embed: (files, event) => {
         const point = clientToPixel(event.clientX, event.clientY);
+        const originalLength = activePage.imageUrl?.startsWith('data:') ? activePage.imageUrl.length :
+          Math.ceil((activePage.imageBytes ?? 0) / 3) * 4;
         const paths = isDesktopWebView() && window.chrome?.webview?.postMessageWithAdditionalObjects
           ? desktopRpc<{ paths: string[] }>('image.resolveDropPaths', {}, 1500, files)
             .then(({ paths }) => paths).catch((): string[] => [])
           : Promise.resolve<string[]>([]);
-        void Promise.all([embeddedImages.readFiles(files, activePage.embeddedImages), paths]).then(([images, sourcePaths]) => {
+        void Promise.all([embeddedImages.readFiles(files, activePage.embeddedImages, originalLength), paths]).then(([images, sourcePaths]) => {
           if (!canvas.isConnected || generation !== getWorkspaceGeneration() || isCropLocked(activePage.id)) return;
           let added = false;
           commitPages((prev) => prev.map((page) => {
@@ -947,7 +970,7 @@ export default function WorkspaceView({
               ...(sourcePaths[i] ? { sourcePath: sourcePaths[i] } : {}),
             }));
             const next = [...(page.embeddedImages ?? []), ...placed];
-            embeddedImages.checkBudget(next);
+            embeddedImages.checkBudget(next, originalLength);
             added = true;
             return { ...page, embeddedImages: next };
           }));
@@ -955,7 +978,7 @@ export default function WorkspaceView({
             selectTool('select');
             setSelectedEmbed({ pageId: activePage.id, id: images.at(-1)!.id });
           }
-        }).catch(() => onToast(t('workspace.couldNotEmbedImages')));
+        }).catch((error: { code?: EmbedErrorCode }) => onToast(t(`workspace.embedError.${error.code ?? 'decode_failed'}`)));
       },
     };
     embeddedDropRef.current = target;
@@ -1821,7 +1844,7 @@ export default function WorkspaceView({
     if (!activePage || panDragRef.current) return;
     const embed = embedDragRef.current;
     if (embed?.pointerId === event.pointerId) {
-      if (embed.pageId === activePage.id) setEmbedPreview(embeddedDragRect(embed, event));
+      if (embed.pageId === activePage.id) setEmbedPreview(previewEmbeddedDrag(embed, event));
       return;
     }
     const pt = clientToPixel(event.clientX, event.clientY);
@@ -1875,10 +1898,10 @@ export default function WorkspaceView({
     if (embed?.pointerId === event.pointerId) {
       cancelEmbeddedDrag(event.pointerId);
       if (embed.pageId !== activePage?.id || isCropLocked(embed.pageId)) return;
-      const rect = embeddedDragRect(embed, event);
-      if (!sameRect(rect, embed.image.rect)) {
+      const updated = previewEmbeddedDrag(embed, event);
+      if (!sameRect(updated.rect, embed.image.rect) || (updated.rotation ?? 0) !== (embed.image.rotation ?? 0)) {
         commitPages((prev) => prev.map((page) => page.id !== embed.pageId ? page : {
-          ...page, embeddedImages: page.embeddedImages?.map((image) => image.id === embed.image.id ? { ...image, rect } : image),
+          ...page, embeddedImages: page.embeddedImages?.map((image) => image.id === embed.image.id ? updated : image),
         }));
       }
       return;
@@ -2708,6 +2731,8 @@ export default function WorkspaceView({
   const hasTransformedBlocks = Boolean(activePage?.blocks.some(isBlockTransformed));
   const orderedGalleryPages = pages.map((page, originalIndex) => ({ page, originalIndex }));
   const handleScale = 100 / zoom;
+  const selectedLayer = embedPreview ?? selectedImage;
+  const rotatingLayer = embedDragRef.current?.handle === 'rotate';
   const nwBadgeOffset = (number: number) => {
     const width = inspectorOpen ? 22 : 28;
     const digitWidth = inspectorOpen ? 7 : 8;
@@ -2863,19 +2888,26 @@ export default function WorkspaceView({
                   height={activePage.height}
                 />
 
-                {activePage.embeddedImages?.map((image) => {
-                  const rect = selectedImage === image ? embedPreview ?? image.rect : image.rect;
-                  const source = embeddedImages.sourceRect(image);
-                  const scaleX = 100 / (source.x2 - source.x1), scaleY = 100 / (source.y2 - source.y1);
-                  return (
-                    <div key={image.id} className="artboard-embedded-image" style={rectStyle(rect)}>
-                      <img src={image.dataUrl} alt={image.name} draggable={false} style={{
+                {!!activePage.embeddedImages?.length && (
+                  <div className="artboard-embedded-layer">
+                    {activePage.embeddedImages.map((image) => {
+                      const layer = selectedImage === image ? selectedLayer ?? image : image;
+                      const source = embeddedImages.sourceRect(image);
+                      const scaleX = 100 / (source.x2 - source.x1), scaleY = 100 / (source.y2 - source.y1);
+                      const mediaStyle = {
                         left: `${-source.x1 * scaleX}%`, top: `${-source.y1 * scaleY}%`,
                         width: `${image.naturalWidth * scaleX}%`, height: `${image.naturalHeight * scaleY}%`,
-                      }} />
-                    </div>
-                  );
-                })}
+                      };
+                      return (
+                        <div key={image.id} className="artboard-embedded-image"
+                          style={{ ...rectStyle(layer.rect), transform: `rotate(${layer.rotation ?? 0}deg)` }}>
+                          {image.mimeType === 'image/gif' ? <EmbeddedGif image={image} style={mediaStyle} /> :
+                            <img src={image.dataUrl} alt={image.name} draggable={false} style={mediaStyle} />}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {/* Freehand Vector Brush Layer */}
                 {activeStroke && (
@@ -3135,13 +3167,20 @@ export default function WorkspaceView({
                   );
                 })}
 
-                {tool === 'select' && selectedImage && (
-                  <div className="embedded-image-outline artboard-embedded-outline"
-                    style={rectStyle(embedPreview ?? selectedImage.rect)} aria-hidden="true">
+                {tool === 'select' && selectedLayer && (
+                  <div className={`embedded-image-outline artboard-embedded-outline${rotatingLayer ? ' is-rotating' : ''}`}
+                    style={{
+                      ...rectStyle(selectedLayer.rect), transform: `rotate(${selectedLayer.rotation ?? 0}deg)`,
+                      '--embed-handle-scale': handleScale, '--embed-angle': `${selectedLayer.rotation ?? 0}deg`,
+                    } as CSSProperties} aria-hidden="true">
                     {embeddedImages.handles.map((handle) => (
                       <span key={handle} className="embedded-image-handle" data-embed-handle={handle}
-                        style={{ width: 9 * handleScale, height: 9 * handleScale }} />
+                        style={{ width: 9 * handleScale, height: 9 * handleScale,
+                          cursor: embeddedImages.resizeCursor(handle, selectedLayer.rotation) }} />
                     ))}
+                    <span className="embedded-image-rotate" data-embed-handle="rotate">
+                      {rotatingLayer && <span className="embedded-image-angle">{selectedLayer.rotation ?? 0}°</span>}
+                    </span>
                   </div>
                 )}
 

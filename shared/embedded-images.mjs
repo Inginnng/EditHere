@@ -1,7 +1,10 @@
-const MiB = 1024 * 1024;
-const limits = { count: 32, bytes: 8 * MiB, totalBytes: 24 * MiB, side: 4096, pixels: 8000000, totalPixels: 24000000 };
-const pngPrefix = 'data:image/png;base64,';
+import '../web/src/image-format.js';
+
+const imageFormat = globalThis.EditHereImage;
+const { limits, validSize, mimeOf, headerDimensions } = imageFormat;
+const maxImages = 32;
 const handles = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
+const resizeCursors = ['nwse-resize', 'ns-resize', 'nesw-resize', 'ew-resize'];
 const clamp = (n, min, max) => Math.min(Math.max(n, min), max);
 const widthOf = (r) => r.x2 - r.x1;
 const heightOf = (r) => r.y2 - r.y1;
@@ -9,8 +12,38 @@ const boundedRect = (x, y, w, h, bounds) => {
   const x1 = clamp(x, 0, bounds.width - w), y1 = clamp(y, 0, bounds.height - h);
   return { x1, y1, x2: Math.min(bounds.width, x1 + w), y2: Math.min(bounds.height, y1 + h) };
 };
-const contains = (r, p) => p.x >= r.x1 && p.x <= r.x2 && p.y >= r.y1 && p.y <= r.y2;
-const move = (r, dx, dy, bounds) => boundedRect(r.x1 + dx, r.y1 + dy, widthOf(r), heightOf(r), bounds);
+const center = (r) => ({ x: (r.x1 + r.x2) / 2, y: (r.y1 + r.y2) / 2 });
+const radians = (angle = 0) => angle * Math.PI / 180;
+const rotate = (x, y, angle) => {
+  const t = radians(angle);
+  return { x: x * Math.cos(t) - y * Math.sin(t), y: x * Math.sin(t) + y * Math.cos(t) };
+};
+function normalizeRotation(angle = 0) {
+  const rounded = Math.round((angle % 360) * 100) / 100;
+  return (rounded > 180 ? rounded - 360 : rounded <= -180 ? rounded + 360 : rounded) || 0;
+}
+function dragRotation(image, start, current, snap) {
+  const c = center(image.rect);
+  if ((current.x === c.x && current.y === c.y) || (current.x === start.x && current.y === start.y)) return image.rotation;
+  const angle = (p) => Math.atan2(p.y - c.y, p.x - c.x);
+  const degrees = (image.rotation ?? 0) + (angle(current) - angle(start)) * 180 / Math.PI;
+  return normalizeRotation(snap ? Math.round(degrees / 15) * 15 : degrees) || undefined;
+}
+function resizeCursor(handle, angle = 0) {
+  return resizeCursors[(handles.indexOf(handle) + Math.round(angle / 45) + 4) % 4];
+}
+function contains(image, point) {
+  const r = image.rect, c = center(r);
+  const p = rotate(point.x - c.x, point.y - c.y, -(image.rotation ?? 0));
+  return Math.abs(p.x) <= widthOf(r) / 2 && Math.abs(p.y) <= heightOf(r) / 2;
+}
+function move(r, dx, dy, bounds) {
+  if (!dx && !dy) return r;
+  const w = widthOf(r), h = heightOf(r);
+  const x = clamp(r.x1 + dx, Math.min(0, bounds.width - w, r.x1), Math.max(0, bounds.width - w, r.x1));
+  const y = clamp(r.y1 + dy, Math.min(0, bounds.height - h, r.y1), Math.max(0, bounds.height - h, r.y1));
+  return { x1: x, y1: y, x2: x + w, y2: y + h };
+}
 
 function placements(images, point, bounds) {
   const sizes = images.map(({ naturalWidth, naturalHeight }) => {
@@ -30,6 +63,52 @@ function resize(image, handle, dx, dy, bounds, preserveRatio) {
   const r = image.rect;
   const x = handle.includes('w') ? -1 : handle.includes('e') ? 1 : 0;
   const y = handle.includes('n') ? -1 : handle.includes('s') ? 1 : 0;
+  if (!dx && !dy) return r;
+  if (image.rotation || r.x1 < 0 || r.y1 < 0 || r.x2 > bounds.width || r.y2 > bounds.height) {
+    const angle = image.rotation ?? 0, c = center(r), originalW = widthOf(r), originalH = heightOf(r);
+    const local = rotate(dx, dy, -angle);
+    const horizontal = rotate(x / 2, 0, angle), vertical = rotate(0, y / 2, angle);
+    const anchorX = c.x - horizontal.x * originalW - vertical.x * originalH;
+    const anchorY = c.y - horizontal.y * originalW - vertical.y * originalH;
+    const ratio = image.naturalWidth / image.naturalHeight;
+    const minW = Math.min(1, originalW), minH = Math.min(1, originalH);
+    let w = clamp(originalW + x * local.x, minW, limits.side);
+    let h = clamp(originalH + y * local.y, minH, limits.side);
+    // Each edge is linear in the local width and height about the fixed anchor.
+    const edges = [
+      [anchorX - Math.min(0, r.x1), horizontal.x - .5, vertical.x],
+      [Math.max(bounds.width, r.x2) - anchorX, -horizontal.x - .5, -vertical.x],
+      [anchorY - Math.min(0, r.y1), horizontal.y, vertical.y - .5],
+      [Math.max(bounds.height, r.y2) - anchorY, -horizontal.y, -vertical.y - .5],
+    ];
+    if (preserveRatio) {
+      let min = Math.max(minW, minH * ratio), max = Math.min(limits.side, limits.side * ratio);
+      for (const [origin, dw, dh] of edges) {
+        const slope = dw + dh / ratio;
+        if (slope > 1e-12) min = Math.max(min, -origin / slope);
+        else if (slope < -1e-12) max = Math.min(max, -origin / slope);
+        else if (origin < -1e-8) return r;
+      }
+      if (max < min) return r;
+      const proposed = x && (!y || Math.abs(local.x) >= Math.abs(local.y * ratio)) ? w : h * ratio;
+      w = clamp(proposed, min, max);
+      h = w / ratio;
+    } else {
+      let fraction = 1;
+      for (const [origin, dw, dh] of edges) {
+        const end = origin + dw * w + dh * h;
+        if (end < -1e-8) {
+          const start = Math.max(0, origin + dw * originalW + dh * originalH);
+          fraction = Math.min(fraction, start / (start - end));
+        }
+      }
+      w = originalW + (w - originalW) * fraction;
+      h = originalH + (h - originalH) * fraction;
+    }
+    const cx = anchorX + horizontal.x * w + vertical.x * h;
+    const cy = anchorY + horizontal.y * w + vertical.y * h;
+    return { x1: cx - w / 2, y1: cy - h / 2, x2: cx + w / 2, y2: cy + h / 2 };
+  }
   const anchorX = x < 0 ? r.x2 : x > 0 ? r.x1 : (r.x1 + r.x2) / 2;
   const anchorY = y < 0 ? r.y2 : y > 0 ? r.y1 : (r.y1 + r.y2) / 2;
   const maxW = x < 0 ? anchorX : x > 0 ? bounds.width - anchorX : 2 * Math.min(anchorX, bounds.width - anchorX);
@@ -48,6 +127,13 @@ function resize(image, handle, dx, dy, bounds, preserveRatio) {
 
 function cropImage(image, crop) {
   const r = image.rect;
+  if (image.rotation) {
+    const c = center(r), w = widthOf(r) / 2, h = heightOf(r) / 2;
+    const a = rotate(w, h, image.rotation), b = rotate(w, -h, image.rotation);
+    const dx = Math.max(Math.abs(a.x), Math.abs(b.x)), dy = Math.max(Math.abs(a.y), Math.abs(b.y));
+    if (c.x + dx <= crop.x1 || c.x - dx >= crop.x2 || c.y + dy <= crop.y1 || c.y - dy >= crop.y2) return [];
+    return [{ ...image, rect: { x1: r.x1 - crop.x1, y1: r.y1 - crop.y1, x2: r.x2 - crop.x1, y2: r.y2 - crop.y1 } }];
+  }
   const x1 = Math.max(r.x1, crop.x1), y1 = Math.max(r.y1, crop.y1);
   const x2 = Math.min(r.x2, crop.x2), y2 = Math.min(r.y2, crop.y2);
   if (x2 <= x1 || y2 <= y1) return [];
@@ -68,39 +154,57 @@ function sourceRect(image) {
 
 function draw(ctx, image, bitmap) {
   const s = sourceRect(image), r = image.rect;
+  if (image.rotation) {
+    const c = center(r);
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    ctx.rotate(radians(image.rotation));
+    ctx.translate(-c.x, -c.y);
+  }
   ctx.drawImage(bitmap, s.x1, s.y1, widthOf(s), heightOf(s), r.x1, r.y1, widthOf(r), heightOf(r));
+  if (image.rotation) ctx.restore();
 }
 
 const looksLikeImage = (file) => !file.type.startsWith('video/') &&
   !/\.(?:edithere|edithere-web|json|zip|mp4|mov|mkv|webm|avi|m4v|wmv|mpg|mpeg|og[gv]|ts|mts|m2ts)$/i.test(file.name) &&
   (/^image\//i.test(file.type) || /\.(?:png|jpe?g|webp|gif|bmp|avif|ico|svg|tiff?|heic|heif)$/i.test(file.name));
-const validSize = (w, h) => Number.isInteger(w) && Number.isInteger(h) && w > 0 && h > 0 &&
-  w <= limits.side && h <= limits.side && w * h <= limits.pixels;
-const pngBytes = (url) => (url.length - pngPrefix.length) / 4 * 3 -
-  (url.endsWith('==') ? 2 : url.endsWith('=') ? 1 : 0);
+function imageError(code) {
+  return Object.assign(new Error(code), { code });
+}
 
-function checkBudget(images) {
-  if (images.length > limits.count ||
-      images.reduce((sum, image) => sum + pngBytes(image.dataUrl), 0) > limits.totalBytes ||
-      images.reduce((sum, image) => sum + image.naturalWidth * image.naturalHeight, 0) > limits.totalPixels) {
-    throw new Error('Embedded image limit exceeded.');
+function checkBudget(images, originalLength = 0) {
+  if (images.length > maxImages) throw imageError('too_many_images');
+  if (images.reduce((sum, image) => sum + image.dataUrl.length, originalLength) > limits.projectBytes) {
+    throw imageError('budget_exceeded');
   }
 }
 
 const bitmaps = new Map();
-async function bitmap(image) {
+async function decodeImage(src) {
+  const element = new Image();
+  element.src = src;
+  await element.decode();
+  return element;
+}
+
+async function decodeBitmap(image) {
+  const result = image.mimeType === 'image/gif'
+    ? await createImageBitmap(new Blob([imageFormat.dataBytes(image.dataUrl, limits.bytes).bytes], { type: image.mimeType }))
+    : await decodeImage(image.dataUrl);
+  if ((result.naturalWidth ?? result.width) !== image.naturalWidth ||
+      (result.naturalHeight ?? result.height) !== image.naturalHeight) {
+    result.close?.();
+    throw imageError('decode_failed');
+  }
+  return result;
+}
+
+function bitmap(image) {
   let pending = bitmaps.get(image.dataUrl);
   if (!pending) {
-    const element = new Image();
-    element.src = image.dataUrl;
-    pending = element.decode().then(() => {
-      if (element.naturalWidth !== image.naturalWidth || element.naturalHeight !== image.naturalHeight) {
-        throw new Error('Embedded image dimensions differ.');
-      }
-      return element;
-    }).catch(error => {
+    pending = decodeBitmap(image).catch(() => {
       bitmaps.delete(image.dataUrl);
-      throw error;
+      throw imageError('decode_failed');
     });
   }
   bitmaps.delete(image.dataUrl);
@@ -109,44 +213,110 @@ async function bitmap(image) {
   return pending;
 }
 
-async function readFiles(files, existing = []) {
-  if (files.length + existing.length > limits.count || files.some(file => file.size > limits.bytes) ||
-      files.reduce((sum, file) => sum + file.size, 0) > limits.totalBytes) throw new Error('Embedded image limit exceeded.');
+function fittedSize(width, height, desiredScale = 1) {
+  const scale = Math.min(desiredScale, limits.side / Math.max(width, height), Math.sqrt(limits.pixels / width / height));
+  let w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
+  if (w * h > limits.pixels) {
+    if (w >= h) w = Math.floor(limits.pixels / h);
+    else h = Math.floor(limits.pixels / w);
+  }
+  return [w, h];
+}
+
+async function svgRasterSource(file) {
+  const root = new DOMParser().parseFromString(await file.text(), 'image/svg+xml').documentElement;
+  if (root.localName !== 'svg' || root.namespaceURI !== 'http://www.w3.org/2000/svg') throw imageError('decode_failed');
+  const viewBox = root.getAttribute('viewBox')?.trim().split(/[\s,]+/).map(Number);
+  const units = { px: 1, pt: 96 / 72, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6 };
+  const viewport = ['width', 'height'].map(key => {
+    const value = root.style.getPropertyValue(key) || root.getAttribute(key);
+    const match = value?.trim().toLowerCase().match(/^(\d+(?:\.\d*)?|\.\d+)(px|pt|pc|in|cm|mm|q)?$/);
+    return match ? Number(match[1]) * units[match[2] ?? 'px'] : 0;
+  });
+  const hasViewBox = viewBox?.length === 4 && viewBox.every(Number.isFinite) && viewBox[2] > 0 && viewBox[3] > 0;
+  const [w, h] = viewport.every(Boolean) ? viewport : hasViewBox ? viewBox.slice(2) : viewport;
+  if (!w || !h) return new Blob([file], { type: 'image/svg+xml' });
+  const [width, height] = fittedSize(w, h, Math.max(1, 1024 / Math.max(w, h)));
+  if (!hasViewBox) root.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  root.setAttribute('width', String(width));
+  root.setAttribute('height', String(height));
+  if (root.style.width) root.style.setProperty('width', `${width}px`, 'important');
+  if (root.style.height) root.style.setProperty('height', `${height}px`, 'important');
+  return new Blob([new XMLSerializer().serializeToString(root)], { type: 'image/svg+xml' });
+}
+
+function encodeBlob(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reader.onabort = () => reject(imageError('decode_failed'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function readFiles(files, existing = [], originalLength = 0) {
+  if (files.length + existing.length > maxImages) throw imageError('too_many_images');
+  if (files.some(file => file.size > limits.bytes)) throw imageError('file_too_large');
   const result = [];
   for (const file of files) {
-    const url = URL.createObjectURL(file);
-    const element = new Image();
+    let url, firstFrame;
     try {
-      element.src = url;
-      await element.decode();
-      const { naturalWidth, naturalHeight } = element;
-      if (!validSize(naturalWidth, naturalHeight)) throw new Error('Embedded image dimensions exceed the limit.');
-      const canvas = document.createElement('canvas');
-      canvas.width = naturalWidth;
-      canvas.height = naturalHeight;
-      let dataUrl;
+      const bytes = new Uint8Array(await file.arrayBuffer()), mime = mimeOf(bytes);
+      const svg = !mime && (file.type === 'image/svg+xml' || /\.svg$/i.test(file.name));
+      const blob = svg ? await svgRasterSource(file) : mime && file.type !== mime ? new Blob([file], { type: mime }) : file;
+      const header = mime ? headerDimensions(bytes, mime) : null;
+      url = URL.createObjectURL(blob);
+      let element;
       try {
-        canvas.getContext('2d').drawImage(element, 0, 0);
-        dataUrl = canvas.toDataURL('image/png');
-      } finally {
-        canvas.width = canvas.height = 0;
+        element = await decodeImage(url);
+      } catch {
+        const supported = mime || svg || /\.(?:png|jpe?g|webp|gif|bmp|avif|ico)$/i.test(file.name) ||
+          /^image\/(?:png|jpeg|webp|gif|bmp|avif|x-icon|vnd\.microsoft\.icon)$/.test(file.type);
+        throw imageError(supported ? 'decode_failed' : 'unsupported_format');
       }
-      if (!dataUrl.startsWith(pngPrefix) || pngBytes(dataUrl) > limits.bytes) throw new Error('Embedded PNG exceeds the limit.');
+      const { naturalWidth: w, naturalHeight: h } = element;
+      if (!w || !h) throw imageError('decode_failed');
+      const unchanged = header && validSize(w, h) && header.width === w && header.height === h &&
+        (header.orientation ?? 1) === 1;
+      let blobToStore = blob, naturalWidth = w, naturalHeight = h;
+      if (!unchanged) {
+        const canvas = document.createElement('canvas');
+        [naturalWidth, naturalHeight] = fittedSize(w, h);
+        canvas.width = naturalWidth;
+        canvas.height = naturalHeight;
+        const outputType = mime === 'image/jpeg' ? mime : 'image/png';
+        try {
+          if (mime === 'image/gif') firstFrame = await createImageBitmap(blob);
+          const ctx = canvas.getContext('2d');
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(firstFrame ?? element, 0, 0, naturalWidth, naturalHeight);
+          blobToStore = await new Promise(resolve => canvas.toBlob(resolve, outputType, 0.92));
+          if (blobToStore?.type !== outputType) throw imageError('decode_failed');
+        } finally {
+          canvas.width = canvas.height = 0;
+        }
+      }
+      if (blobToStore.size > limits.bytes) throw imageError('file_too_large');
+      const dataUrl = await encodeBlob(blobToStore);
       const id = globalThis.crypto?.randomUUID?.() ?? `embedded-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      result.push({ id, name: file.name.trim().slice(0, 255) || 'Image', mimeType: 'image/png', naturalWidth, naturalHeight, dataUrl });
-      checkBudget([...existing, ...result]);
+      result.push({ id, name: file.name.trim().slice(0, 255) || 'Image', mimeType: blobToStore.type, naturalWidth, naturalHeight, dataUrl });
+      checkBudget([...existing, ...result], originalLength);
+    } catch (error) {
+      throw error.code && typeof error.code === 'string' ? error : imageError('decode_failed');
     } finally {
-      URL.revokeObjectURL(url);
+      firstFrame?.close();
+      if (url) URL.revokeObjectURL(url);
     }
   }
   return result;
 }
 
 function feedback(images, { width, height }) {
-  return images.map(({ id, name, naturalWidth, naturalHeight, rect, sourcePath }) => ({
+  return images.map(({ id, name, naturalWidth, naturalHeight, rect, sourcePath, rotation }) => ({
     id, name, naturalWidth, naturalHeight, rect,
     relativeRect: { x1: rect.x1 / width, y1: rect.y1 / height, x2: rect.x2 / width, y2: rect.y2 / height },
     ...(sourcePath ? { sourcePath } : {}),
+    ...(rotation ? { rotation } : {}),
   }));
 }
 
@@ -250,6 +420,6 @@ function watchDrop({ zone, labels, onEmbed, onOpen, emptyOverlay }) {
   };
 }
 
-const embeddedImages = { handles, placements, contains, move, resize, cropImage, sourceRect, draw,
+const embeddedImages = { handles, placements, contains, move, resize, resizeCursor, normalizeRotation, dragRotation, cropImage, sourceRect, draw,
   looksLikeImage, readFiles, bitmap, checkBudget, feedback, watchDrop };
 export default embeddedImages;
