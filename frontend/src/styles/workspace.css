@@ -326,8 +326,24 @@
   height: 100%;
   border-radius: var(--r-card);
   pointer-events: none;
-  z-index: 5;
+  z-index: 8;
   overflow: hidden;
+}
+
+.artboard-embedded-image {
+  position: absolute;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.artboard-embedded-image img {
+  position: absolute;
+  max-width: none;
+}
+
+.artboard-embedded-outline {
+  z-index: 8;
 }
 
 /* Interactive Crop Overlay */

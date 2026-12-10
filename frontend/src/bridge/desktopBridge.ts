@@ -87,7 +87,7 @@ export function postMessageWithAdditionalObjects(message: unknown, files: File[]
   const send = webview?.postMessageWithAdditionalObjects;
   if (!webview || typeof send !== 'function') return false;
   try {
-    send(message, files);
+    send.call(webview, message, files);
     return true;
   } catch (error) {
     console.error('[EditHere Bridge] postMessageWithAdditionalObjects error:', error);
@@ -98,7 +98,8 @@ export function postMessageWithAdditionalObjects(message: unknown, files: File[]
 export function desktopRpc<T = Record<string, unknown>>(
   method: string,
   params: Record<string, unknown> = {},
-  timeoutMs = 15000
+  timeoutMs = 15000,
+  files?: File[]
 ): Promise<T> {
   const webview = ensureListener();
   if (!webview) {
@@ -117,7 +118,12 @@ export function desktopRpc<T = Record<string, unknown>>(
 
     pending.set(id, { resolve, reject, timer });
     try {
-      webview.postMessage({ type: 'rpc', id, method, params });
+      const message = { type: 'rpc', id, method, params };
+      if (files) {
+        if (!postMessageWithAdditionalObjects(message, files)) throw new Error('File paths are unavailable.');
+      } else {
+        webview.postMessage(message);
+      }
     } catch (error) {
       pending.delete(id);
       clearTimeout(timer);

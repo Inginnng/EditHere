@@ -84,6 +84,10 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     const firstPage = { id: 'one', name: 'Fixture', routeHint: 'fixture.png',
       imageUrl, width: 960, height: 480, blocks: [], annotations: [] };
     const pages = [firstPage];
+    if (location.search === '?embedded-note') {
+      firstPage.annotations = [{ id: 'covering-note', kind: 'region', number: 1, text: 'Review the logo',
+        rect: { x1: 340, y1: 150, x2: 700, y2: 370 } }];
+    }
     if (location.search.startsWith('?explode-')) {
       ctx.fillStyle = '#2050c0';
       ctx.fillRect(100, 100, 100, 80);
@@ -180,6 +184,11 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
       addEventListener: (...args) => events.addEventListener(...args),
       removeEventListener: (...args) => events.removeEventListener(...args),
       postMessageWithAdditionalObjects: (message, files) => {
+        if (message.method === 'image.resolveDropPaths') {
+          queueMicrotask(() => send({ type: 'rpcResult', id: message.id, ok: true,
+            data: { paths: files.map((file) => 'C:/Fixtures/' + file.name) } }));
+          return;
+        }
         messages.push({ method: 'drop-files', params: { message, fileNames: files.map((file) => file.name) } });
       },
       postMessage: ({ id, method, params }) => {
@@ -981,6 +990,143 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     await page.waitForFunction(() => window.testMessages.some(({ method, params }) => method === 'image.updatePage' && params.layoutPage));
     await canvas.waitFor();
     assert.deepEqual(await sample(locations), visible);
+  });
+
+  await t.test('brush and highlighter strokes stay visible above committed strokes before pointerup', async (t) => {
+    const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => editor.close());
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url);
+    const board = editor.locator('.artboard');
+    await board.waitFor();
+    await editor.getByRole('button', { name: 'Brush', exact: true }).click();
+    const box = await board.boundingBox();
+    const x = box.x + box.width / 3, y = box.y + box.height / 3;
+    await editor.mouse.click(x, y);
+    const composite = board.locator('.artboard-composite');
+    await composite.waitFor();
+    const settings = editor.getByRole('region', { name: 'Brush Options' });
+    const brush = board.locator('.brush-svg-layer');
+    for (const [tool, opacity, offset] of [['Highlighter', '0.38', 20], ['Brush', '1', 40]]) {
+      await settings.getByRole('button', { name: tool, exact: true }).click();
+      await editor.mouse.move(x, y + offset);
+      await editor.mouse.down();
+      await brush.locator('path').waitFor();
+      assert.equal(await brush.locator('path').getAttribute('stroke-opacity'), opacity);
+      assert.match(await brush.locator('path').getAttribute('d'), /L/, 'single-point preview must have a visible cap');
+      await editor.mouse.move(x + 55, y + offset, { steps: 5 });
+      assert.match(await brush.locator('path').getAttribute('d'), /Q/);
+      const levels = await board.evaluate((element) => ['.brush-svg-layer', '.artboard-composite']
+        .map((selector) => Number(getComputedStyle(element.querySelector(selector)).zIndex)));
+      assert.ok(await composite.isVisible() && levels[0] > levels[1]);
+      await editor.mouse.up();
+      await brush.waitFor({ state: 'detached' });
+    }
+  });
+
+  await t.test('dropped images can be resized, exported, cropped and restored', async (t) => {
+    const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en', deviceScaleFactor: 2 });
+    t.after(() => editor.close());
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url + '?embedded-note');
+    const board = editor.locator('.artboard');
+    const images = board.locator('.artboard-embedded-image');
+    const outline = board.locator('.embedded-image-outline');
+    await board.waitFor();
+    const box = await board.boundingBox();
+    const drop = (type, { x = box.x + box.width / 2, y = box.y + box.height / 2, alt = false, name = 'logo.png' } = {}) =>
+      editor.evaluate(async ({ type, x, y, alt, name }) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 120; canvas.height = 60;
+        const context = canvas.getContext('2d');
+        context.fillStyle = '#14ba68'; context.fillRect(0, 0, 120, 60);
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve));
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([blob], name, { type: name.endsWith('.json') ? 'application/json' : 'image/png' }));
+        document.elementFromPoint(x, y).dispatchEvent(new DragEvent(type, {
+          bubbles: true, cancelable: true, clientX: x, clientY: y, altKey: alt, dataTransfer: transfer,
+        }));
+      }, { type, x, y, alt, name });
+    await drop('dragenter', { name: 'project.edithere-web.json' });
+    assert.equal(await editor.locator('.image-drop-overlay').count(), 0);
+    await drop('dragleave');
+    await drop('dragenter');
+    await editor.locator('.image-drop-embed.is-active').waitFor();
+    await editor.keyboard.press('Escape');
+    await editor.locator('.image-drop-overlay').waitFor({ state: 'detached' });
+    await drop('dragleave');
+    await drop('dragenter', { alt: true });
+    await editor.locator('.image-drop-top.is-active').waitFor();
+    await drop('dragover');
+    await editor.locator('.image-drop-embed.is-active').waitFor();
+    await drop('drop');
+    await images.waitFor();
+    assert.equal(await editor.locator('.gallery-thumb-btn').count(), 1);
+    assert.equal(await outline.locator('[data-embed-handle]').count(), 8);
+    await editor.mouse.click(box.x + box.width / 5, box.y + box.height / 4);
+    await outline.waitFor({ state: 'detached' });
+    await editor.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await outline.waitFor();
+    await editor.keyboard.press('Control+s');
+    await editor.waitForFunction(() => window.testMessages.some(({ method }) => method === 'file.saveProject'));
+    const saved = await editor.evaluate(() => window.testMessages.find(({ method }) => method === 'file.saveProject').params.payload.pages[0]);
+    assert.equal(saved.embeddedImages[0].sourcePath, 'C:/Fixtures/logo.png');
+    assert.equal(saved.redactedPngBase64, undefined);
+    const resize = async (handle, dx, dy, shift) => {
+      const corner = await outline.locator(`[data-embed-handle="${handle}"]`).boundingBox();
+      const x = corner.x + corner.width / 2, y = corner.y + corner.height / 2;
+      if (shift) await editor.keyboard.down('Shift');
+      await editor.mouse.move(x, y);
+      await editor.mouse.down();
+      await editor.mouse.move(x + dx, y + dy, { steps: 4 });
+      await editor.mouse.up();
+      if (shift) await editor.keyboard.up('Shift');
+    };
+    const initial = await images.boundingBox();
+    await resize('e', 45, 0, false);
+    const stretched = await images.boundingBox();
+    assert.ok(stretched.width > initial.width + 40);
+    assert.ok(Math.abs(stretched.height - initial.height) < 1);
+    await resize('se', 22, 47, true);
+    const scaled = await images.boundingBox();
+    assert.ok(Math.abs(scaled.width / scaled.height - 2) < .02);
+    await editor.keyboard.press('Backspace');
+    await images.waitFor({ state: 'detached' });
+    await editor.keyboard.press('Control+z');
+    await images.waitFor();
+    await editor.keyboard.press('Meta+Shift+z');
+    await images.waitFor({ state: 'detached' });
+    await editor.keyboard.press('Meta+z');
+    await images.waitFor();
+
+    await editor.getByRole('button', { name: 'Hide Annotations', exact: true }).click();
+    await editor.keyboard.press('Control+c');
+    await editor.waitForFunction(() => window.testMessages.some(({ method, params }) => method === 'clipboard.copyImage' && params.pngBase64));
+    const exported = await editor.evaluate(async () => {
+      const image = new Image();
+      image.src = 'data:image/png;base64,' + window.testMessages.find(({ method, params }) =>
+        method === 'clipboard.copyImage' && params.pngBase64).params.pngBase64;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(image, 0, 0);
+      return [...ctx.getImageData(480, 240, 1, 1).data];
+    });
+    assert.deepEqual(exported, [20, 186, 104, 255]);
+    await editor.getByRole('button', { name: 'Crop', exact: true }).click();
+    const corner = await board.locator('.crop-window .handle-se').boundingBox();
+    await editor.mouse.move(corner.x + corner.width / 2, corner.y + corner.height / 2);
+    await editor.mouse.down();
+    await editor.mouse.move(box.x + box.width / 2, box.y + box.height * .8, { steps: 4 });
+    await editor.mouse.up();
+    await editor.getByRole('button', { name: 'Apply Crop', exact: true }).click();
+    await editor.waitForFunction(() => document.querySelector('.artboard').style.aspectRatio !== '960 / 480');
+    assert.ok(parseFloat(await images.locator('img').evaluate(img => img.style.width)) > 100);
+    await editor.keyboard.press('Control+z');
+    assert.equal(await images.locator('img').evaluate(img => img.style.width), '100%');
+    await drop('drop', { alt: true, name: 'new-page.png' });
+    await editor.waitForFunction(() => document.querySelectorAll('.gallery-thumb-btn').length === 2);
   });
 
   await t.test('fractional, missing-block, small and point badges stay anchored at high DPI', async (t) => {

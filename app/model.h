@@ -71,6 +71,12 @@ struct MovementMarker {
     int number = 0;
     int noteIndex = -1;
 };
+struct EmbeddedImage {
+    QString id, name, sourcePath;
+    QRectF rect, sourceRect;
+    QImage image;
+    QByteArray png;
+};
 struct Document {
     QString id = uniqueId();
     QString createdAt = timestamp();
@@ -84,10 +90,14 @@ struct Document {
     QVector<Note> notes;
     QVector<Candidate> candidates;
     std::optional<LayoutState> layout;
+    QVector<EmbeddedImage> embeddedImages;
     QHash<QString, QString> feedbackObjectIds;
     bool dirty = false;
     bool favorite = false;
 };
+QJsonArray embeddedImagesForProject(const Document &doc);
+QVector<EmbeddedImage> readEmbeddedImages(const QJsonValue &value, QSize canvas);
+QImage renderDocumentResult(const Document &doc);
 QByteArray encodePng(const QImage &image);
 // Opaque images, such as decoded video frames, trade a little size for speed.
 QByteArray encodeOpaquePng(const QImage &image);

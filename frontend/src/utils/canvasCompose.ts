@@ -1,4 +1,5 @@
 import { isBlockTransformed, resolveAnnotationRect } from './workspaceGeometry';
+import embeddedImages from '../../../shared/embedded-images.mjs';
 import type { BrushStroke, ExplodeBlock, GalleryPage, GroupNote, MosaicRegion, PixelPoint, PixelRect } from '../bridge/types';
 
 type Bitmap = HTMLImageElement | HTMLCanvasElement;
@@ -283,14 +284,17 @@ export function composePageLayers(page: GalleryPage, bitmap: Bitmap) {
   return { source, composite, blocks, postMosaics, postStrokes };
 }
 
-export function composePageToPng(
+export async function composePageToPng(
   page: GalleryPage, sourceImg: Bitmap, includeAnnotations: boolean,
-): { dataUrl: string; pngBase64: string } {
+): Promise<{ dataUrl: string; pngBase64: string }> {
+  const images = page.embeddedImages ?? [];
+  const bitmaps = await Promise.all(images.map(embeddedImages.bitmap));
   const { width: w, height: h } = page;
   const { composite, blocks: transformedBlocks, postMosaics, postStrokes } = composePageLayers(page, sourceImg);
   const canvas = makeCanvas(w, h);
   const ctx = canvas.getContext('2d')!;
   paintResult(canvas, composite, postMosaics, postStrokes);
+  images.forEach((image, index) => embeddedImages.draw(ctx, image, bitmaps[index]));
 
   if (includeAnnotations) {
     for (const b of transformedBlocks) {

@@ -36,6 +36,8 @@ namespace {
 inline QString tr(const char *text) {
     return QCoreApplication::translate("h2d", text);
 }
+QJsonArray embeddedImagesForFeedback(const Document &doc);
+void validateEmbeddedFeedback(const QJsonValue &value, QSize canvas);
 } // namespace
 static void fail(const QString &text) {
     throw std::runtime_error(text.toStdString());
@@ -1140,6 +1142,7 @@ QJsonObject exportFeedback(const Document &input, const FeedbackExportOptions &o
         image.insert("preview", name);
     }
     result.insert("image", image);
+    if (!doc.embeddedImages.isEmpty()) result.insert("embeddedImages", embeddedImagesForFeedback(doc));
     if (!doc.capture.isEmpty()) result.insert("capture", exportCaptureContext(doc.capture, options.includeWindowTitle));
     return result;
 }
@@ -1198,8 +1201,11 @@ QByteArray serializeFeedback(const Document &doc, bool embed, bool /*compress*/,
     options.includeRecognizedText = includeRecognizedText;
     return serializeFeedback(doc, options);
 }
-FeedbackBundle buildFeedbackBundle(const Document &doc, const FeedbackExportOptions &options) {
+FeedbackBundle buildFeedbackBundle(const Document &doc, const FeedbackExportOptions &requested) {
     requireConfirmedNoteParents(doc);
+    auto options = requested;
+    const bool includeResult = !requested.preview && !doc.embeddedImages.isEmpty() && options.mode != ImageExportMode::None;
+    options.preview |= includeResult;
     FeedbackBundle bundle;
     const auto feedback = exportFeedback(doc, options);
     bundle.json = formatFeedbackJson(feedback);
@@ -1210,7 +1216,7 @@ FeedbackBundle buildFeedbackBundle(const Document &doc, const FeedbackExportOpti
         bundle.files.insert(bundle.imageFile, doc.png);
     }
     if (options.preview) {
-        const auto png = encodePng(previewImage(doc));
+        const auto png = encodePng(includeResult ? renderDocumentResult(doc) : previewImage(doc));
         if (png.size() > MaxImageFileBytes) fail(tr("标注示意图不能超过 48 MiB"));
         bundle.previewFile = image["preview"].toString();
         bundle.files.insert(bundle.previewFile, png);
@@ -1222,9 +1228,9 @@ static QJsonObject documentObject(const Document &input, bool embed, bool curren
     normalizeNoteParents(d);
     validateDocument(d);
     QVector<Note> legacyNotes = d.notes;
-    if (!current && std::any_of(d.notes.begin(), d.notes.end(), [](const Note &note) {
+    if (!current && (!d.embeddedImages.isEmpty() || std::any_of(d.notes.begin(), d.notes.end(), [](const Note &note) {
             return note.isGlobal || note.movementSource.has_value();
-        }))
+        })))
         fail(tr("这些批注需要当前 EditHere 项目格式"));
     if (d.layout && !current) {
         const auto original = createLayout(d.image.size(), {});
@@ -1278,7 +1284,7 @@ static QJsonObject documentObject(const Document &input, bool embed, bool curren
                                                             ? "unknown" : "child"}});
         notes.append(item);
     }
-    QJsonObject result{{"schemaVersion", current ? "3.0.0" : d.layout ? "2.0.0"
+    QJsonObject result{{"schemaVersion", current ? (d.embeddedImages.isEmpty() ? "3.0.0" : "3.1.0") : d.layout ? "2.0.0"
                                          : ax     ? "1.1.0"
                                                   : "1.0.0"},
                        {"tool", "EditHere"},
@@ -1296,6 +1302,7 @@ static QJsonObject documentObject(const Document &input, bool embed, bool curren
         if (d.favorite) result.insert("favorite", true);
         if (!d.layout)
             result.insert("layout", QJsonValue::Null);
+        if (!d.embeddedImages.isEmpty()) result.insert("embeddedImages", embeddedImagesForProject(d));
     }
     return result;
 }
@@ -1310,10 +1317,10 @@ void validateProjectStorageSize(qint64 jsonBytes, qint64 externalImageBytes) {
 }
 QByteArray serializeDocument(const Document &doc, bool embed) {
     // Reject an oversized embedded image before allocating its Base64 representation.
-    if (embed)
-        validateProjectStorageSize(((qint64(doc.png.size()) + 2) / 3) * 4);
-    else
-        validateProjectStorageSize(0, doc.png.size());
+    qint64 imageBytes = 0;
+    for (const auto &layer : doc.embeddedImages) imageBytes += ((qint64(layer.png.size()) + 2) / 3) * 4;
+    if (embed) imageBytes += ((qint64(doc.png.size()) + 2) / 3) * 4;
+    validateProjectStorageSize(imageBytes, embed ? 0 : doc.png.size());
     auto bytes = QJsonDocument(documentObject(doc, embed, true)).toJson(QJsonDocument::Indented);
     validateProjectStorageSize(bytes.size());
     return bytes;
@@ -1324,6 +1331,152 @@ static void exactKeys(const QJsonObject &o, const QStringList &keys) {
     for (const auto &k : keys)
         if (!o.contains(k))
             fail(tr("项目缺少字段：%1").arg(k));
+}
+
+namespace {
+constexpr int MaxEmbeddedImages = 32;
+constexpr int MaxEmbeddedSide = 4096;
+constexpr qint64 MaxEmbeddedPixels = 8000000;
+constexpr qint64 MaxEmbeddedTotalPixels = 24000000;
+constexpr qint64 MaxEmbeddedImageBytes = 8LL * 1024 * 1024;
+constexpr qint64 MaxEmbeddedTotalBytes = 24LL * 1024 * 1024;
+const QString EmbeddedPngPrefix = QStringLiteral("data:image/png;base64,");
+
+QRectF embeddedRect(const QJsonValue &value, QSizeF bounds) {
+    const auto rect = floatingJsonRect(value.toObject());
+    if (rect.left() < 0 || rect.top() < 0 || rect.right() > bounds.width() + 1e-8 || rect.bottom() > bounds.height() + 1e-8)
+        fail(tr("嵌入图片的格式、位置或大小无效。"));
+    return rect;
+}
+
+QSize embeddedSize(const QJsonObject &value) {
+    const QSize size(integer(value["naturalWidth"]), integer(value["naturalHeight"]));
+    if (size.isEmpty() || size.width() > MaxEmbeddedSide || size.height() > MaxEmbeddedSide ||
+        qint64(size.width()) * size.height() > MaxEmbeddedPixels)
+        fail(tr("嵌入图片的格式、位置或大小无效。"));
+    return size;
+}
+
+void validateEmbeddedIdentity(const QJsonObject &value, QSet<QString> &ids) {
+    const auto id = value["id"].toString(), name = value["name"].toString();
+    const auto sourcePath = value["sourcePath"].toString();
+    if (id.trimmed().isEmpty() || id.size() > 128 || ids.contains(id) ||
+        name.trimmed().isEmpty() || name.size() > 255 || name.contains(QChar::Null) ||
+        (value.contains("sourcePath") && (sourcePath.trimmed().isEmpty() || sourcePath.size() > 4096 ||
+                                          sourcePath.contains(QChar::Null))))
+        fail(tr("嵌入图片的格式、位置或大小无效。"));
+    ids.insert(id);
+}
+
+QJsonObject embeddedMetadata(const EmbeddedImage &layer) {
+    QJsonObject value{{"id", layer.id}, {"name", layer.name},
+                      {"naturalWidth", layer.image.width()}, {"naturalHeight", layer.image.height()},
+                      {"rect", floatingRectJson(layer.rect)}};
+    if (!layer.sourcePath.isEmpty()) value.insert("sourcePath", layer.sourcePath);
+    return value;
+}
+
+QJsonArray embeddedImagesForFeedback(const Document &doc) {
+    QJsonArray result;
+    for (const auto &layer : doc.embeddedImages) {
+        auto value = embeddedMetadata(layer);
+        const auto &rect = layer.rect;
+        const double w = doc.image.width(), h = doc.image.height();
+        value.insert("relativeRect", QJsonObject{{"x1", rect.left() / w}, {"y1", rect.top() / h},
+                                                 {"x2", rect.right() / w}, {"y2", rect.bottom() / h}});
+        result.append(value);
+    }
+    return result;
+}
+
+void validateEmbeddedFeedback(const QJsonValue &value, QSize canvas) {
+    const auto layers = value.toArray();
+    if (canvas.isEmpty() || layers.isEmpty() || layers.size() > MaxEmbeddedImages)
+        fail(tr("嵌入图片的格式、位置或大小无效。"));
+    QSet<QString> ids;
+    qint64 pixels = 0;
+    for (const auto &item : layers) {
+        const auto layer = item.toObject();
+        QStringList fields{"id", "name", "naturalWidth", "naturalHeight", "rect", "relativeRect"};
+        if (layer.contains("sourcePath")) fields.append("sourcePath");
+        exactKeys(layer, fields);
+        validateEmbeddedIdentity(layer, ids);
+        const auto size = embeddedSize(layer);
+        pixels += qint64(size.width()) * size.height();
+        const auto rect = embeddedRect(layer["rect"], canvas);
+        const auto relative = embeddedRect(layer["relativeRect"], QSizeF(1, 1));
+        if (pixels > MaxEmbeddedTotalPixels || std::abs(rect.left() / canvas.width() - relative.left()) > 1e-8 ||
+            std::abs(rect.right() / canvas.width() - relative.right()) > 1e-8 ||
+            std::abs(rect.top() / canvas.height() - relative.top()) > 1e-8 ||
+            std::abs(rect.bottom() / canvas.height() - relative.bottom()) > 1e-8)
+            fail(tr("嵌入图片的格式、位置或大小无效。"));
+    }
+}
+} // namespace
+
+QJsonArray embeddedImagesForProject(const Document &doc) {
+    QJsonArray result;
+    for (const auto &layer : doc.embeddedImages) {
+        auto value = embeddedMetadata(layer);
+        if (!layer.sourceRect.isNull()) value.insert("sourceRect", floatingRectJson(layer.sourceRect));
+        value.insert("mimeType", "image/png");
+        value.insert("dataUrl", EmbeddedPngPrefix + QString::fromLatin1(layer.png.toBase64()));
+        result.append(value);
+    }
+    return result;
+}
+
+QVector<EmbeddedImage> readEmbeddedImages(const QJsonValue &value, QSize canvas) {
+    if (value.isUndefined()) return {};
+    const auto layers = value.toArray();
+    if (layers.isEmpty() || layers.size() > MaxEmbeddedImages)
+        fail(tr("嵌入图片的格式、位置或大小无效。"));
+    QSet<QString> ids;
+    QVector<EmbeddedImage> result;
+    qint64 totalBytes = 0, totalPixels = 0;
+    for (const auto &item : layers) {
+        const auto layer = item.toObject();
+        QStringList fields{"id", "name", "naturalWidth", "naturalHeight", "rect", "mimeType", "dataUrl"};
+        for (const auto &field : {"sourcePath", "sourceRect"}) if (layer.contains(field)) fields.append(field);
+        exactKeys(layer, fields);
+        validateEmbeddedIdentity(layer, ids);
+        const auto size = embeddedSize(layer);
+        totalPixels += qint64(size.width()) * size.height();
+        const auto data = layer["dataUrl"].toString();
+        const auto encodedLength = data.size() - EmbeddedPngPrefix.size();
+        if (totalPixels > MaxEmbeddedTotalPixels || layer["mimeType"] != "image/png" ||
+            !data.startsWith(EmbeddedPngPrefix) || encodedLength <= 0 || encodedLength % 4 ||
+            encodedLength > (MaxEmbeddedImageBytes + 2) / 3 * 4)
+            fail(tr("嵌入图片的格式、位置或大小无效。"));
+        auto decoded = QByteArray::fromBase64Encoding(data.mid(EmbeddedPngPrefix.size()).toLatin1(),
+                                                       QByteArray::AbortOnBase64DecodingErrors);
+        totalBytes += decoded.decoded.size();
+        if (!decoded || totalBytes > MaxEmbeddedTotalBytes || decoded.decoded.size() > MaxEmbeddedImageBytes)
+            fail(tr("嵌入图片的格式、位置或大小无效。"));
+        QBuffer buffer(&decoded.decoded);
+        buffer.open(QIODevice::ReadOnly);
+        QImageReader reader(&buffer, "PNG");
+        const auto rect = embeddedRect(layer["rect"], canvas);
+        const auto sourceRect = layer.contains("sourceRect") ? embeddedRect(layer["sourceRect"], size) : QRectF{};
+        if (reader.size() != size) fail(tr("嵌入图片的格式、位置或大小无效。"));
+        auto image = reader.read();
+        if (image.size() != size) fail(tr("嵌入图片的格式、位置或大小无效。"));
+        result.append({layer["id"].toString(), layer["name"].toString(), layer["sourcePath"].toString(),
+                       rect, sourceRect, std::move(image), std::move(decoded.decoded)});
+    }
+    return result;
+}
+
+QImage renderDocumentResult(const Document &doc) {
+    QImage result = doc.layout ? renderLayout(doc.image, *doc.layout) : doc.image;
+    if (!doc.embeddedImages.isEmpty()) {
+        QPainter painter(&result);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        for (const auto &layer : doc.embeddedImages)
+            painter.drawImage(layer.rect, layer.image,
+                              layer.sourceRect.isNull() ? QRectF(layer.image.rect()) : layer.sourceRect);
+    }
+    return result;
 }
 // Convert only after validating the v3/v4 discriminated shape and derived arithmetic.
 // The existing importer remains the single layout/numbering implementation.
@@ -1505,6 +1658,13 @@ static void feedbackFields(const QJsonObject &feedback) {
         fields.append("annotationSpace");
         if (feedback.contains("image"))
             fields.append("image");
+    }
+    if (feedback.contains("embeddedImages")) {
+        if (feedback["schemaVersion"] != FeedbackSchemaVersion || !feedback["image"].isObject())
+            fail(tr("嵌入图片的格式、位置或大小无效。"));
+        const auto image = feedback["image"].toObject();
+        validateEmbeddedFeedback(feedback["embeddedImages"], QSize(integer(image["width"]), integer(image["height"])));
+        fields.append("embeddedImages");
     }
     exactKeys(feedback, fields);
 }
@@ -2148,13 +2308,15 @@ Document loadDocumentObject(QJsonObject root, const QString &path) {
         validateDocument(document);
         return document;
     }
-    const bool current = version == "3.0.0";
-    if (!QStringList{"1.0.0", "1.1.0", "2.0.0", "3.0.0"}.contains(version) ||
+    const bool withEmbeddedImages = version == "3.1.0";
+    const bool current = withEmbeddedImages || version == "3.0.0";
+    if ((!current && !QStringList{"1.0.0", "1.1.0", "2.0.0"}.contains(version)) ||
         root["tool"] != "EditHere")
         fail(tr("不支持这个项目版本"));
     QStringList fields{"schemaVersion", "tool", "exportedAt", "capture", "annotations"};
     if (version == "2.0.0" || current)
         fields.append("layout");
+    if (withEmbeddedImages) fields.append("embeddedImages");
     if (current) {
         fields.append("annotationSpace");
         if (root.contains("favorite")) {
@@ -2215,6 +2377,7 @@ Document loadDocumentObject(QJsonObject root, const QString &path) {
     if (image.size() != QSize(w, h))
         fail(tr("原图尺寸与项目不一致"));
     Document d = fromImage(image, c["source"].toString(), c["title"].toString());
+    if (withEmbeddedImages) d.embeddedImages = readEmbeddedImages(root.value("embeddedImages"), image.size());
     d.favorite = current && root["favorite"].toBool();
     d.png = png;
     d.id = c["id"].toString();
@@ -2495,8 +2658,7 @@ QImage previewImage(const Document &doc) {
     QPainter p(&image);
     p.setRenderHint(QPainter::Antialiasing);
     p.setRenderHint(QPainter::SmoothPixmapTransform);
-    p.drawImage(QRectF(margin, margin, imageWidth, imageHeight),
-                doc.layout ? renderLayout(doc.image, *doc.layout) : doc.image);
+    p.drawImage(QRectF(margin, margin, imageWidth, imageHeight), renderDocumentResult(doc));
     p.scale(uiScale, uiScale);
     const double markerScale = imageScale / uiScale;
     const QPointF imageOrigin(double(margin) / uiScale, double(margin) / uiScale);

@@ -54,7 +54,9 @@ import {
   type ValidationErrorHandler, type ValidationIssue, type ValidationTarget,
 } from './utils/annotationValidation';
 import { detectImageRegions } from './utils/regionDetector';
-import WorkspaceView from './views/WorkspaceView';
+import WorkspaceView, { type EmbeddedDropTarget } from './views/WorkspaceView';
+import embeddedImages from '../../shared/embedded-images.mjs';
+import '../../shared/embedded-images.css';
 import AnalysisView from './views/AnalysisView';
 import SettingsView from './views/SettingsView';
 
@@ -1017,6 +1019,9 @@ export default function App() {
 
   const pasteImageRef = useRef(pasteImage);
   pasteImageRef.current = pasteImage;
+  const embeddedDropRef = useRef<EmbeddedDropTarget | null>(null);
+  const dropLabels = useRef({ embed: '', page: '' });
+  dropLabels.current = { embed: t('workspace.dropEmbedImage'), page: t('workspace.dropAddPage') };
   useEffect(() => {
     const handleFullscreen = (event: KeyboardEvent) => {
       if (!isDesktopWebView() || event.key !== 'F11' || event.repeat) return;
@@ -1024,24 +1029,19 @@ export default function App() {
       void desktopRpc('window.fullscreen').catch(() => {});
     };
     window.addEventListener('keydown', handleFullscreen, true);
-    const handleDragOver = (event: DragEvent) => {
-      if (event.dataTransfer?.types.includes('Files')) event.preventDefault();
-    };
-    const handleDrop = (event: DragEvent) => {
-      const files = Array.from(event.dataTransfer?.files ?? []);
-      if (!files.length) return;
-      event.preventDefault();
-      const video = files.find(isVideoFile);
-      if (video) {
-        // WebView2 resolves real paths via postMessageWithAdditionalObjects and
-        // opens the first video; other files in the drop are ignored (P0-3).
-        if (!isDesktopWebView() || !postMessageWithAdditionalObjects({ type: 'drop-files' }, files)) {
-          void importImageFilesRef.current(files.filter((file) => !isVideoFile(file)));
-        }
-        return;
-      }
-      void importImageFilesRef.current(files);
-    };
+    const clearDropWatch = embeddedImages.watchDrop({
+      zone: () => embeddedDropRef.current,
+      labels: () => dropLabels.current,
+      onEmbed: (files, event, target) => target.embed(files, event),
+      onOpen: (files) => {
+        const video = files.find(isVideoFile);
+        const project = files.length === 1 && /\.(?:edithere|json)$/i.test(files[0].name) &&
+          !/\.edithere-web\.json$/i.test(files[0].name);
+        if ((video || project) && isDesktopWebView() &&
+            postMessageWithAdditionalObjects({ type: 'drop-files' }, files)) return;
+        void importImageFilesRef.current(video ? files.filter((file) => !isVideoFile(file)) : files);
+      },
+    });
     const handlePaste = (event: ClipboardEvent) => {
       if (event.defaultPrevented ||
           (event.target instanceof Element && event.target.closest(TEXT_INPUT_SELECTOR))) return;
@@ -1060,13 +1060,10 @@ export default function App() {
         void pasteImageRef.current();
       }
     };
-    window.addEventListener('dragover', handleDragOver);
-    window.addEventListener('drop', handleDrop);
     window.addEventListener('paste', handlePaste);
     return () => {
       window.removeEventListener('keydown', handleFullscreen, true);
-      window.removeEventListener('dragover', handleDragOver);
-      window.removeEventListener('drop', handleDrop);
+      clearDropWatch();
       window.removeEventListener('paste', handlePaste);
     };
   }, []);
@@ -1415,6 +1412,7 @@ export default function App() {
               key={workspaceGeneration.current}
               getWorkspaceGeneration={() => workspaceGeneration.current}
               prepareWorkspaceSnapshot={prepareWorkspaceSnapshot}
+              embeddedDropRef={embeddedDropRef}
               captureValidationContext={captureValidationContext}
               checkPreviewValidation={checkPreviewValidation}
               validationIssues={validationIssues}

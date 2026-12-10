@@ -881,7 +881,7 @@ QJsonArray B2Window::buildPagesJson() const {
             annArr.append(a);
         }
 
-        arr.append(QJsonObject{
+        QJsonObject item{
             {"id", page.id},
             {"name", page.name},
             {"routeHint", page.routeHint},
@@ -892,7 +892,9 @@ QJsonArray B2Window::buildPagesJson() const {
             {"isVideo", page.document.source == "video"},
             {"blocks", blocksForPage(page)},
             {"annotations", annArr},
-        });
+        };
+        if (!page.document.embeddedImages.isEmpty()) item.insert("embeddedImages", embeddedImagesForProject(page.document));
+        arr.append(item);
     }
     return arr;
 }
@@ -1681,10 +1683,24 @@ bool B2Window::openVideoByPath(const QString &path) {
 }
 
 void B2Window::handleDropFilePaths(const QJsonObject &message, const QStringList &paths) {
-    Q_UNUSED(message);
+    if (message.value("method") == "image.resolveDropPaths") {
+        QJsonArray result;
+        for (const auto &path : paths) result.append(path.size() <= 4096 ? path : QString{});
+        sendRpcResult(message.value("id"), true, QJsonObject{{"paths", result}});
+        return;
+    }
     for (const auto &path : paths) {
         if (openVideoByPath(path))
             return;
+    }
+    if (paths.size() == 1) {
+        const auto &path = paths.first();
+        if (path.endsWith(".edithere", Qt::CaseInsensitive) || path.endsWith(".json", Qt::CaseInsensitive)) {
+            try { openMediaPath(path); }
+            catch (const std::exception &error) {
+                QMessageBox::warning(this, tr("无法读取图片或项目文件"), QString::fromUtf8(error.what()));
+            }
+        }
     }
 }
 
@@ -1892,6 +1908,11 @@ Document B2Window::buildDocumentFromJsPage(const B2Page &basePage, const QJsonOb
             doc.png = bytes;
         }
     }
+    if (!jsPage.isEmpty()) {
+        const auto layers = jsPage.value("embeddedImages");
+        doc.embeddedImages = layers.isArray() && layers.toArray().isEmpty()
+            ? QVector<EmbeddedImage>{} : readEmbeddedImages(layers, doc.image.size());
+    }
     doc.notes.clear();
     doc.layout.reset();
 
@@ -2061,7 +2082,7 @@ void B2Window::buildBundleFromPayload(const QJsonObject &payload, const Feedback
         if (set.groupNotes.isEmpty()) {
             const ImageSetPage *onlyPage = nullptr;
             for (const auto &page : set.pages) {
-                if (exportFeedback(page.document)["objects"].toArray().isEmpty()) continue;
+                if (page.document.embeddedImages.isEmpty() && exportFeedback(page.document)["objects"].toArray().isEmpty()) continue;
                 if (onlyPage) {
                     onlyPage = nullptr;
                     break;

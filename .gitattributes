@@ -32,6 +32,7 @@ frontend/public/brand/*.svg text eol=lf
 connector/icon.svg text eol=lf
 trae-plugin/assets/edithere-icon.svg text eol=lf
 shared/*.json text eol=lf
+shared/embedded-images.* text eol=lf
 # The legal texts are copied into the web packages byte for byte, so they are
 # pinned too; otherwise a Windows checkout (core.autocrlf) and Linux CI would
 # ship different ZIPs for the same source.

@@ -3,7 +3,8 @@ import type { WorkspaceExportAction } from '../bridge/types';
 import { createPortal } from 'react-dom';
 import { useI18n } from '../i18n';
 import { canHandleShortcut, createShortcutMatcher, TEXT_INPUT_SELECTOR } from '../utils/shortcuts';
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
+import embeddedImages from '../../../shared/embedded-images.mjs';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import * as Tabs from '@radix-ui/react-tabs';
@@ -59,6 +60,7 @@ import {
 import type {
   AnnotationItem,
   BrushStroke,
+  EmbeddedImage,
   ExplodeBlock,
   GalleryPage,
   GroupNote,
@@ -108,6 +110,23 @@ const WORKSPACE_SHORTCUT_IDS = [
 ] as const;
 const DEFAULT_TOOLS: readonly ToolMode[] = ['smart', 'point', 'box', 'select'];
 const FIT_VIEW = { zoom: 100, panOffset: { x: 0, y: 0 } };
+
+export interface EmbeddedDropTarget {
+  area: HTMLElement;
+  canvas: HTMLElement;
+  embed(files: File[], event: DragEvent): void;
+}
+
+interface EmbeddedDrag {
+  pageId: string;
+  pointerId: number;
+  image: EmbeddedImage;
+  handle?: ResizeHandle;
+  clientX: number;
+  clientY: number;
+  scaleX: number;
+  scaleY: number;
+}
 
 function clampZoom(zoom: number) {
   return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom));
@@ -227,6 +246,7 @@ interface WorkspaceViewProps {
     Awaited<ReturnType<typeof attachRedactedPagesToPayload>> & { generation: number; changedSinceSnapshot: boolean }
   >;
   getWorkspaceGeneration: () => number;
+  embeddedDropRef: MutableRefObject<EmbeddedDropTarget | null>;
   onUpdatePages: (updater: (prev: GalleryPage[]) => GalleryPage[]) => void;
   onHydratePageBlocks?: (pageId: string, blocks: ExplodeBlock[]) => void;
   onUpdateGroupNotes: (updater: (prev: GroupNote[]) => GroupNote[]) => void;
@@ -281,8 +301,8 @@ function restoreCanvasStates(current: GalleryPage[], snapshot: GalleryPage[]) {
   return current.map((page) => {
     const saved = byId.get(page.id);
     if (!saved) return page;
-    const { width, height, imageUrl, sceneId, blocks, annotations, mosaics, brushStrokes } = saved;
-    return { ...page, width, height, imageUrl, sceneId, blocks, annotations, mosaics, brushStrokes };
+    const { width, height, imageUrl, sceneId, blocks, annotations, mosaics, brushStrokes, embeddedImages } = saved;
+    return { ...page, width, height, imageUrl, sceneId, blocks, annotations, mosaics, brushStrokes, embeddedImages };
   });
 }
 
@@ -354,6 +374,7 @@ export default function WorkspaceView({
   onReorderPage,
   prepareWorkspaceSnapshot,
   getWorkspaceGeneration,
+  embeddedDropRef,
   onUpdatePages,
   onHydratePageBlocks,
   onUpdateGroupNotes,
@@ -369,6 +390,11 @@ export default function WorkspaceView({
     return keys ? t("workspace.shortcutTooltip", { label, keys }) : label;
   };
   const activePage = pages.find((p) => p.id === activePageId) ?? pages[0];
+  const [selectedEmbed, setSelectedEmbed] = useState<{ pageId: string; id: string } | null>(null);
+  const [embedPreview, setEmbedPreview] = useState<PixelRect | null>(null);
+  const embedDragRef = useRef<EmbeddedDrag | null>(null);
+  const selectedImage = selectedEmbed?.pageId === activePage?.id
+    ? activePage?.embeddedImages?.find(({ id }) => id === selectedEmbed?.id) : undefined;
   const [addPageOpen, setAddPageOpen] = useState(false);
   const [renamePageId, setRenamePageId] = useState<string | null>(null);
   const [pageNameDraft, setPageNameDraft] = useState('');
@@ -831,6 +857,8 @@ export default function WorkspaceView({
     cancelAnnotationDrag();
     cancelBoxDraw();
     cancelBrushStroke();
+    cancelEmbeddedDrag();
+    setSelectedEmbed(null);
     setHoverBlockId(null);
     smartLevelRef.current = 0;
     toolRef.current = next;
@@ -848,6 +876,91 @@ export default function WorkspaceView({
       return next;
     });
   };
+
+  const cancelEmbeddedDrag = (pointerId?: number) => {
+    const drag = embedDragRef.current;
+    if (!drag || (pointerId !== undefined && drag.pointerId !== pointerId)) return false;
+    embedDragRef.current = null;
+    setEmbedPreview(null);
+    if (artboardRef.current?.hasPointerCapture(drag.pointerId)) artboardRef.current.releasePointerCapture(drag.pointerId);
+    return true;
+  };
+
+  const embeddedDragRect = (drag: EmbeddedDrag, event: React.PointerEvent) => {
+    const dx = (event.clientX - drag.clientX) * drag.scaleX;
+    const dy = (event.clientY - drag.clientY) * drag.scaleY;
+    return drag.handle ? embeddedImages.resize(drag.image, drag.handle, dx, dy, activePage, event.shiftKey) :
+      embeddedImages.move(drag.image.rect, dx, dy, activePage);
+  };
+
+  const startEmbeddedDrag = (event: React.PointerEvent<HTMLDivElement>, point: PixelPoint) => {
+    const handle = (event.target as HTMLElement).dataset.embedHandle as ResizeHandle | undefined;
+    const image = handle ? selectedImage :
+      activePage.embeddedImages?.slice().reverse().find((item) => embeddedImages.contains(item.rect, point));
+    if (!image || isCropLocked(activePage.id)) return false;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    embedDragRef.current = { pageId: activePage.id, pointerId: event.pointerId, image, handle,
+      clientX: event.clientX, clientY: event.clientY, scaleX: activePage.width / bounds.width,
+      scaleY: activePage.height / bounds.height };
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setSelectedMosaicId(null);
+    setSelectedNoteId('');
+    setInlineEditNoteId(null);
+    setHoveredNoteId(null);
+    setSelectedEmbed({ pageId: activePage.id, id: image.id });
+    return true;
+  };
+
+  const selectEmbeddedImageInsideNote = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (tool !== 'select' || spacePressed || event.button !== 0 || !event.isPrimary ||
+        !(event.target instanceof HTMLElement) || !event.target.matches('.box-annotation-rect')) return;
+    const { left, right, top, bottom } = event.target.getBoundingClientRect();
+    const { clientX: x, clientY: y } = event;
+    if (Math.min(x - left, right - x, y - top, bottom - y) > 4 &&
+        startEmbeddedDrag(event, clientToPixel(x, y))) event.stopPropagation();
+  };
+
+  useLayoutEffect(() => {
+    const area = canvasColRef.current, canvas = artboardRef.current;
+    if (!activePage || activePage.isVideo || !area || !canvas || jsonOpen || addPageOpen ||
+        renamePageId !== null || removePageTarget) return;
+    const generation = getWorkspaceGeneration();
+    const target: EmbeddedDropTarget = {
+      area,
+      canvas,
+      embed: (files, event) => {
+        const point = clientToPixel(event.clientX, event.clientY);
+        const paths = isDesktopWebView() && window.chrome?.webview?.postMessageWithAdditionalObjects
+          ? desktopRpc<{ paths: string[] }>('image.resolveDropPaths', {}, 1500, files)
+            .then(({ paths }) => paths).catch((): string[] => [])
+          : Promise.resolve<string[]>([]);
+        void Promise.all([embeddedImages.readFiles(files, activePage.embeddedImages), paths]).then(([images, sourcePaths]) => {
+          if (!canvas.isConnected || generation !== getWorkspaceGeneration() || isCropLocked(activePage.id)) return;
+          let added = false;
+          commitPages((prev) => prev.map((page) => {
+            if (page.id !== activePage.id || page.imageUrl !== activePage.imageUrl || page.isVideo) return page;
+            const rects = embeddedImages.placements(images, point, page);
+            const placed = images.map((image, i): EmbeddedImage => ({
+              ...image,
+              rect: rects[i],
+              ...(sourcePaths[i] ? { sourcePath: sourcePaths[i] } : {}),
+            }));
+            const next = [...(page.embeddedImages ?? []), ...placed];
+            embeddedImages.checkBudget(next);
+            added = true;
+            return { ...page, embeddedImages: next };
+          }));
+          if (added && activePageIdRef.current === activePage.id) {
+            selectTool('select');
+            setSelectedEmbed({ pageId: activePage.id, id: images.at(-1)!.id });
+          }
+        }).catch(() => onToast(t('workspace.couldNotEmbedImages')));
+      },
+    };
+    embeddedDropRef.current = target;
+    return () => { embeddedDropRef.current = null; };
+  });
 
   const syncDesktopPageAfterUndoRedo = (restoredPages: GalleryPage[], currentPages: GalleryPage[]) => {
     if (!isDesktopWebView()) return;
@@ -868,6 +981,7 @@ export default function WorkspaceView({
     const snapshot = from.current.at(-1);
     if (!snapshot) return;
     cancelAnnotationDrag();
+    cancelEmbeddedDrag();
     updatePagesRef.current((prev) => {
       from.current = from.current.slice(0, -1);
       const affected = prev.filter((page) => snapshot.some(({ id }) => id === page.id));
@@ -1195,6 +1309,7 @@ export default function WorkspaceView({
         return prev.map((item) => item !== page ? item : {
           ...base, width: cropped.width, height: cropped.height, imageUrl: cropped.dataUrl, sceneId: undefined,
           blocks, annotations, mosaics, brushStrokes,
+          embeddedImages: base.embeddedImages?.flatMap((image) => embeddedImages.cropImage(image, crop)),
         });
       });
       if (!committed) return;
@@ -1600,7 +1715,10 @@ export default function WorkspaceView({
       return;
     }
     if (event.target === event.currentTarget || (event.target as HTMLElement).classList.contains('canvas-stage-inner')) {
-      if (tool === 'select') setSelectedNoteId('');
+      if (tool === 'select') {
+        setSelectedNoteId('');
+        setSelectedEmbed(null);
+      }
       setInlineEditNoteId(null);
       setHoveredNoteId(null);
     }
@@ -1616,10 +1734,12 @@ export default function WorkspaceView({
     const pointer = { pageId: activePage.id, pointerId: event.pointerId, capture: event.currentTarget };
 
     if (tool === 'select') {
+      if (startEmbeddedDrag(event, pt)) return;
       setSelectedMosaicId(null);
       setSelectedNoteId('');
       setInlineEditNoteId(null);
       setHoveredNoteId(null);
+      setSelectedEmbed(null);
       return;
     }
 
@@ -1699,6 +1819,11 @@ export default function WorkspaceView({
 
   const handleArtboardPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     if (!activePage || panDragRef.current) return;
+    const embed = embedDragRef.current;
+    if (embed?.pointerId === event.pointerId) {
+      if (embed.pageId === activePage.id) setEmbedPreview(embeddedDragRect(embed, event));
+      return;
+    }
     const pt = clientToPixel(event.clientX, event.clientY);
 
     if (magnifierEnabled) {
@@ -1746,6 +1871,18 @@ export default function WorkspaceView({
   };
 
   const handleArtboardPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    const embed = embedDragRef.current;
+    if (embed?.pointerId === event.pointerId) {
+      cancelEmbeddedDrag(event.pointerId);
+      if (embed.pageId !== activePage?.id || isCropLocked(embed.pageId)) return;
+      const rect = embeddedDragRect(embed, event);
+      if (!sameRect(rect, embed.image.rect)) {
+        commitPages((prev) => prev.map((page) => page.id !== embed.pageId ? page : {
+          ...page, embeddedImages: page.embeddedImages?.map((image) => image.id === embed.image.id ? { ...image, rect } : image),
+        }));
+      }
+      return;
+    }
     const brush = brushSessionRef.current;
     if (brush?.pointerId === event.pointerId) {
       cancelBrushStroke(event.pointerId);
@@ -1811,6 +1948,7 @@ export default function WorkspaceView({
 
   const handleArtboardPointerInterrupted = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.type === 'lostpointercapture' && event.target !== event.currentTarget) return;
+    cancelEmbeddedDrag(event.pointerId);
     cancelBoxDraw(event.pointerId);
     cancelBrushStroke(event.pointerId);
     cancelManualCut(event.pointerId);
@@ -1862,6 +2000,7 @@ export default function WorkspaceView({
     if (!el || !activePage) return;
     const rect = el.getBoundingClientRect();
     setSelectedNoteId(note.id);
+    setSelectedEmbed(null);
     setSelectedMosaicId(null);
     setInspectorTab('page');
     if (note.blockId || note.movement) return;
@@ -2027,7 +2166,7 @@ export default function WorkspaceView({
     if (!activePage) return null;
     const bmp = sourceBitmapRef.current ?? (await loadBitmapForPage(activePage, artboardMediaRef.current));
     if (!bmp) return null;
-    return composePageToPng(activePage, bmp, includeAnnotations);
+    return composePageToPng(activePage, bmp, includeAnnotations).catch(() => null);
   };
 
   const handleCopyAnnotatedImage = async (includeNotesPanel = false) => {
@@ -2173,7 +2312,7 @@ export default function WorkspaceView({
       try {
         const bmp = sourceBitmapRef.current ?? (await loadBitmapForPage(activePage, artboardMediaRef.current));
         if (!bmp) throw new Error(t("workspace.thisCanvasImageCouldnTBeEncoded"));
-        const { dataUrl } = composePageToPng(activePage, bmp, false);
+        const { dataUrl } = await composePageToPng(activePage, bmp, false);
         const png = await (await fetch(dataUrl)).blob();
         await navigator.clipboard.write([new ClipboardItem({
           'image/png': png,
@@ -2297,6 +2436,15 @@ export default function WorkspaceView({
     redo: handleRedo,
     fit: resetCanvasView,
     delete: () => {
+      if (selectedImage && tool === 'select') {
+        if (isCropLocked(activePage.id)) return;
+        cancelEmbeddedDrag();
+        commitPages((prev) => prev.map((page) => page.id !== activePage.id ? page : {
+          ...page, embeddedImages: page.embeddedImages?.filter((image) => image.id !== selectedImage.id),
+        }));
+        setSelectedEmbed(null);
+        return;
+      }
       if (selectedMosaicId) {
         if (isCropLocked(activePage.id)) return;
         commitPages((prev) => prev.map((page) => page.id === activePage.id
@@ -2309,6 +2457,11 @@ export default function WorkspaceView({
       if (note) deleteNote(note);
     },
     close: () => {
+      if (cancelEmbeddedDrag()) return;
+      if (selectedImage) {
+        setSelectedEmbed(null);
+        return;
+      }
       if (cancelAnnotationDrag() || cancelExplodeDrag() || cancelManualCut() ||
           cancelBoxDraw() || cancelBrushStroke() || endPanDrag(undefined, true)) return;
       if (jsonOpen) {
@@ -2356,7 +2509,14 @@ export default function WorkspaceView({
     if (jsonOpen) return;
     onViewShortcut(event);
     if (event.defaultPrevented) return;
-    if (event.code === 'Space' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
+    const key = event.key.toLowerCase();
+    if (selectedImage && tool === 'select' && ['delete', 'backspace'].includes(key)) {
+      event.preventDefault();
+      shortcutActions.delete();
+    } else if ((event.ctrlKey || event.metaKey) && !event.altKey && ['z', 'y'].includes(key)) {
+      event.preventDefault();
+      restoreHistory(key === 'z' && !event.shiftKey);
+    } else if (event.code === 'Space' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
       event.preventDefault();
       setSpacePressed(true);
     } else if ((event.ctrlKey || event.metaKey) && ['+', '=', '-'].includes(event.key)) {
@@ -2395,6 +2555,7 @@ export default function WorkspaceView({
     };
     const onBlur = () => {
       cancelAnnotationDrag();
+      cancelEmbeddedDrag();
       finishExplodeDrag();
       cancelManualCut();
       cancelBoxDraw();
@@ -2678,6 +2839,7 @@ export default function WorkspaceView({
                   width: `min(100cqw, calc(100cqh * ${activePage.width} / ${activePage.height}))`,
                   transform: `translate(${panOffset.x}px, ${panOffset.y}px) scale(${zoom / 100})`,
                 }}
+                onPointerDownCapture={selectEmbeddedImageInsideNote}
                 onPointerDown={handleArtboardPointerDown}
                 onPointerMove={handleArtboardPointerMove}
                 onPointerUp={handleArtboardPointerUp}
@@ -2700,6 +2862,20 @@ export default function WorkspaceView({
                   width={activePage.width}
                   height={activePage.height}
                 />
+
+                {activePage.embeddedImages?.map((image) => {
+                  const rect = selectedImage === image ? embedPreview ?? image.rect : image.rect;
+                  const source = embeddedImages.sourceRect(image);
+                  const scaleX = 100 / (source.x2 - source.x1), scaleY = 100 / (source.y2 - source.y1);
+                  return (
+                    <div key={image.id} className="artboard-embedded-image" style={rectStyle(rect)}>
+                      <img src={image.dataUrl} alt={image.name} draggable={false} style={{
+                        left: `${-source.x1 * scaleX}%`, top: `${-source.y1 * scaleY}%`,
+                        width: `${image.naturalWidth * scaleX}%`, height: `${image.naturalHeight * scaleY}%`,
+                      }} />
+                    </div>
+                  );
+                })}
 
                 {/* Freehand Vector Brush Layer */}
                 {activeStroke && (
@@ -2958,6 +3134,16 @@ export default function WorkspaceView({
                     </Fragment>
                   );
                 })}
+
+                {tool === 'select' && selectedImage && (
+                  <div className="embedded-image-outline artboard-embedded-outline"
+                    style={rectStyle(embedPreview ?? selectedImage.rect)} aria-hidden="true">
+                    {embeddedImages.handles.map((handle) => (
+                      <span key={handle} className="embedded-image-handle" data-embed-handle={handle}
+                        style={{ width: 9 * handleScale, height: 9 * handleScale }} />
+                    ))}
+                  </div>
+                )}
 
                 {/* Interactive Crop Overlay */}
                 {tool === 'crop' && cropRect && (

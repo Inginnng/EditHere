@@ -392,6 +392,10 @@ for version, artifact in (("v1", "feedback-v1.json"), ("v1.1", "feedback-v1.1.js
 # The current project format, including a region made by hand.
 validate("project-v3.schema.json", export("project-v3.json"))
 print("PASS: project export project-v3.json")
+validate("project-v3.schema.json", export("project-with-embedded-image.json"))
+validate("image-set-project-v1.schema.json", export("set-with-embedded-image.json"))
+validate("image-set-feedback-v1.schema.json", export("feedback-with-embedded-image.json"))
+print("PASS: editable embedded image projects and image set feedback")
 favorite_project = export("project-favorite.json")
 validate("project-v3.schema.json", favorite_project)
 assert favorite_project["favorite"] is True

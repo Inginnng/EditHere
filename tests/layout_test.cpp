@@ -1,4 +1,5 @@
 #include "feedback_test_helpers.h"
+#include "imageset.h"
 #include "layout.h"
 #include "model.h"
 #include <QDir>
@@ -77,6 +78,77 @@ QPointF oppositeCorner(QRectF r, int handle) {
 class LayoutTests : public QObject {
     Q_OBJECT
   private slots:
+    void embeddedImagesKeepTheirSourceAndRemainEditableAfterProjectReload() {
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        auto doc = fromImage(sourceImage(), "file", "Canvas");
+        const auto original = doc.png;
+        const auto legacy = QJsonDocument::fromJson(serializeDocument(doc, true)).object();
+        QCOMPARE(legacy["schemaVersion"].toString(), QString("3.0.0"));
+        QVERIFY(!legacy.contains("embeddedImages"));
+        QVERIFY(!exportFeedback(doc).contains("embeddedImages"));
+
+        QImage logo(12, 8, QImage::Format_ARGB32);
+        logo.fill(Qt::red);
+        QPainter painter(&logo);
+        painter.fillRect(QRect(6, 0, 6, 8), QColor(Qt::green));
+        painter.end();
+        const QRectF target(22, 18, 54, 30), source(6, 0, 6, 8);
+        doc.embeddedImages = {{"logo", "Logo.png", "C:/Fixtures/Logo.png", target, source, logo, encodePng(logo)}};
+
+        const auto path = folder.filePath("single.edithere");
+        const auto json = serializeDocument(doc, true);
+        QCOMPARE(QJsonDocument::fromJson(json).object()["schemaVersion"].toString(), QString("3.1.0"));
+        saveBytes(path, json);
+        auto restored = loadDocument(path);
+        QCOMPARE(restored.png, original);
+        QCOMPARE(restored.embeddedImages.size(), 1);
+        QCOMPARE(restored.embeddedImages.first().rect, target);
+        QCOMPARE(restored.embeddedImages.first().sourceRect, source);
+        QCOMPARE(renderDocumentResult(restored).pixelColor(40, 32), QColor(Qt::green));
+        restored.embeddedImages.first().rect.translate(7, 5);
+
+        ImageSet set;
+        set.name = "Review";
+        set.pages = {{"changed", "Changed", restored}, {"clean", "Clean", fromImage(sourceImage(), "file", "Clean")}};
+        const auto setPath = folder.filePath("set.edithere");
+        saveBytes(setPath, serializeImageSet(set));
+        const auto reopened = loadImageSet(setPath);
+        QCOMPARE(reopened.pages[0].document.png, original);
+        QCOMPARE(reopened.pages[0].document.embeddedImages.first().rect, target.translated(7, 5));
+        QVERIFY(reopened.pages[1].document.embeddedImages.isEmpty());
+
+        FeedbackExportOptions options;
+        options.mode = ImageExportMode::Embedded;
+        const auto bundle = buildImageSetFeedbackBundle(reopened, options);
+        const auto pages = QJsonDocument::fromJson(bundle.json).object()["pages"].toArray();
+        QCOMPARE(pages.size(), 1);
+        const auto feedback = pages.first().toObject()["feedback"].toObject();
+        const auto metadata = feedback["embeddedImages"].toArray().first().toObject();
+        QCOMPARE(metadata["name"].toString(), QString("Logo.png"));
+        QCOMPARE(metadata["sourcePath"].toString(), QString("C:/Fixtures/Logo.png"));
+        QCOMPARE(metadata["naturalWidth"].toInt(), 12);
+        QCOMPARE(metadata["rect"].toObject()["x1"].toDouble(), 29.0);
+        QCOMPARE(metadata["relativeRect"].toObject()["x1"].toDouble(), 29.0 / 160);
+        QVERIFY(!metadata.contains("dataUrl"));
+        const auto preview = feedback["image"].toObject()["preview"].toString();
+        QCOMPARE(QImage::fromData(bundle.files.value(preview), "PNG").pixelColor(45, 36), QColor(Qt::green));
+        QCOMPARE(loadFeedback(feedback, {}).png, original);
+        const auto artifacts = qEnvironmentVariable("H2D_TEST_ARTIFACTS");
+        if (!artifacts.isEmpty()) {
+            QDir().mkpath(artifacts);
+            saveBytes(QDir(artifacts).filePath("project-with-embedded-image.json"), json);
+            saveBytes(QDir(artifacts).filePath("set-with-embedded-image.json"), serializeImageSet(set));
+            saveBytes(QDir(artifacts).filePath("feedback-with-embedded-image.json"), bundle.json);
+        }
+
+        auto invalid = QJsonDocument::fromJson(json).object();
+        auto invalidLayer = invalid["embeddedImages"].toArray().first().toObject();
+        invalidLayer["naturalWidth"] = 13;
+        invalid["embeddedImages"] = QJsonArray{invalidLayer};
+        QVERIFY_EXCEPTION_THROWN(loadDocumentObject(invalid, path), std::runtime_error);
+    }
+
     void initialPartitionsPreserveEveryPixel() {
         const auto original = sourceImage();
         auto regions = tableRegions();

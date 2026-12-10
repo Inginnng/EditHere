@@ -37,6 +37,18 @@ export interface PixelPoint {
   y: number;
 }
 
+export interface EmbeddedImage {
+  id: string;
+  name: string;
+  mimeType: 'image/png';
+  naturalWidth: number;
+  naturalHeight: number;
+  rect: PixelRect;
+  sourceRect?: PixelRect;
+  sourcePath?: string;
+  dataUrl: string;
+}
+
 export interface ExplodeBlock {
   id: string;
   source: PixelRect;
@@ -91,6 +103,7 @@ export interface GalleryPage {
   annotations: AnnotationItem[];
   mosaics?: MosaicRegion[];
   brushStrokes?: BrushStroke[];
+  embeddedImages?: EmbeddedImage[];
 }
 
 export interface ProviderPreset {

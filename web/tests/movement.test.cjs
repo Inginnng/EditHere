@@ -7,6 +7,8 @@ const vm = require('node:vm');
 const layout = require('../src/layout.js');
 const feedback = require('../src/feedback.js');
 const imageFormat=require('../src/image-format.js'),bundle=require('../src/bundle.js');
+const embeddedImagesSource = fs.readFileSync(path.join(__dirname, '../../shared/embedded-images.mjs'), 'utf8')
+  .replace('export default embeddedImages;', 'const EditHereEmbeddedImages = embeddedImages;');
 const image=require('./image-fixture.cjs').pngData(200,100);
 const rect = (x1, y1, x2, y2) => ({ x1, y1, x2, y2 });
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -34,12 +36,13 @@ function appHarness() {
   }
   const document = { getElementById: element, querySelector: selector => element(selector.replace(/^#/, '')), querySelectorAll: () => [],
     addEventListener() {}, createElement: tag => element('created-' + tag), documentElement: { outerHTML: '', cloneNode:()=>({outerHTML:'',querySelectorAll:()=>[]}) }, body: element('body') };
-  const sandbox = { document, EditHereLayout: layout, EditHereFeedback: feedback, EditHereImage:imageFormat,EditHereBundle:bundle, window: { addEventListener() {}, dispatchEvent() {} }, Event:class {}, console,
+  const sandbox = { document, EditHereLayout: layout, EditHereFeedback: feedback, EditHereImage:imageFormat,EditHereBundle:bundle, navigator:{language:'en'}, window: { addEventListener() {}, dispatchEvent() {} }, Event:class {}, console,
     ResizeObserver: class { observe() {} }, setTimeout: () => 0, clearTimeout() {}, getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
     // Media decoding is outside these model tests. Preserve fixture dimensions
     // while exercising the actual project metadata restore/validation path.
     Image: class { constructor() { this.complete = false; this.naturalWidth = 200; this.naturalHeight = 100; } async decode() {} } };
   vm.createContext(sandbox);
+  vm.runInContext(embeddedImagesSource, sandbox, { filename: 'embedded-images.mjs' });
   const production = fs.readFileSync(path.join(__dirname, '../src/app.js'), 'utf8');
   const exposure = `
     globalThis.__movementTest = {
