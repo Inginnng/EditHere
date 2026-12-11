@@ -63,7 +63,8 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,[tabindex]:focus
 .drop-card strong { font-size:16px;font-weight:600;margin-bottom:9px; }
 .drop-card>span:not(.drop-symbol) { color:var(--muted);font-size:12px; }
 .drop-card small { font:10px var(--mono);color:var(--muted);margin-top:18px; }
-.demo { margin-top:13px;gap:16px;font-size:12px; }
+.empty-actions { display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:8px;margin-top:13px; }
+.demo { gap:16px;font-size:12px; }
 .features { display:flex;justify-content:center;gap:25px;margin-top:24px;font-size:11px;color:var(--muted); }
 .features>span { display:flex;align-items:center;gap:6px; }
 .features .icon { width:16px;height:16px; }
@@ -675,6 +676,55 @@ body[data-header-density="tight"] .header .view-controls .separator { margin:0 1
   white-space: nowrap;
   pointer-events: none;
 }
+
+.image-combine {
+  box-sizing: border-box;
+  width: min(760px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  padding: 20px;
+  color: var(--ink);
+  background: var(--surface, var(--panel));
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow-dialog, var(--shadow));
+}
+.image-combine::backdrop { background: #17203855; }
+.image-combine h2 { margin: 0 0 14px; font-size: 18px; }
+.image-combine-options { display: flex; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 12px; }
+.image-combine-options label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.image-combine select {
+  font: inherit;
+  color: var(--ink);
+  background: var(--surface, var(--panel));
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px;
+}
+.image-combine-main { display: grid; grid-template-columns: minmax(220px, 2fr) minmax(0, 3fr); gap: 12px; }
+.image-combine-inputs, .image-combine-preview { min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 9px; }
+.image-combine p { margin: 6px 0 0; font-size: 12px; color: var(--muted); }
+.image-combine ol { display: grid; gap: 5px; max-height: min(260px, 33dvh); overflow: auto; margin: 8px 0 0; padding: 0; }
+.image-combine ol:empty { display: none; }
+.image-combine li { display: flex; align-items: center; gap: 4px; min-height: 35px; cursor: grab; }
+.image-combine li canvas { width: 34px; height: 30px; object-fit: contain; }
+.image-combine li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.image-combine li button { min-width: 24px; min-height: 26px; height: 26px; padding: 0 4px; }
+.image-combine-preview { display: grid; justify-items: center; align-content: start; gap: 10px; }
+.image-combine-preview canvas {
+  display: block;
+  max-width: 100%;
+  max-height: min(320px, 35dvh);
+  object-fit: contain;
+  background: conic-gradient(#d7dbe2 25%, #f5f6f9 0 50%, #d7dbe2 0 75%, #f5f6f9 0) 0 0 / 16px 16px;
+}
+.image-combine canvas[hidden] { display: none; }
+.image-combine footer { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; align-items: center; margin-top: 14px; }
+.image-combine [role="status"] { flex: 1 1 180px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+@media (max-width: 550px) {
+  .image-combine-main { grid-template-columns: 1fr; }
+  .image-combine ol { max-height: 140px; }
+}
 </style>
 </head>
 <body data-inspector-open="false">
@@ -938,6 +988,7 @@ SOFTWARE.
   <div class="view-controls surface" role="toolbar" aria-label="画布显示与缩放"><button id="toggle-annotations" class="icon-button" aria-label="隐藏批注标记" aria-pressed="true" title="隐藏批注与位移箭头"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg></button><span class="separator"></span><button id="zoom-out" class="icon-button" aria-label="缩小"><svg class="icon" aria-hidden="true"><use href="#i-zoom-out"/></svg></button><button id="fit" title="适应画布 (Ctrl / ⌘ + 0)">100%</button><button id="zoom-in" class="icon-button" aria-label="放大"><svg class="icon" aria-hidden="true"><use href="#i-zoom-in"/></svg></button><button id="fit-icon" class="icon-button" aria-label="适应画布" title="适应画布"><svg class="icon" aria-hidden="true"><use href="#i-fit"/></svg></button></div>
   <div class="header-actions surface">
     <button id="open" class="button" aria-label="打开图片、视频或项目" title="打开图片、视频或项目 (Ctrl / ⌘ + O)"><svg class="icon" aria-hidden="true"><use href="#i-open"/></svg><span>打开</span></button>
+    <button id="combine-images" class="button icon-button" aria-label="组合图片" hidden><svg class="icon" aria-hidden="true"><use href="#i-image-copy"/></svg></button>
     <div class="save-control"><button id="save-json" class="button icon-button" title="保存 JSON 文件 (Ctrl / ⌘ + S)" aria-label="保存 JSON 文件" disabled><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg></button><button id="copy-content-options-toggle" class="copy-options-toggle" title="选择是否携带原图信息" aria-label="复制 JSON 内容原图选项" aria-haspopup="menu" aria-expanded="false" aria-controls="copy-content-options" hidden>⋮</button><div id="copy-content-options" class="copy-options surface" role="menu" aria-label="复制 JSON 内容原图选项" hidden><button role="menuitemradio" data-copy-image="none" aria-checked="true">不携带原图信息</button><button role="menuitemradio" data-copy-image="embedded" aria-checked="false">携带原图信息</button></div><button id="save-options-toggle" class="save-options-toggle" title="选择操作" aria-label="选择操作" aria-haspopup="menu" aria-expanded="false" aria-controls="save-options"><svg class="icon" aria-hidden="true"><use href="#i-chevron-down"/></svg></button><div id="save-options" class="save-options surface" role="menu" aria-label="JSON 与项目操作" hidden><button role="menuitemradio" aria-checked="true" data-save-mode="file"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg><span><strong>复制 JSON 与图片</strong><small>文件剪贴板不可用时下载反馈包</small></span><span class="save-check" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span></button><button role="menuitemradio" aria-checked="false" data-save-mode="content"><svg class="icon" aria-hidden="true"><use href="#i-json-copy-text"/></svg><span><strong>复制 JSON 内容</strong><small>默认不携带原图信息</small></span><span class="save-check" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span></button><button role="menuitemradio" aria-checked="false" data-save-mode="project"><svg class="icon" aria-hidden="true"><use href="#i-save"/></svg><span><strong>保存项目</strong><small>保留素材与布局，下次继续编辑</small></span><span class="save-check" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span></button><button id="save-settings" role="menuitemradio" aria-checked="false" data-save-mode="view"><svg class="icon" aria-hidden="true"><use href="#i-json"/></svg><span><strong>查看 JSON 文件</strong><small>查看内容、体积与原图选项</small></span><span class="save-check" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span></button><p>在此浏览器记住选择</p></div></div>
     <span class="separator"></span>
     <button id="export" class="button primary" aria-label="导出结构化反馈" title="导出结构化反馈 (Ctrl / ⌘ + E)" disabled><svg class="icon" aria-hidden="true"><use href="#i-send"/></svg><span>导出反馈</span></button>
@@ -948,7 +999,7 @@ SOFTWARE.
   <section id="empty" class="empty">
     <div class="empty-heading"><span class="eyebrow"><span></span>EditHere · 视觉工作台</span><h1>让 AI 看懂，<br>你想怎么改。</h1><p class="intro">圈出细节，挪动组件，在画面里把想法说清楚。</p></div>
     <button id="drop-card" class="drop-card"><span class="drop-symbol"><svg class="icon" aria-hidden="true"><use href="#i-image"/></svg><span>＋</span></span><strong>放入画面，开始表达</strong><span>拖入多张页面自动组成组图，也可以拖入视频</span><small>PNG · JPG · WebP · MP4 · WebM</small></button>
-    <button id="demo" class="demo quiet">打开示例画布 <span>↗</span></button>
+    <div class="empty-actions"><button id="combine-empty" class="button">组合图片</button><button id="demo" class="demo quiet">打开示例画布 <span>↗</span></button></div>
     <div class="features"><span><svg class="icon" aria-hidden="true"><use href="#i-point"/></svg>精确批注</span><span><svg class="icon" aria-hidden="true"><use href="#i-notes"/></svg>组图批注</span><span><svg class="icon" aria-hidden="true"><use href="#i-explode"/></svg>自由布局</span><span><svg class="icon" aria-hidden="true"><use href="#i-video"/></svg>视频时间点</span></div>
     <p class="privacy">本地处理，无需账号。也可以直接粘贴图片。</p>
   </section>
@@ -968,6 +1019,7 @@ SOFTWARE.
           <button id="page-next" class="icon-button" title="下一页 (])" aria-label="下一页">›</button>
           <button id="capture-page" class="set-action" title="截取窗口或屏幕，加入组图"><svg class="icon" aria-hidden="true"><use href="#i-capture"/></svg><span>截屏</span></button>
           <button id="add-pages" class="set-action" title="添加已有截图到组图"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>加页</span></button>
+          <button id="combine-pages" class="icon-button" aria-label="组合项目页面"><svg class="icon" aria-hidden="true"><use href="#i-image-copy"/></svg></button>
           <button id="manage-pages" class="icon-button" title="重命名、排序或删除页面" aria-label="管理页面"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
         </div>
       </section>
@@ -2000,9 +2052,340 @@ function watchDrop({ zone, labels, onEmbed, onOpen, emptyOverlay }) {
   };
 }
 
-const embeddedImages = { handles, placements, contains, move, resize, resizeCursor, normalizeRotation, dragRotation, cropImage, sourceRect, annotationRect, annotationAnchor, visiblePlacement, draw,
+const embeddedImages = { handles, placements, contains, move, resize, resizeCursor, normalizeRotation, dragRotation, cropImage, sourceRect, annotationRect, annotationAnchor, visiblePlacement, draw, decodeBitmap, encodeBlob,
   looksLikeImage, readFiles, bitmap, checkBudget, feedback, watchDrop };
 return embeddedImages;
+
+})();</script><script>const EditHereImageCombine = (() => {
+
+const E = EditHereEmbeddedImages;
+
+const { limits } = globalThis.EditHereImage;
+const maxInputs = 32;
+const copy = {
+  en: {
+    title: 'Combine images', pages: 'Combine project pages', add: 'Choose images',
+    hint: 'Paste screenshots (Ctrl / ⌘ + V), or drop image files here.',
+    layout: 'Layout', horizontal: 'Side by side', vertical: 'Stacked', grid: 'Auto grid',
+    gap: 'Spacing', background: 'Background', light: 'Light', dark: 'Dark', transparent: 'Transparent',
+    align: 'Alignment', start: 'Top / left', center: 'Center', match: 'Match height / width',
+    earlier: 'Move earlier', later: 'Move later', remove: 'Remove', cancel: 'Cancel',
+    create: 'Create image', loading: 'Reading images…', creating: 'Creating image…',
+    empty: 'Add at least two images.', preview: 'Combined image preview', scaled: 'Scaled to fit',
+    noImage: 'The clipboard has no image.', tooMany: 'Up to 32 images can be combined.',
+    invalid: 'Could not read this image.', unsupported: 'This image format is unsupported.',
+    fileLimit: 'The image exceeds 48 MiB.',
+    budget: 'The selected images exceed the 96 MiB input limit.',
+    tooLarge: 'Could not create the image within the canvas limits. Reduce spacing or use fewer images.',
+    workspaceChanged: 'The workspace changed. Reopen Combine images to continue.',
+    file: 'Combined image.png',
+  },
+  'zh-CN': {
+    title: '组合图片', pages: '组合项目页面', add: '选择图片',
+    hint: '可连续粘贴截图（Ctrl / ⌘ + V），也可将图片文件拖到这里。',
+    layout: '布局', horizontal: '横向并排', vertical: '纵向拼接', grid: '自动网格',
+    gap: '间距', background: '背景', light: '浅色', dark: '深色', transparent: '透明',
+    align: '对齐', start: '顶部 / 左侧', center: '居中', match: '等高 / 等宽',
+    earlier: '前移', later: '后移', remove: '移除', cancel: '取消',
+    create: '生成图片', loading: '正在读取图片…', creating: '正在生成图片…',
+    empty: '请至少添加两张图片。', preview: '组合图片预览', scaled: '已等比缩小',
+    noImage: '剪贴板中没有图片。', tooMany: '最多可组合 32 张图片。',
+    invalid: '无法读取此图片。', unsupported: '不支持此图片格式。', fileLimit: '图片超过 48 MiB。',
+    budget: '所选图片超过 96 MiB 的输入上限。',
+    tooLarge: '无法在画布尺寸限制内生成图片。请减小间距或减少图片。',
+    workspaceChanged: '工作区已更改，请重新打开组合图片。',
+    file: '组合图片.png',
+  },
+  'zh-TW': {
+    title: '組合圖片', pages: '組合專案頁面', add: '選擇圖片',
+    hint: '可連續貼上截圖（Ctrl / ⌘ + V），也可將圖片檔案拖到這裡。',
+    layout: '版面', horizontal: '橫向並排', vertical: '縱向拼接', grid: '自動網格',
+    gap: '間距', background: '背景', light: '淺色', dark: '深色', transparent: '透明',
+    align: '對齊', start: '頂部 / 左側', center: '置中', match: '等高 / 等寬',
+    earlier: '前移', later: '後移', remove: '移除', cancel: '取消',
+    create: '產生圖片', loading: '正在讀取圖片…', creating: '正在產生圖片…',
+    empty: '請至少加入兩張圖片。', preview: '組合圖片預覽', scaled: '已等比例縮小',
+    noImage: '剪貼簿中沒有圖片。', tooMany: '最多可組合 32 張圖片。',
+    invalid: '無法讀取此圖片。', unsupported: '不支援此圖片格式。', fileLimit: '圖片超過 48 MiB。',
+    budget: '所選圖片超過 96 MiB 的輸入上限。',
+    tooLarge: '無法在畫布尺寸限制內產生圖片。請縮小間距或減少圖片。',
+    workspaceChanged: '工作區已變更，請重新開啟組合圖片。',
+    file: '組合圖片.png',
+  },
+};
+
+function layout(images, { direction = 'horizontal', gap = 12, alignment = 'start' } = {}) {
+  if (!images.length) return null;
+  if (images.some(({ naturalWidth, naturalHeight }) =>
+    !globalThis.EditHereImage.validSize(naturalWidth, naturalHeight))) throw new RangeError('Invalid source size');
+
+  const vertical = direction === 'vertical';
+  const grid = direction === 'grid';
+  const matchHeight = !vertical && !grid;
+  const matchSize = alignment === 'match'
+    ? Math.min(...images.map(image => matchHeight ? image.naturalHeight : image.naturalWidth))
+    : 0;
+  const sizes = images.map(({ naturalWidth, naturalHeight }) => {
+    const scale = matchSize ? matchSize / (matchHeight ? naturalHeight : naturalWidth) : 1;
+    return { width: Math.max(1, Math.round(naturalWidth * scale)), height: Math.max(1, Math.round(naturalHeight * scale)) };
+  });
+  const cellWidth = Math.max(...sizes.map(size => size.width));
+  const cellHeight = Math.max(...sizes.map(size => size.height));
+  const columns = Math.ceil(Math.sqrt(sizes.length));
+  const offset = (available, used) => alignment === 'start' ? 0 : Math.floor((available - used) / 2);
+  let next = 0;
+  const rects = sizes.map(({ width, height }, i) => {
+    if (grid) return { x: (i % columns) * (cellWidth + gap) + offset(cellWidth, width),
+      y: Math.floor(i / columns) * (cellHeight + gap) + offset(cellHeight, height), width, height };
+    const position = next;
+    next += (vertical ? height : width) + gap;
+    return { x: vertical ? offset(cellWidth, width) : position,
+      y: vertical ? position : offset(cellHeight, height), width, height };
+  });
+  const width = grid ? columns * (cellWidth + gap) - gap : vertical ? cellWidth : next - gap;
+  const height = grid ? Math.ceil(sizes.length / columns) * (cellHeight + gap) - gap : vertical ? next - gap : cellHeight;
+  const scale = Math.min(1, limits.side / Math.max(width, height), Math.sqrt(limits.pixels / width / height));
+  const scaled = rects.map(({ x, y, width, height }) => ({
+    x: Math.floor(x * scale), y: Math.floor(y * scale),
+    width: Math.floor((x + width) * scale) - Math.floor(x * scale),
+    height: Math.floor((y + height) * scale) - Math.floor(y * scale),
+  }));
+  const result = { width: Math.floor(width * scale), height: Math.floor(height * scale), rects: scaled, scale };
+  if (!globalThis.EditHereImage.validSize(result.width, result.height) ||
+      scaled.some(rect => !rect.width || !rect.height)) throw new RangeError('Combined image exceeds canvas limits');
+  return result;
+}
+
+function context(canvas, width, height, background) {
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  if (background) {
+    ctx.fillStyle = background;
+    ctx.fillRect(0, 0, width, height);
+  }
+  return ctx;
+}
+
+async function drawImage(image, ctx, x, y, width, height) {
+  const bitmap = await E.decodeBitmap(image);
+  try {
+    ctx.drawImage(bitmap, x, y, width, height);
+  } finally {
+    bitmap.close?.();
+  }
+}
+
+async function composePng(images, { width, height, rects }, background) {
+  const canvas = document.createElement('canvas');
+  try {
+    const ctx = context(canvas, width, height, background);
+    for (const [i, { x, y, width, height }] of rects.entries()) await drawImage(images[i], ctx, x, y, width, height);
+    return await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
+}
+
+const isOpen = () => !!document.querySelector('dialog.image-combine[open]');
+
+function open({ language, initial = [], readClipboard, onCreate }) {
+  if (isOpen()) return;
+  const t = copy[language] ?? copy.en;
+  const dialog = document.createElement('dialog');
+  dialog.className = 'image-combine';
+  dialog.setAttribute('aria-labelledby', 'image-combine-title');
+  dialog.innerHTML = `
+    <h2 id="image-combine-title">${t.title}</h2>
+    <div class="image-combine-options">
+      <label>${t.layout}<select name="direction"><option value="horizontal">${t.horizontal}</option><option value="vertical">${t.vertical}</option><option value="grid">${t.grid}</option></select></label>
+      <label>${t.gap}<select name="gap"><option value="0">0 px</option><option value="12" selected>12 px</option><option value="24">24 px</option></select></label>
+      <label>${t.background}<select name="background"><option value="#ffffff">${t.light}</option><option value="#22262e">${t.dark}</option><option value="">${t.transparent}</option></select></label>
+      <label>${t.align}<select name="alignment"><option value="start">${t.start}</option><option value="center">${t.center}</option><option value="match">${t.match}</option></select></label>
+    </div>
+    <div class="image-combine-main">
+      <section class="image-combine-inputs">
+        <button class="button secondary image-combine-add" autofocus>${t.add}</button>
+        <input type="file" accept="image/*,.tif,.tiff,.heic,.heif" multiple hidden>
+        <p>${t.hint}</p><ol></ol>
+      </section>
+      <div class="image-combine-preview"><p></p><canvas role="img" aria-label="${t.preview}" hidden></canvas></div>
+    </div>
+    <footer><span role="status"></span><button class="button secondary image-combine-cancel">${t.cancel}</button>
+      <button class="button primary image-combine-create">${t.create}</button></footer>`;
+  const find = selector => dialog.querySelector(selector);
+  const list = find('ol'), input = find('input'), preview = find('canvas'), details = find('.image-combine-preview p');
+  const status = find('[role="status"]'), add = find('.image-combine-add');
+  const cancel = find('.image-combine-cancel'), create = find('.image-combine-create');
+  const options = () => ({
+    direction: find('[name="direction"]').value,
+    gap: Number(find('[name="gap"]').value),
+    alignment: find('[name="alignment"]').value,
+    background: find('[name="background"]').value,
+  });
+  const images = [];
+  let pending = 0, creating = false, dragged = null, plan, queue = Promise.resolve();
+  function update() {
+    const { background, ...settings } = options();
+    try {
+      plan = layout(images, settings);
+      details.textContent = plan ? `${plan.width} × ${plan.height} px${plan.scale < 1 ? ' · ' + t.scaled : ''}` : t.empty;
+    } catch {
+      plan = null;
+      details.textContent = t.tooLarge;
+    }
+    preview.hidden = !plan;
+    create.disabled = !plan || images.length < 2 || !!pending || creating;
+    if (!plan) return;
+    const scale = Math.min(1, 680 / plan.width, 320 / plan.height);
+    const ctx = context(preview, Math.max(1, Math.ceil(plan.width * scale)), Math.max(1, Math.ceil(plan.height * scale)), background);
+    plan.rects.forEach(({ x, y, width, height }, i) =>
+      ctx.drawImage(images[i].thumbnail, x * scale, y * scale, width * scale, height * scale));
+  }
+  function move(from, to) {
+    if (creating || from === to) return;
+    const row = list.children[from], focused = row.contains(document.activeElement) ? document.activeElement : null;
+    images.splice(to, 0, images.splice(from, 1)[0]);
+    list.insertBefore(row, list.children[from < to ? to + 1 : to] ?? null);
+    focused?.focus();
+    update();
+  }
+  function appendRow(image) {
+    const row = document.createElement('li');
+    row.draggable = true;
+    row.ondragstart = event => { dragged = image; event.dataTransfer.setData('text/plain', image.name); };
+    row.ondragend = () => { dragged = null; };
+    const name = document.createElement('span');
+    name.textContent = name.title = image.name;
+    row.append(image.thumbnail, name);
+    function rowButton(symbol, label, action) {
+      const button = document.createElement('button');
+      button.className = 'button secondary';
+      button.textContent = symbol;
+      button.title = label;
+      button.setAttribute('aria-label', `${label} · ${image.name}`);
+      button.onclick = () => { if (!creating) action(images.indexOf(image)); };
+      row.append(button);
+    }
+    rowButton('↑', t.earlier, index => { if (index > 0) move(index, index - 1); });
+    rowButton('↓', t.later, index => { if (index < images.length - 1) move(index, index + 1); });
+    rowButton('×', t.remove, index => {
+      images.splice(index, 1);
+      (row.nextElementSibling?.querySelector('button') ?? row.previousElementSibling?.querySelector('button') ?? add).focus();
+      row.remove();
+      update();
+    });
+    list.append(row);
+  }
+  function enqueue(load) {
+    if (creating) return;
+    // Read each clipboard immediately, then append batches in the order they arrived.
+    const batch = Promise.resolve().then(load).then(value => ({ value }), error => ({ error }));
+    pending++;
+    status.textContent = t.loading;
+    update();
+    queue = queue.then(async () => {
+      const failure = [];
+      try {
+        const { value, error } = await batch;
+        if (error) throw error;
+        for (const getFile of value) {
+          if (!dialog.open) return;
+          if (images.length >= maxInputs) { failure.push(t.tooMany); break; }
+          let file;
+          try {
+            file = await getFile();
+            const [image] = await E.readFiles([file], images);
+            const scale = Math.min(1, 256 / Math.max(image.naturalWidth, image.naturalHeight));
+            const thumbnail = document.createElement('canvas');
+            const ctx = context(thumbnail, Math.ceil(image.naturalWidth * scale), Math.ceil(image.naturalHeight * scale));
+            await drawImage(image, ctx, 0, 0, thumbnail.width, thumbnail.height);
+            if (!dialog.open) return;
+            image.thumbnail = thumbnail;
+            images.push(image);
+            appendRow(image);
+            update();
+          } catch (error) {
+            const why = { file_too_large: t.fileLimit, budget_exceeded: t.budget,
+              unsupported_format: t.unsupported }[error?.code] ?? t.invalid;
+            failure.push(file?.name ? `${file.name} · ${why}` : why);
+          }
+        }
+        if (!value.length) failure.push(t.noImage);
+      } catch (error) {
+        failure.push(error?.message || t.invalid);
+      } finally {
+        pending--;
+        if (dialog.open) {
+          status.textContent = failure.length ? failure.join(' · ') : pending ? t.loading : '';
+          update();
+        }
+      }
+    });
+  }
+  const addFiles = files => enqueue(() => files.map(file => () => file));
+  add.onclick = () => input.click();
+  input.onchange = () => { if (input.files.length) addFiles([...input.files]); input.value = ''; };
+  dialog.onchange = event => { if (event.target instanceof HTMLSelectElement) update(); };
+  dialog.addEventListener('paste', event => {
+    event.preventDefault();
+    event.stopPropagation();
+    const files = [...event.clipboardData?.files ?? []];
+    if (!files.length) files.push(...[...event.clipboardData?.items ?? []].map(item => item.getAsFile()).filter(Boolean));
+    if (files.length || !readClipboard) addFiles(files);
+    else enqueue(async () => (await readClipboard()).map(file => () => file));
+  });
+  if (readClipboard) dialog.addEventListener('keydown', event => {
+    if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey || event.key.toLowerCase() !== 'v') return;
+    event.preventDefault();
+    if (!event.repeat) enqueue(async () => (await readClipboard()).map(file => () => file));
+  });
+  for (const type of ['dragenter', 'dragleave', 'dragover', 'drop']) dialog.addEventListener(type, event => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (type !== 'drop' || creating) return;
+    const files = [...event.dataTransfer.files];
+    if (files.length) addFiles(files);
+    else if (dragged) {
+      const target = Array.from(list.children).indexOf(event.target.closest('li'));
+      if (target >= 0) move(images.indexOf(dragged), target);
+      dragged = null;
+    }
+  });
+  cancel.onclick = () => dialog.close();
+  dialog.oncancel = event => { if (creating) event.preventDefault(); };
+  dialog.onclose = () => dialog.remove();
+  create.onclick = async () => {
+    if (create.disabled) return;
+    const { background } = options();
+    creating = true;
+    dialog.querySelectorAll('button,select').forEach(element => { element.disabled = true; });
+    status.textContent = t.creating;
+    try {
+      const blob = await composePng(images, plan, background).catch(() => null);
+      if (!blob?.size) { status.textContent = t.tooLarge; return; }
+      if (blob.size > limits.bytes) { status.textContent = t.fileLimit; return; }
+      await onCreate(new File([blob], t.file, { type: 'image/png' }));
+      dialog.close();
+    } catch (error) {
+      status.textContent = error?.message || t.tooLarge;
+    } finally {
+      creating = false;
+      if (dialog.open) {
+        dialog.querySelectorAll('button,select').forEach(element => { element.disabled = false; });
+        update();
+      }
+    }
+  };
+  document.body.append(dialog);
+  dialog.showModal();
+  update();
+  if (initial.length) enqueue(() => initial);
+}
+
+const imageCombine = { layout, open, isOpen, copy };
+return imageCombine;
 
 })();</script><script>(function (root, factory) {
   'use strict';
@@ -3027,7 +3410,7 @@ function dilate(input,w,h,rx,ry) {
 (() => {
   'use strict';
   const $ = id => document.getElementById(id), L = globalThis.EditHereLayout, F = globalThis.EditHereFeedback,I=globalThis.EditHereImage,B=globalThis.EditHereBundle;
-  const E = EditHereEmbeddedImages;
+  const E = EditHereEmbeddedImages, C = EditHereImageCombine;
   const setProjectBytes = 512 * 1024 * 1024, videoProjectBytes = 160 * 1024 * 1024;
   const clone = value => JSON.parse(JSON.stringify(value));
   const uid = () => 'id-' + (globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2));
@@ -3093,7 +3476,15 @@ function dilate(input,w,h,rx,ry) {
   function isSet() {return session?.kind==='set';}
   function canCropCanvas() {return !!doc&&session.kind!=='video'&&!agentBound;}
   function canEditPages() {return isSet()&&(!agentBound||session.editablePages);}
-  function syncSetOwnership(){for(const id of ['capture-page','add-pages','manage-pages','pages-dialog-add'])$(id).disabled=isSet()&&!canEditPages();}
+  function canCombine() {
+    return !pendingImport && session?.kind !== 'video' && (!agentBound || canEditPages()) &&
+      document.body.dataset.agentLocked !== 'true' && document.body.dataset.agentState !== 'completed';
+  }
+  function syncSetOwnership(){
+    for(const id of ['capture-page','add-pages','manage-pages','pages-dialog-add'])$(id).disabled=isSet()&&!canEditPages();
+    $('combine-images').hidden=!session||!canCombine();
+    $('combine-pages').hidden=!canCombine();
+  }
   function pageIndexOf(id=doc?.id) {return isSet()?session.pages.findIndex(page=>page.id===id):-1;}
   function pageDisplayName(page) {const at=pageIndexOf(page.id);return page.name||('页面 '+(at<0?1:at+1));}
   function pageContentCount(page) {return page?page.notes.length+movementMarkers(page).filter(marker=>!marker.noteId).length:0;}
@@ -3283,7 +3674,7 @@ function dilate(input,w,h,rx,ry) {
     if(Math.hypot(end.x-start.x,end.y-start.y)<.01){const first=Math.hypot(b.x1-a.x1,b.y1-a.y1),last=Math.hypot(b.x2-a.x2,b.y2-a.y2);start=first>=last?{x:a.x1,y:a.y1}:{x:a.x2,y:a.y2};end=first>=last?{x:b.x1,y:b.y1}:{x:b.x2,y:b.y2};}
     return {start,end};
   }
-  function markerAnchor(m,scale=zoom) {const {start,end}=markerLine(m),dx=(end.x-start.x)*scale,dy=(end.y-start.y)*scale,length=Math.hypot(dx,dy);let x=(start.x+end.x)/2*scale,y=(start.y+end.y)/2*scale;if(length>0&&length<40){const shift=20,lengthSafe=Math.max(length,.001);x-=dy/lengthSafe*shift;y+=dx/lengthSafe*shift;}return {x:clamp(x,14,Math.max(14,session.width*scale-14)),y:clamp(y,14,Math.max(14,session.height*scale-14))};}
+  function markerAnchor(m,scale=zoom,{width,height}=session) {const {start,end}=markerLine(m),dx=(end.x-start.x)*scale,dy=(end.y-start.y)*scale,length=Math.hypot(dx,dy);let x=(start.x+end.x)/2*scale,y=(start.y+end.y)/2*scale;if(length>0&&length<40){const shift=20,lengthSafe=Math.max(length,.001);x-=dy/lengthSafe*shift;y+=dx/lengthSafe*shift;}return {x:clamp(x,14,Math.max(14,width*scale-14)),y:clamp(y,14,Math.max(14,height*scale-14))};}
   function hitMovement(p) {if(!annotationsVisible||!doc?.layout)return null;const markers=movementMarkers();for(let i=markers.length-1;i>=0;i--){const m=markers[i],{start,end}=markerLine(m),dx=end.x-start.x,dy=end.y-start.y,length=dx*dx+dy*dy,t=length?clamp(((p.x-start.x)*dx+(p.y-start.y)*dy)/length,0,1):0;if(Math.hypot(p.x-start.x-dx*t,p.y-start.y-dy*t)*zoom<8)return m;}return null;}
   function componentNoteBounds(n,d=doc) {return !d?.layout?null:(n.groupIds||[n.groupId]).filter(Boolean).map(id=>L.bounds(d.layout,id)).filter(Boolean).reduce((r,b)=>unionRect(r,b),null);}
   const movementPlaceholder = '位置变化，点击可写下想法...';
@@ -3959,7 +4350,7 @@ function dilate(input,w,h,rx,ry) {
     const line=Math.max(1,width/800),markers=movementMarkers(d);
     p.lineWidth=line*2;p.lineCap='round';p.lineJoin='round';
     for(const m of markers){const {start,end}=markerLine(m),dx=end.x-start.x,dy=end.y-start.y,length=Math.hypot(dx,dy);if(length<.0001)continue;const ux=dx/length,uy=dy/length,head=Math.min(9*line,length*.35);p.strokeStyle='white';p.lineWidth=4*line;p.beginPath();p.moveTo(start.x,start.y);p.lineTo(end.x,end.y);p.stroke();p.strokeStyle='#346df1';p.lineWidth=1.5*line;p.beginPath();p.moveTo(start.x,start.y);p.lineTo(end.x,end.y);p.moveTo(end.x-ux*head-uy*head*.5,end.y-uy*head+ux*head*.5);p.lineTo(end.x,end.y);p.lineTo(end.x-ux*head+uy*head*.5,end.y-uy*head-ux*head*.5);p.stroke();p.fillStyle='white';p.beginPath();p.arc(start.x,start.y,3*line,0,Math.PI*2);p.fill();p.stroke();}
-    p.lineWidth=line*2;p.strokeStyle='#346df1';p.font=`bold ${Math.round(line*13)}px sans-serif`;for(const [i,n] of noteEntries(d).entries()){if(n.draft)continue;const r=noteRect(n,d);if(!r)continue;if(!n.movement&&!n.embeddedImageId&&r.x2>r.x1)p.strokeRect(r.x1,r.y1,r.x2-r.x1,r.y2-r.y1);const marker=markers.find(m=>m.noteId===n.id),image=noteImage(n,d),at=image?E.annotationAnchor(image,imageBounds(d)):marker?markerAnchor(marker,1):{x:r.x1,y:r.y1},x=clamp(at.x,12*line,c.width-12*line),y=clamp(at.y,12*line,c.height-12*line);p.fillStyle='#346df1';p.beginPath();p.arc(x,y,line*12,0,Math.PI*2);p.fill();p.fillStyle='#fff';p.textAlign='center';p.textBaseline='middle';p.fillText(String(i+1),x,y);}return c;}
+    p.lineWidth=line*2;p.strokeStyle='#346df1';p.font=`bold ${Math.round(line*13)}px sans-serif`;for(const [i,n] of noteEntries(d).entries()){if(n.draft)continue;const r=noteRect(n,d);if(!r)continue;if(!n.movement&&!n.embeddedImageId&&r.x2>r.x1)p.strokeRect(r.x1,r.y1,r.x2-r.x1,r.y2-r.y1);const marker=markers.find(m=>m.noteId===n.id),image=noteImage(n,d),at=image?E.annotationAnchor(image,imageBounds(d)):marker?markerAnchor(marker,1,c):{x:r.x1,y:r.y1},x=clamp(at.x,12*line,c.width-12*line),y=clamp(at.y,12*line,c.height-12*line);p.fillStyle='#346df1';p.beginPath();p.arc(x,y,line*12,0,Math.PI*2);p.fill();p.fillStyle='#fff';p.textAlign='center';p.textBaseline='middle';p.fillText(String(i+1),x,y);}return c;}
   function annotatedData(d) {return annotatedCanvas(d).toDataURL('image/png');}
 
   function annotatedPageExports() {
@@ -4344,6 +4735,39 @@ function dilate(input,w,h,rx,ry) {
     return {area:viewport,canvas:stage,bounds:new DOMRect(view.left,top,right-view.left,bottom-top)};
   }
   const dropLanguage = /^zh-(?:TW|HK|MO|Hant)(?:-|$)/i.test(navigator.language) ? 'zh-TW' : /^zh/i.test(navigator.language) ? 'zh-CN' : 'en';
+  function openCombine(fromPages) {
+    if(busy||!canCombine()||document.querySelector('dialog[open]'))return;
+    const original=session, t=C.copy[dropLanguage];
+    C.open({
+      language:dropLanguage,
+      initial:fromPages ? session.pages.map(page=>async()=>{
+        const canvas=annotatedCanvas(page);
+        try {
+          const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+          if(!blob)throw new Error(t.invalid);
+          return new File([blob],pageDisplayName(page),{type:'image/png'});
+        } finally {canvas.width=canvas.height=0;}
+      }) : [],
+      onCreate:async file=>{
+        const data=await E.encodeBlob(file), image=await decode(data);
+        if(session!==original||!canCombine())throw new Error(t.workspaceChanged);
+        const page=makeDoc(image,data,null,uid(),captureAt('file',file.name));
+        page.name=file.name.replace(/\.png$/i,'');
+        if(session)addPageDocs([page],{quiet:true});
+        else {
+          session={kind:'image',name:file.name,width:image.naturalWidth,height:image.naturalHeight,document:page};
+          doc=page;activate();detect(doc);changed();
+        }
+      },
+    });
+  }
+  for(const [id,label] of [['combine-empty','title'],['combine-images','title'],['combine-pages','pages']]){
+    const button=$(id);
+    button.title=C.copy[dropLanguage][label];
+    button.setAttribute('aria-label',button.title);
+    if(id==='combine-empty')button.textContent=button.title;
+    button.onclick=()=>openCombine(id==='combine-pages');
+  }
   const embedNoteCopy = {
     'zh-CN': {label:'贴图',placeholder:'贴图已放置，点击可补充说明…'},
     'zh-TW': {label:'貼圖',placeholder:'貼圖已放置，點選可補充說明…'},
@@ -4563,6 +4987,7 @@ function dilate(input,w,h,rx,ry) {
     completedAgent() {
       dirty=false;document.body.dataset.agentState='completed';
       $('workspace').inert=true;$('open').disabled=true;
+      syncSetOwnership();
       globalThis.EditHereChrome?.syncGeometry(null);
     }
   };

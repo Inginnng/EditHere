@@ -201,8 +201,8 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
         const reply = (data) => queueMicrotask(() => send({ type: 'rpcResult', id, ok: true, data }));
         const imageCall = method === 'image.import' || method === 'clipboard.pasteImage';
         const behavior = imageCall && window.testImageResponses?.shift();
-        const addPage = (name) => {
-          const imported = { ...firstPage, id: name, name };
+        const addPage = (name, image = {}) => {
+          const imported = { ...firstPage, id: name, name, ...image };
           pages.push(imported);
           activePageId = imported.id;
           publishPages();
@@ -215,6 +215,10 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
         if (behavior?.transport) throw new Error("Transport failed");
         if (behavior?.timeout) {
           window.testLateImport = () => { addPage(params.name); reply({}); };
+          return;
+        }
+        if (method === 'clipboard.pasteImage' && params?.embed && behavior?.images) {
+          reply({ pasted: true, images: behavior.images });
           return;
         }
         if (behavior?.pasted) {
@@ -268,7 +272,12 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
             break;
           case 'image.import': {
             const name = params.name.replace(/\.png$/, '');
-            addPage(name);
+            if (location.search === '?combine') {
+              const header = Uint8Array.from(atob(params.base64.slice(0, 32)), char => char.charCodeAt(0));
+              const view = new DataView(header.buffer);
+              addPage(name, { imageUrl: 'data:image/png;base64,' + params.base64,
+                width: view.getUint32(16), height: view.getUint32(20), annotations: [] });
+            } else addPage(name);
             reply({});
             break;
           }
@@ -463,6 +472,77 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     panel.y >= bounds.y + bounds.height || panel.y + panel.height <= bounds.y);
   await page.mouse.move(1, 1);
   await loupe.waitFor({ state: 'hidden' });
+
+  await t.test('B2 combines clipboard screenshots into a new annotatable page', async (t) => {
+    const editor = await newPage({ locale: 'en', viewport: { width: 1400, height: 900 } });
+    t.after(() => editor.close());
+    editor.setDefaultTimeout(8000);
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url + '?combine');
+    await editor.getByRole('button', { name: 'Combine project pages', exact: true }).click();
+    const dialog = editor.getByRole('dialog', { name: 'Combine images' });
+    await dialog.getByText('Fixture', { exact: true }).waitFor();
+    await editor.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+
+    await editor.getByRole('button', { name: 'Combine images', exact: true }).click();
+    await editor.evaluate(() => {
+      const capture = (name, color, width, height) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = color;
+        ctx.fillRect(0, 0, width, height);
+        return { name, dataUrl: canvas.toDataURL('image/png') };
+      };
+      window.testImageResponses = [
+        { images: [capture('Settings.png', 'red', 120, 90)] },
+        { images: [capture('Results.png', 'blue', 70, 80), capture('Extra.png', 'lime', 20, 20)] },
+      ];
+    });
+    await editor.keyboard.press('Control+v');
+    await editor.keyboard.press('Control+v');
+    await dialog.getByText('Extra.png', { exact: true }).waitFor();
+    await dialog.getByRole('button', { name: 'Remove · Extra.png' }).click();
+    await dialog.getByRole('button', { name: 'Move earlier · Results.png' }).click();
+    await dialog.getByLabel('Spacing').selectOption('0');
+    assert.equal(await editor.locator('.gallery-thumb-btn').count(), 1);
+    await dialog.getByText('190 × 90 px').waitFor();
+    await dialog.getByRole('button', { name: 'Create image' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    await editor.locator('[data-page-id="Combined image"]').waitFor();
+    assert.equal(await editor.locator('.gallery-thumb-btn').count(), 2);
+    const result = await editor.evaluate(async () => {
+      const imports = window.testMessages.filter(({method}) => method === 'image.import');
+      const clipboards = window.testMessages.filter(({method}) => method === 'clipboard.pasteImage');
+      const img = new Image();
+      img.src = 'data:image/png;base64,' + imports[0].params.base64;
+      await img.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      return { imports: imports.length, clipboards: clipboards.map(({params}) => params.embed),
+        pixels: [10, 120].map(x => [...ctx.getImageData(x, 10, 1, 1).data]) };
+    });
+    assert.deepEqual(result, { imports: 1, clipboards: [true, true], pixels: [[0, 0, 255, 255], [255, 0, 0, 255]] });
+
+    await editor.getByRole('button', { name: 'Collapse Annotation Panel' }).click();
+    await editor.getByRole('button', { name: 'Point Annotation', exact: true }).click();
+    await editor.locator('.artboard').click();
+    await editor.locator('.artboard .point-pin').click();
+    const note = editor.locator('.inline-note-popover textarea');
+    await note.fill('Setting affects the result');
+    await note.press('Enter');
+    await editor.keyboard.press('Control+s');
+    await editor.waitForFunction(() => window.testMessages.some(({method}) => method === 'file.saveProject'));
+    const saved = await editor.evaluate(() => window.testMessages.find(({method}) => method === 'file.saveProject').params.payload.pages);
+    assert.deepEqual(saved.map(({id}) => id), ['one', 'Combined image']);
+    assert.equal(saved[1].annotations[0].text, 'Setting affects the result');
+    assert.ok(saved[1].annotations[0].point.x < 190);
+  });
 
   await t.test('rectangle selection keeps its number and all eight resize handles usable', async () => {
     await magnifier.click();

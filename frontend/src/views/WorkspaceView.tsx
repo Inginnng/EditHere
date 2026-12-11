@@ -5,6 +5,7 @@ import { useI18n } from '../i18n';
 import { canHandleShortcut, createShortcutMatcher, TEXT_INPUT_SELECTOR } from '../utils/shortcuts';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject } from 'react';
 import embeddedImages, { type EmbedErrorCode } from '../../../shared/embedded-images.mjs';
+import imageCombine from '../../../shared/image-combine.mjs';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import * as Tabs from '@radix-ui/react-tabs';
@@ -265,6 +266,7 @@ interface WorkspaceViewProps {
   onHydratePageBlocks?: (pageId: string, blocks: ExplodeBlock[]) => void;
   onUpdateGroupNotes: (updater: (prev: GroupNote[]) => GroupNote[]) => void;
   onOpenFiles: () => void;
+  onCombineImages: (fromPages?: boolean) => void;
   onPasteImage: () => void;
   onViewShortcut: (event: KeyboardEvent) => void;
   onAnalyze: () => void;
@@ -413,6 +415,7 @@ export default function WorkspaceView({
   onHydratePageBlocks,
   onUpdateGroupNotes,
   onOpenFiles,
+  onCombineImages,
   onPasteImage,
   onViewShortcut,
   onAnalyze,
@@ -2592,7 +2595,7 @@ export default function WorkspaceView({
     const matchShortcut = createShortcutMatcher(shortcuts, WORKSPACE_SHORTCUT_IDS);
     const matchDialogShortcut = createShortcutMatcher(shortcuts, ['close']);
     const onKeyDown = (event: KeyboardEvent) => {
-      if (galleryDialogOpenRef.current || event.repeat) return;
+      if (galleryDialogOpenRef.current || imageCombine.isOpen() || event.repeat) return;
       if (!canHandleShortcut(event)) {
         if (!event.defaultPrevented && !event.isComposing && matchDialogShortcut(event) &&
             event.target instanceof Element && event.target.closest('.note-textarea')) {
@@ -3715,6 +3718,10 @@ export default function WorkspaceView({
             >
               <ImportImageIcon size={16} />
             </button>
+            <button className="dock-tool icon-only" onClick={() => onCombineImages()}
+              aria-label={t("workspace.combineImages")} {...tipProps(t("workspace.combineImages"))}>
+              <CopyImageIcon size={16} />
+            </button>
 
             {renderWorkspaceActions(true)}
           </div>
@@ -3734,6 +3741,10 @@ export default function WorkspaceView({
         {/* Multi-Page Gallery Strip */}
         <div className="gallery-strip" role="group" aria-label={t("workspace.projectPages")} ref={galleryStripRef}>
           <span className="badge neutral">{t("workspace.projectPageCount", { count: pages.length })}</span>
+          {pages.some(page => page.imageUrl) && (
+            <button className="button ghost sm" onClick={() => onCombineImages(true)} title={t("workspace.combinePages")}
+              aria-label={t("workspace.combinePages")}><CopyImageIcon size={15} /></button>
+          )}
           {orderedGalleryPages.map(({ page, originalIndex }) => {
             const count = page.annotations.length;
             const hasValidationError = validationIssues.some((issue) => issue.pageId === page.id) ||

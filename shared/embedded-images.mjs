@@ -452,6 +452,6 @@ function watchDrop({ zone, labels, onEmbed, onOpen, emptyOverlay }) {
   };
 }
 
-const embeddedImages = { handles, placements, contains, move, resize, resizeCursor, normalizeRotation, dragRotation, cropImage, sourceRect, annotationRect, annotationAnchor, visiblePlacement, draw,
+const embeddedImages = { handles, placements, contains, move, resize, resizeCursor, normalizeRotation, dragRotation, cropImage, sourceRect, annotationRect, annotationAnchor, visiblePlacement, draw, decodeBitmap, encodeBlob,
   looksLikeImage, readFiles, bitmap, checkBudget, feedback, watchDrop };
 export default embeddedImages;

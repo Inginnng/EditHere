@@ -1,0 +1,48 @@
+.image-combine {
+  box-sizing: border-box;
+  width: min(760px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  padding: 20px;
+  color: var(--ink);
+  background: var(--surface, var(--panel));
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow-dialog, var(--shadow));
+}
+.image-combine::backdrop { background: #17203855; }
+.image-combine h2 { margin: 0 0 14px; font-size: 18px; }
+.image-combine-options { display: flex; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 12px; }
+.image-combine-options label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.image-combine select {
+  font: inherit;
+  color: var(--ink);
+  background: var(--surface, var(--panel));
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px;
+}
+.image-combine-main { display: grid; grid-template-columns: minmax(220px, 2fr) minmax(0, 3fr); gap: 12px; }
+.image-combine-inputs, .image-combine-preview { min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 9px; }
+.image-combine p { margin: 6px 0 0; font-size: 12px; color: var(--muted); }
+.image-combine ol { display: grid; gap: 5px; max-height: min(260px, 33dvh); overflow: auto; margin: 8px 0 0; padding: 0; }
+.image-combine ol:empty { display: none; }
+.image-combine li { display: flex; align-items: center; gap: 4px; min-height: 35px; cursor: grab; }
+.image-combine li canvas { width: 34px; height: 30px; object-fit: contain; }
+.image-combine li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.image-combine li button { min-width: 24px; min-height: 26px; height: 26px; padding: 0 4px; }
+.image-combine-preview { display: grid; justify-items: center; align-content: start; gap: 10px; }
+.image-combine-preview canvas {
+  display: block;
+  max-width: 100%;
+  max-height: min(320px, 35dvh);
+  object-fit: contain;
+  background: conic-gradient(#d7dbe2 25%, #f5f6f9 0 50%, #d7dbe2 0 75%, #f5f6f9 0) 0 0 / 16px 16px;
+}
+.image-combine canvas[hidden] { display: none; }
+.image-combine footer { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; align-items: center; margin-top: 14px; }
+.image-combine [role="status"] { flex: 1 1 180px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+@media (max-width: 550px) {
+  .image-combine-main { grid-template-columns: 1fr; }
+  .image-combine ol { max-height: 140px; }
+}

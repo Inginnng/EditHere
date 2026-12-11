@@ -53,7 +53,8 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,[tabindex]:focus
 .drop-card strong { font-size:16px;font-weight:600;margin-bottom:9px; }
 .drop-card>span:not(.drop-symbol) { color:var(--muted);font-size:12px; }
 .drop-card small { font:10px var(--mono);color:var(--muted);margin-top:18px; }
-.demo { margin-top:13px;gap:16px;font-size:12px; }
+.empty-actions { display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:8px;margin-top:13px; }
+.demo { gap:16px;font-size:12px; }
 .features { display:flex;justify-content:center;gap:25px;margin-top:24px;font-size:11px;color:var(--muted); }
 .features>span { display:flex;align-items:center;gap:6px; }
 .features .icon { width:16px;height:16px; }

@@ -491,6 +491,8 @@ const messages = {
   "workspace.highlighter": "荧光笔",
   "workspace.imagePinnedInAFloatingWindow": "已生成桌面置顶贴图窗",
   "workspace.importImage": "导入图片",
+  "workspace.combineImages": "组合图片",
+  "workspace.combinePages": "组合项目页面",
   "workspace.liveFeedbackJson": "实时反馈 JSON",
   "workspace.medium": "中",
   "workspace.moreActions": "更多操作",

@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id), L = globalThis.EditHereLayout, F = globalThis.EditHereFeedback,I=globalThis.EditHereImage,B=globalThis.EditHereBundle;
-  const E = EditHereEmbeddedImages;
+  const E = EditHereEmbeddedImages, C = EditHereImageCombine;
   const setProjectBytes = 512 * 1024 * 1024, videoProjectBytes = 160 * 1024 * 1024;
   const clone = value => JSON.parse(JSON.stringify(value));
   const uid = () => 'id-' + (globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2));
@@ -68,7 +68,15 @@
   function isSet() {return session?.kind==='set';}
   function canCropCanvas() {return !!doc&&session.kind!=='video'&&!agentBound;}
   function canEditPages() {return isSet()&&(!agentBound||session.editablePages);}
-  function syncSetOwnership(){for(const id of ['capture-page','add-pages','manage-pages','pages-dialog-add'])$(id).disabled=isSet()&&!canEditPages();}
+  function canCombine() {
+    return !pendingImport && session?.kind !== 'video' && (!agentBound || canEditPages()) &&
+      document.body.dataset.agentLocked !== 'true' && document.body.dataset.agentState !== 'completed';
+  }
+  function syncSetOwnership(){
+    for(const id of ['capture-page','add-pages','manage-pages','pages-dialog-add'])$(id).disabled=isSet()&&!canEditPages();
+    $('combine-images').hidden=!session||!canCombine();
+    $('combine-pages').hidden=!canCombine();
+  }
   function pageIndexOf(id=doc?.id) {return isSet()?session.pages.findIndex(page=>page.id===id):-1;}
   function pageDisplayName(page) {const at=pageIndexOf(page.id);return page.name||('页面 '+(at<0?1:at+1));}
   function pageContentCount(page) {return page?page.notes.length+movementMarkers(page).filter(marker=>!marker.noteId).length:0;}
@@ -258,7 +266,7 @@
     if(Math.hypot(end.x-start.x,end.y-start.y)<.01){const first=Math.hypot(b.x1-a.x1,b.y1-a.y1),last=Math.hypot(b.x2-a.x2,b.y2-a.y2);start=first>=last?{x:a.x1,y:a.y1}:{x:a.x2,y:a.y2};end=first>=last?{x:b.x1,y:b.y1}:{x:b.x2,y:b.y2};}
     return {start,end};
   }
-  function markerAnchor(m,scale=zoom) {const {start,end}=markerLine(m),dx=(end.x-start.x)*scale,dy=(end.y-start.y)*scale,length=Math.hypot(dx,dy);let x=(start.x+end.x)/2*scale,y=(start.y+end.y)/2*scale;if(length>0&&length<40){const shift=20,lengthSafe=Math.max(length,.001);x-=dy/lengthSafe*shift;y+=dx/lengthSafe*shift;}return {x:clamp(x,14,Math.max(14,session.width*scale-14)),y:clamp(y,14,Math.max(14,session.height*scale-14))};}
+  function markerAnchor(m,scale=zoom,{width,height}=session) {const {start,end}=markerLine(m),dx=(end.x-start.x)*scale,dy=(end.y-start.y)*scale,length=Math.hypot(dx,dy);let x=(start.x+end.x)/2*scale,y=(start.y+end.y)/2*scale;if(length>0&&length<40){const shift=20,lengthSafe=Math.max(length,.001);x-=dy/lengthSafe*shift;y+=dx/lengthSafe*shift;}return {x:clamp(x,14,Math.max(14,width*scale-14)),y:clamp(y,14,Math.max(14,height*scale-14))};}
   function hitMovement(p) {if(!annotationsVisible||!doc?.layout)return null;const markers=movementMarkers();for(let i=markers.length-1;i>=0;i--){const m=markers[i],{start,end}=markerLine(m),dx=end.x-start.x,dy=end.y-start.y,length=dx*dx+dy*dy,t=length?clamp(((p.x-start.x)*dx+(p.y-start.y)*dy)/length,0,1):0;if(Math.hypot(p.x-start.x-dx*t,p.y-start.y-dy*t)*zoom<8)return m;}return null;}
   function componentNoteBounds(n,d=doc) {return !d?.layout?null:(n.groupIds||[n.groupId]).filter(Boolean).map(id=>L.bounds(d.layout,id)).filter(Boolean).reduce((r,b)=>unionRect(r,b),null);}
   const movementPlaceholder = '位置变化，点击可写下想法...';
@@ -934,7 +942,7 @@
     const line=Math.max(1,width/800),markers=movementMarkers(d);
     p.lineWidth=line*2;p.lineCap='round';p.lineJoin='round';
     for(const m of markers){const {start,end}=markerLine(m),dx=end.x-start.x,dy=end.y-start.y,length=Math.hypot(dx,dy);if(length<.0001)continue;const ux=dx/length,uy=dy/length,head=Math.min(9*line,length*.35);p.strokeStyle='white';p.lineWidth=4*line;p.beginPath();p.moveTo(start.x,start.y);p.lineTo(end.x,end.y);p.stroke();p.strokeStyle='#346df1';p.lineWidth=1.5*line;p.beginPath();p.moveTo(start.x,start.y);p.lineTo(end.x,end.y);p.moveTo(end.x-ux*head-uy*head*.5,end.y-uy*head+ux*head*.5);p.lineTo(end.x,end.y);p.lineTo(end.x-ux*head+uy*head*.5,end.y-uy*head-ux*head*.5);p.stroke();p.fillStyle='white';p.beginPath();p.arc(start.x,start.y,3*line,0,Math.PI*2);p.fill();p.stroke();}
-    p.lineWidth=line*2;p.strokeStyle='#346df1';p.font=`bold ${Math.round(line*13)}px sans-serif`;for(const [i,n] of noteEntries(d).entries()){if(n.draft)continue;const r=noteRect(n,d);if(!r)continue;if(!n.movement&&!n.embeddedImageId&&r.x2>r.x1)p.strokeRect(r.x1,r.y1,r.x2-r.x1,r.y2-r.y1);const marker=markers.find(m=>m.noteId===n.id),image=noteImage(n,d),at=image?E.annotationAnchor(image,imageBounds(d)):marker?markerAnchor(marker,1):{x:r.x1,y:r.y1},x=clamp(at.x,12*line,c.width-12*line),y=clamp(at.y,12*line,c.height-12*line);p.fillStyle='#346df1';p.beginPath();p.arc(x,y,line*12,0,Math.PI*2);p.fill();p.fillStyle='#fff';p.textAlign='center';p.textBaseline='middle';p.fillText(String(i+1),x,y);}return c;}
+    p.lineWidth=line*2;p.strokeStyle='#346df1';p.font=`bold ${Math.round(line*13)}px sans-serif`;for(const [i,n] of noteEntries(d).entries()){if(n.draft)continue;const r=noteRect(n,d);if(!r)continue;if(!n.movement&&!n.embeddedImageId&&r.x2>r.x1)p.strokeRect(r.x1,r.y1,r.x2-r.x1,r.y2-r.y1);const marker=markers.find(m=>m.noteId===n.id),image=noteImage(n,d),at=image?E.annotationAnchor(image,imageBounds(d)):marker?markerAnchor(marker,1,c):{x:r.x1,y:r.y1},x=clamp(at.x,12*line,c.width-12*line),y=clamp(at.y,12*line,c.height-12*line);p.fillStyle='#346df1';p.beginPath();p.arc(x,y,line*12,0,Math.PI*2);p.fill();p.fillStyle='#fff';p.textAlign='center';p.textBaseline='middle';p.fillText(String(i+1),x,y);}return c;}
   function annotatedData(d) {return annotatedCanvas(d).toDataURL('image/png');}
 
   function annotatedPageExports() {
@@ -1319,6 +1327,39 @@
     return {area:viewport,canvas:stage,bounds:new DOMRect(view.left,top,right-view.left,bottom-top)};
   }
   const dropLanguage = /^zh-(?:TW|HK|MO|Hant)(?:-|$)/i.test(navigator.language) ? 'zh-TW' : /^zh/i.test(navigator.language) ? 'zh-CN' : 'en';
+  function openCombine(fromPages) {
+    if(busy||!canCombine()||document.querySelector('dialog[open]'))return;
+    const original=session, t=C.copy[dropLanguage];
+    C.open({
+      language:dropLanguage,
+      initial:fromPages ? session.pages.map(page=>async()=>{
+        const canvas=annotatedCanvas(page);
+        try {
+          const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+          if(!blob)throw new Error(t.invalid);
+          return new File([blob],pageDisplayName(page),{type:'image/png'});
+        } finally {canvas.width=canvas.height=0;}
+      }) : [],
+      onCreate:async file=>{
+        const data=await E.encodeBlob(file), image=await decode(data);
+        if(session!==original||!canCombine())throw new Error(t.workspaceChanged);
+        const page=makeDoc(image,data,null,uid(),captureAt('file',file.name));
+        page.name=file.name.replace(/\.png$/i,'');
+        if(session)addPageDocs([page],{quiet:true});
+        else {
+          session={kind:'image',name:file.name,width:image.naturalWidth,height:image.naturalHeight,document:page};
+          doc=page;activate();detect(doc);changed();
+        }
+      },
+    });
+  }
+  for(const [id,label] of [['combine-empty','title'],['combine-images','title'],['combine-pages','pages']]){
+    const button=$(id);
+    button.title=C.copy[dropLanguage][label];
+    button.setAttribute('aria-label',button.title);
+    if(id==='combine-empty')button.textContent=button.title;
+    button.onclick=()=>openCombine(id==='combine-pages');
+  }
   const embedNoteCopy = {
     'zh-CN': {label:'贴图',placeholder:'贴图已放置，点击可补充说明…'},
     'zh-TW': {label:'貼圖',placeholder:'貼圖已放置，點選可補充說明…'},
@@ -1538,6 +1579,7 @@
     completedAgent() {
       dirty=false;document.body.dataset.agentState='completed';
       $('workspace').inert=true;$('open').disabled=true;
+      syncSetOwnership();
       globalThis.EditHereChrome?.syncGeometry(null);
     }
   };

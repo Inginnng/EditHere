@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   CaptureIcon,
   CloseIcon,
+  CopyImageIcon,
   MoonIcon,
   OpenFolderIcon,
   SendIcon,
@@ -47,7 +48,7 @@ import type {
   UpdateProgress,
   ViewId,
 } from './bridge/types';
-import { attachRedactedPagesToPayload } from './utils/canvasCompose';
+import { attachRedactedPagesToPayload, composePageToPng, loadBitmapForPage } from './utils/canvasCompose';
 import {
   buildDraftExportSnapshot, collectPreviewIssues, parseValidationIssuesFromError,
   resolveValidationTarget, validationMessage, validationSnapshotMatches,
@@ -57,6 +58,8 @@ import { detectImageRegions } from './utils/regionDetector';
 import WorkspaceView, { type EmbeddedDropTarget } from './views/WorkspaceView';
 import embeddedImages from '../../shared/embedded-images.mjs';
 import '../../shared/embedded-images.css';
+import imageCombine from '../../shared/image-combine.mjs';
+import '../../shared/image-combine.css';
 import AnalysisView from './views/AnalysisView';
 import SettingsView from './views/SettingsView';
 
@@ -937,6 +940,30 @@ export default function App() {
     pasted: boolean; images?: { name: string; dataUrl: string }[];
   }>('clipboard.pasteImage', embed ? { embed: true } : undefined);
 
+  const clipboardFiles = (images: { name: string; dataUrl: string }[] = []) =>
+    Promise.all(images.map(async ({ name, dataUrl }) =>
+      new File([await (await fetch(dataUrl)).blob()], name, { type: 'image/png' })));
+
+  const openImageCombine = (fromPages = false) => {
+    const generation = workspaceGeneration.current;
+    const language = locale === 'zh_CN' ? 'zh-CN' : locale === 'zh_TW' ? 'zh-TW' : 'en';
+    imageCombine.open({
+      language,
+      initial: fromPages ? workspace.current.pages.filter(page => page.imageUrl).map(page => async () => {
+        const bitmap = await loadBitmapForPage(page);
+        if (!bitmap) throw new Error(t('app.couldNotOpenTheFile'));
+        const { dataUrl } = await composePageToPng(page, bitmap, true);
+        return new File([await (await fetch(dataUrl)).blob()], page.name, { type: 'image/png' });
+      }) : [],
+      readClipboard: isDesktop ? async () => clipboardFiles((await pasteDesktopImage(true)).images) : undefined,
+      onCreate: async file => {
+        if (generation !== workspaceGeneration.current) throw new Error(imageCombine.copy[language].workspaceChanged);
+        if (isDesktop) await importDesktopImage(file);
+        else handleImportImage(file);
+      },
+    });
+  };
+
   // Resolves clipboard file paths natively and opens the first video it finds.
   // Returns true when a video path was found and submitted; false otherwise.
   const openVideoFromClipboard = async (): Promise<boolean> => {
@@ -1004,8 +1031,7 @@ export default function App() {
         if (await openVideoFromClipboard()) return;
         const result = await pasteDesktopImage(!!target);
         if (target && result.images) {
-          const files = await Promise.all(result.images.map(async ({ name, dataUrl }) =>
-            new File([await (await fetch(dataUrl)).blob()], name, { type: 'image/png' })));
+          const files = await clipboardFiles(result.images);
           if (files.length && embeddedDropRef.current?.canvas === target.canvas) target.embed(files);
         }
         if (result.pasted) return;
@@ -1040,10 +1066,11 @@ export default function App() {
     };
     window.addEventListener('keydown', handleFullscreen, true);
     const clearDropWatch = embeddedImages.watchDrop({
-      zone: () => embeddedDropRef.current,
+      zone: () => imageCombine.isOpen() ? null : embeddedDropRef.current,
       labels: () => dropLabels.current,
       onEmbed: (files, event, target) => target.embed(files, event),
       onOpen: (files) => {
+        if (imageCombine.isOpen()) return;
         const video = files.find(isVideoFile);
         const project = files.length === 1 && /\.(?:edithere|json)$/i.test(files[0].name) &&
           !/\.edithere-web\.json$/i.test(files[0].name);
@@ -1053,7 +1080,7 @@ export default function App() {
       },
     });
     const handlePaste = (event: ClipboardEvent) => {
-      if (event.defaultPrevented ||
+      if (event.defaultPrevented || imageCombine.isOpen() ||
           (event.target instanceof Element && event.target.closest(TEXT_INPUT_SELECTOR))) return;
       const clipboardFiles = Array.from(event.clipboardData?.files ?? []);
       const hasVideo = clipboardFiles.some(isVideoFile);
@@ -1106,7 +1133,7 @@ export default function App() {
       workspaceIsEmpty ? ['open', 'paste', 'close'] as const : ['open', 'paste'] as const,
     );
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!canHandleShortcut(event) || event.repeat) return;
+      if (imageCombine.isOpen() || !canHandleShortcut(event) || event.repeat) return;
       const action = matchShortcut(event);
       if (action) {
         if (action === 'paste') event.preventDefault();
@@ -1396,6 +1423,8 @@ export default function App() {
                   <CaptureIcon size={16} />{t("app.screenshotTooltip")}</button>
                 <button className="button secondary" onClick={() => void openFiles()}>
                   <OpenFolderIcon size={16} />{t("app.openImageOrProject")}</button>
+                <button className="button secondary" onClick={() => openImageCombine()}>
+                  <CopyImageIcon size={16} />{t("workspace.combineImages")}</button>
               </div>
             </section>
           )}
@@ -1458,6 +1487,7 @@ export default function App() {
                 setGroupNotes(update);
               }}
               onOpenFiles={openFiles}
+              onCombineImages={openImageCombine}
               onPasteImage={() => void pasteImage(true)}
               onViewShortcut={handleViewShortcut}
               onAnalyze={() => setView('analysis')}

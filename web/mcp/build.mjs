@@ -62,6 +62,7 @@ const sourcePaths = new Set([
   path.join(web,'build.cjs'), path.join(directory,'build.mjs'),path.join(directory,'package.json'),path.join(directory,'package-lock.json'),
   path.join(root,'CMakeLists.txt'),
   path.join(root,'shared/embedded-images.mjs'), path.join(root,'shared/embedded-images.css'),
+  path.join(root,'shared/image-combine.mjs'), path.join(root,'shared/image-combine.css'),
   path.join(iconDirectory,'manifest.json'), path.join(iconDirectory,'LICENSE'),
   ...iconManifest.icons.map(icon=>path.join(iconDirectory,icon.file)),
   ...['brand/edithere-lockup.svg','brand/edithere-lockup-light.svg','icons/edithere.svg'].map(file=>path.join(root,'assets',file))

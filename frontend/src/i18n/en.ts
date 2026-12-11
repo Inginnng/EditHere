@@ -493,6 +493,8 @@ const messages = {
   "workspace.highlighter": "Highlighter",
   "workspace.imagePinnedInAFloatingWindow": "Image pinned in a floating window",
   "workspace.importImage": "Import Image",
+  "workspace.combineImages": "Combine images",
+  "workspace.combinePages": "Combine project pages",
   "workspace.liveFeedbackJson": "Live Feedback JSON",
   "workspace.medium": "Medium",
   "workspace.moreActions": "More Actions",

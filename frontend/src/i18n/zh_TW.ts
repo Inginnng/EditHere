@@ -493,6 +493,8 @@ const messages = {
   "workspace.highlighter": "螢光筆",
   "workspace.imagePinnedInAFloatingWindow": "已將圖片釘選在浮動視窗",
   "workspace.importImage": "匯入圖片",
+  "workspace.combineImages": "組合圖片",
+  "workspace.combinePages": "組合專案頁面",
   "workspace.liveFeedbackJson": "即時回饋 JSON",
   "workspace.medium": "中",
   "workspace.moreActions": "更多操作",
