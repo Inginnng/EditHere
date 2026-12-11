@@ -972,7 +972,7 @@
     }else if(n.movementSources!==undefined)throw new Error('位移切片缺少原始范围');
   }
   function validateNotes(notes,w,h,layout) {
-    if(!Array.isArray(notes)||notes.length>1000)throw new Error('项目批注数量无效');
+    if(!Array.isArray(notes)||notes.length>F.MAX_STORED_NOTES)throw new Error('项目批注数量无效');
     const ids=new Set();
     for(const n of notes)validateNote(n,w,h,layout,ids);
   }
@@ -1060,7 +1060,7 @@
     collectParents(f.objects);
     const currentMovements=originalObjects.map(object=>Object.hasOwn(object,'movement'));
     f={...f,objects:originalObjects.map(object=>converted.get(object))};
-    if(!f||f.annotationSpace!=='result'||!Array.isArray(f.objects)||f.objects.length>9704)throw new Error('反馈格式不支持，请导入 EditHere objects 格式');
+    if(f.annotationSpace!=='result')throw new Error('反馈格式不支持，请导入 EditHere objects 格式');
     if(f.image&&typeof f.image==='object'&&f.image.preview){
       const file=companions.find(file=>file.name===f.image.preview);if(!file){const error=new Error('请同时选择预览图 '+f.image.preview+'，或打开完整反馈 ZIP');error.missingCompanion=true;throw error;}
       const bytes=new Uint8Array(await file.arrayBuffer()),mime=bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71?'image/png':bytes[0]===255&&bytes[1]===216?'image/jpeg':null;
@@ -1079,7 +1079,8 @@
       if(obj.movements.length){if(!obj.source)throw new Error('全局意见不能包含移动');validateRect(obj.source,w,h,false);for(const movement of obj.movements)validateRect(movement.to,w,h,false);if(!d.layout)d.layout=L.create(w,h);const groupId=L.addRegion(d.layout,obj.source);if(!groupId)throw new Error('无法还原反馈的移动区域');groups.set(obj,groupId);}}
     const importedMovements=[];for(const obj of f.objects){const groupId=groups.get(obj);if(groupId){for(const movement of obj.movements)L.transform(d.layout,groupId,movement.to);importedMovements.push({groupId,source:clone(obj.source),destination:clone(obj.movements.at(-1).to)});}}if(d.layout)d.layout.movements=importedMovements;
     const entries=F.annotationEntries(f.objects),usedNumbers=new Set(entries.map(e=>e.number));let nextNumber=1;
-    for(const [index,obj] of f.objects.entries())if(!obj.annotations.length&&(obj.recognizedText||currentMovements[index]&&entries.length<1000)) {
+    const emptyEmbeds=f.objects.filter(obj=>obj.embeddedImage&&!obj.annotations.length).length;
+    for(const [index,obj] of f.objects.entries())if(!obj.annotations.length&&(obj.recognizedText||currentMovements[index]&&entries.length+emptyEmbeds<1000)) {
       if(!groups.has(obj))throw new Error('截图文字缺少批注或布局目标');
       while(usedNumbers.has(nextNumber))nextNumber++;
       entries.push({object:obj,text:'',number:nextNumber});usedNumbers.add(nextNumber++);

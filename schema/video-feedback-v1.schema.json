@@ -229,7 +229,7 @@
                       "$ref": "urn:edithere:feedback-minimal:3#/$defs/text"
                     },
                     {
-                      "$ref": "urn:edithere:feedback-minimal:3#/$defs/numberedAnnotation"
+                      "$ref": "urn:edithere:feedback-minimal:4#/$defs/numberedAnnotation"
                     }
                   ]
                 }

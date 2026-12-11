@@ -137,10 +137,13 @@ function rotatedBounds(image) {
 function annotationRect(image, { width, height }) {
   const r = rotatedBounds(image);
   const snap = (n) => Math.abs(n - Math.round(n)) < 1e-8 ? Math.round(n) : n;
-  return {
-    x1: clamp(Math.floor(snap(r.x1)), 0, width), y1: clamp(Math.floor(snap(r.y1)), 0, height),
-    x2: clamp(Math.ceil(snap(r.x2)), 0, width), y2: clamp(Math.ceil(snap(r.y2)), 0, height),
-  };
+  const align = ({ x1, y1, x2, y2 }) => ({
+    x1: clamp(Math.floor(x1), 0, width), y1: clamp(Math.floor(y1), 0, height),
+    x2: clamp(Math.ceil(x2), 0, width), y2: clamp(Math.ceil(y2), 0, height),
+  });
+  const aligned = align({ x1: snap(r.x1), y1: snap(r.y1), x2: snap(r.x2), y2: snap(r.y2) });
+  // Keep a visible sliver when snapping would collapse it against a canvas edge.
+  return widthOf(aligned) > 0 && heightOf(aligned) > 0 ? aligned : align(r);
 }
 
 function annotationAnchor(image, { width, height }) {

@@ -27,7 +27,7 @@
     },
     "objects": {
       "type": "array",
-      "maxItems": 9704,
+      "maxItems": 9736,
       "items": {
         "$ref": "#/$defs/feedbackObject"
       }
@@ -290,7 +290,7 @@
         "number": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 1000
+          "maximum": 1032
         },
         "text": {
           "$ref": "#/$defs/text"

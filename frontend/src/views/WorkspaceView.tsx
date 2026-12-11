@@ -2520,6 +2520,8 @@ export default function WorkspaceView({
       if (cancelEmbeddedDrag()) return;
       if (selectedImage && !inlineEditNoteId && !editingNoteId) {
         setSelectedEmbed(null);
+        setSelectedNoteId('');
+        setSelectedNoteIndex(null);
         return;
       }
       if (cancelAnnotationDrag() || cancelExplodeDrag() || cancelManualCut() ||

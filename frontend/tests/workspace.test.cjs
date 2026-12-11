@@ -1070,6 +1070,11 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     const pin = board.locator('.embedded-note-pin');
     await card.waitFor();
     assert.equal(await card.locator('.note-num').textContent(), await pin.textContent());
+    await editor.keyboard.press('Escape');
+    await outline.waitFor({ state: 'detached' });
+    await editor.keyboard.press('Delete');
+    assert.equal(await images.count(), 1);
+    assert.equal(await card.count(), 1);
     await card.locator('.note-body-btn').click();
     await card.locator('textarea').fill('Keep the logo');
     await card.locator('textarea').press('Escape');

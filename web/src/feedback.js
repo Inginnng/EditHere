@@ -14,6 +14,10 @@
   const sourceKey = r => JSON.stringify([r.x1, r.y1, r.x2, r.y2]);
   const IMAGE_VERSION = 'feedback-minimal-4';
   const IMAGE_SCHEMA = 'urn:edithere:feedback-minimal:4';
+  const MAX_NOTES = 1000, MAX_EMBEDDED_IMAGES = 32;
+  // Older projects could contain a full annotation list plus these image layers.
+  const MAX_STORED_NOTES = MAX_NOTES + MAX_EMBEDDED_IMAGES;
+  const MAX_LAYOUT_MOVEMENTS = 8704;
   // v3 files predate child annotations; they stay readable with the same object shape.
   const PREVIOUS_VERSIONS = {'feedback-minimal-3':'urn:edithere:feedback-minimal:3', 'feedback-minimal-2':'urn:edithere:feedback-minimal:2'};
   // Typed object versions store {kind, source|point, movement}; v2 stores the legacy shape.
@@ -87,7 +91,7 @@
         if (object.kind !== 'region' || Object.hasOwn(object,'embeddedImage')) throw new Error('Child feedback must be a boxed region.');
       }
       flat.push(object);
-      if (flat.length > 9704) throw new Error('Invalid feedback objects.');
+      if (flat.length > MAX_STORED_NOTES + MAX_LAYOUT_MOVEMENTS) throw new Error('Invalid feedback objects.');
     }
     return flat;
   }
@@ -202,13 +206,19 @@
         Object.hasOwn(value, 'edited') && typeof value.edited !== 'boolean') throw new Error('Invalid recognized screenshot text.');
     return value;
   }
-  function annotationEntries(objects) {
-    if (!Array.isArray(objects) || objects.length > 9704) throw new Error('Invalid feedback objects.');
+  function annotationEntries(objects, noteLimit = MAX_STORED_NOTES) {
+    if (!Array.isArray(objects) || objects.length > noteLimit + MAX_LAYOUT_MOVEMENTS) throw new Error('Invalid feedback objects.');
+    const flattened = flattenObjects(objects);
+    if (flattened.length > noteLimit + MAX_LAYOUT_MOVEMENTS) throw new Error('Invalid feedback objects.');
     const ids = new Set(), numbers = new Set(), entries = [];
-    for (const object of flattenObjects(objects)) {
+    let noteCount = 0, emptyMovements = 0;
+    for (const object of flattened) {
       const legacy=legacyObject(object);
       if (!exactKeys(legacy, ['source', 'movements', 'annotations', ...['id','recognizedText','embeddedImage'].filter(key=>Object.hasOwn(legacy || {},key))]) ||
           !Array.isArray(legacy.movements) || !Array.isArray(legacy.annotations)) throw new Error('Invalid feedback object fields.');
+      noteCount += legacy.embeddedImage ? Math.max(1, legacy.annotations.length) : legacy.annotations.length;
+      if (noteCount > noteLimit) throw new Error('Too many feedback annotations.');
+      if (!legacy.annotations.length && legacy.movements.length) emptyMovements++;
       if (Object.hasOwn(legacy, 'recognizedText')) {
         if (legacy.source === null) throw new Error('Global feedback cannot contain recognized screenshot text.');
         validateRecognizedText(legacy.recognizedText);
@@ -223,13 +233,14 @@
         if (typeof text !== 'string' || !text.trim() || text.length > 10000) throw new Error('Invalid feedback annotation text.');
         const number = typeof annotation === 'string' ? null : annotation.number;
         if (typeof annotation !== 'string') {
-          if (!Number.isInteger(number) || number < 1 || number > 1000 || numbers.has(number)) throw new Error('Invalid or duplicate feedback annotation number.');
+          if (!Number.isInteger(number) || number < 1 || number > noteLimit || numbers.has(number)) throw new Error('Invalid or duplicate feedback annotation number.');
           numbers.add(number);
         }
         entries.push({object, text, number});
-        if (entries.length > 1000) throw new Error('Too many feedback annotations.');
       }
     }
+    const lastNumber = Math.max(MAX_NOTES, noteCount + emptyMovements);
+    if ([...numbers].some(number => number > lastNumber)) throw new Error('Invalid feedback annotation number.');
     let next = 1;
     for (const entry of entries) if (entry.number === null) {
       while (numbers.has(next)) next++;
@@ -320,9 +331,9 @@
       if (value.schemaVersion!==IMAGE_VERSION && value.objects.some(object=>Object.hasOwn(object||{},'children'))) throw new Error('Child annotations require feedback-minimal-4.');
       if (isTypedVersion(value.schemaVersion) ? value.objects.some(object=>!record(object)||!Object.hasOwn(object,'kind')) : value.objects.some(object=>Object.hasOwn(object||{},'kind'))) throw new Error('Feedback object kinds require feedback-minimal-3 or newer.');
       if (!modern && value.objects.some(object => Object.hasOwn(object || {}, 'recognizedText') || Object.hasOwn(object || {}, 'ocrtext'))) throw new Error('Recognized screenshot text requires feedback-minimal-2.');
-      annotationEntries(value.objects);
+      annotationEntries(value.objects, value.schemaVersion === IMAGE_VERSION ? MAX_STORED_NOTES : MAX_NOTES);
       const embeds=flattenObjects(value.objects).filter(object=>Object.hasOwn(object,'embeddedImage'));
-      if (embeds.length && (value.schemaVersion!==IMAGE_VERSION || embeds.length>32)) throw new Error('Invalid embedded image objects.');
+      if (embeds.length && (value.schemaVersion!==IMAGE_VERSION || embeds.length>MAX_EMBEDDED_IMAGES)) throw new Error('Invalid embedded image objects.');
       for (const object of embeds) validateEmbeddedObject(object.embeddedImage,object.source,value.image);
       return {...base, objects:value.objects};
     }
@@ -396,6 +407,7 @@
 
   function projectedNotes(document,bounds) {
     const ownerFor=parentMovementResolver(document.movements,bounds);
+    const initialNotes=document.notes?.length||0;
     const notes=(document.notes||[]).map(original=>{
       // Movement notes have their own top-level identity, even in older drafts
       // that retained their former parent's link.
@@ -418,7 +430,9 @@
         notes.splice(i++,0,anchor);anchors.set(owner,anchor);
       }
     }
-    if(notes.length>1000)throw new Error('每个画面最多支持 1000 条批注（包括位移意见）');
+    const projectedLimit=Math.min(MAX_STORED_NOTES,Math.max(initialNotes,
+      MAX_NOTES+notes.filter(note=>note.embeddedImage).length));
+    if(notes.length>projectedLimit)throw new Error('每个画面最多支持 1000 条批注（包括位移意见）');
     const children=new Map();
     for(const note of notes)if(note.parent?.state==='child'){
       const anchor=anchors.get(ownerFor(note.parent.source,note.parent.groupId));
@@ -646,7 +660,6 @@
       if (!record(object)) throw new Error('Invalid video feedback index.');
       const {frameId,timestampMs,...payload}=object;
       if(Object.hasOwn(payload,'children'))throw new Error('Video feedback root index must flatten child annotations.');
-      annotationEntries([payload]);
       return signature(payload,frameId,timestampMs);
     }).sort();
     if (JSON.stringify(expected) !== JSON.stringify(actual)) throw new Error('Video recognized screenshot text index does not match its frames.');
@@ -714,5 +727,5 @@
     return lines.join('\n');
   }
 
-  return {exportImage, exportSet, normalizeSet, exportVideo, serialize, preview, summary, imageMetadata, normalizeImage, normalizeNoteParent, parentMovementResolver, upgradeImage, legacyImage, legacyObject, typedObject, flattenObjects, isTypedVersion, isImageVersion, annotationEntries, validateRecognizedText, validateVideoRecognitionIndex, validateCapture, validatePageContext, validateEmbeddedImages, validateEmbeddedNoteLinks, timestampWithZone, imageFormat};
+  return {exportImage, exportSet, normalizeSet, exportVideo, serialize, preview, summary, imageMetadata, normalizeImage, normalizeNoteParent, parentMovementResolver, upgradeImage, legacyImage, legacyObject, typedObject, flattenObjects, isTypedVersion, isImageVersion, annotationEntries, validateRecognizedText, validateVideoRecognitionIndex, validateCapture, validatePageContext, validateEmbeddedImages, validateEmbeddedNoteLinks, timestampWithZone, imageFormat, MAX_STORED_NOTES};
 });

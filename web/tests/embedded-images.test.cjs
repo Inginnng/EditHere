@@ -8,6 +8,14 @@ const F = require('../src/feedback.js');
 const B = require('../src/bundle.js');
 const html = pathToFileURL(path.resolve(__dirname, '../EditHere.html')).href;
 
+test('rotated placement keeps an annotation rectangle at the canvas edge', async () => {
+  const geometry = (await import('../../shared/embedded-images.mjs')).default;
+  const image = {rect:{x1:-15+5e-9,y1:0,x2:5+5e-9,y2:10},rotation:90};
+  const bounds = {width:160,height:120};
+  assert.equal(geometry.visiblePlacement(image,bounds),true);
+  assert.deepEqual(geometry.annotationRect(image,bounds),{x1:0,y1:0,x2:1,y2:15});
+});
+
 test('embedded image import keeps bitmap bytes, normalizes EXIF, and scales large or vector images', async (t) => {
   const browser = await chromium.launch({ executablePath: process.env.EDITHERE_BROWSER_PATH, headless: true });
   t.after(() => browser.close());
@@ -333,5 +341,21 @@ test('offline image drop, resize, editable project and feedback bundle', async (
   await restored.locator('#notes .note-card').filter({hasText:'clipboard.png'}).waitFor();
   const pasted = (await project(restored)).document;
   assert.equal(pasted.notes.at(-1).embeddedImageId,pasted.embeddedImages.at(-1).id);
+
+  const fullProject = await context.newPage();
+  await fullProject.goto(html);
+  legacy.document.notes = Array.from({length:1000}, (_,i) => ({id:'old-'+i, source:null, text:'Original note'}));
+  await fullProject.locator('#file-input').setInputFiles({
+    name:'Full.edithere-web.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(legacy)),
+  });
+  await fullProject.locator('#stage').waitFor();
+  const full = (await project(fullProject)).document;
+  assert.equal(full.notes.length,1002);
+  assert.deepEqual(full.notes.slice(1000).map(note=>note.embeddedImageId),legacy.document.embeddedImages.map(image=>image.id));
+  await fullProject.locator('#notes .note-card').last().locator('[data-edit]').click();
+  await fullProject.locator('#note-text').fill('Keep the last logo');
+  await fullProject.locator('#note-form button[type="submit"]').click();
+  const fullFeedback = await fullProject.evaluate(() => EditHereWeb.feedback());
+  assert.deepEqual(fullFeedback.objects.at(-1).annotations,[{number:1002,text:'Keep the last logo'}]);
   assert.deepEqual(errors, []);
 });

@@ -43,7 +43,7 @@
     },
     "annotations": {
       "type": "array",
-      "maxItems": 1000,
+      "maxItems": 1032,
       "items": {
         "$ref": "#/$defs/annotation"
       }

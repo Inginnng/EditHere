@@ -193,6 +193,48 @@ class LayoutTests : public QObject {
         QVERIFY_EXCEPTION_THROWN(loadDocumentObject(invalid, path), std::runtime_error);
     }
 
+    void fullLegacyProjectKeepsAllAnnotationsWhenMigratingImages() {
+        const auto path = qEnvironmentVariable("H2D_TEST_ARTIFACTS");
+        auto doc = fromImage(sourceImage(), "file", "Old canvas");
+        Note note;
+        note.isGlobal = true;
+        note.comment = "Existing comment";
+        for (int i = 0; i < MaxNotes; ++i) {
+            note.id = uniqueId();
+            doc.notes.append(note);
+        }
+        QImage logo(3, 3, QImage::Format_ARGB32);
+        logo.fill(Qt::green);
+        const auto png = encodePng(logo);
+        for (int i = 0; i < 32; ++i)
+            doc.embeddedImages.append({uniqueId(), "Logo.png", {}, QRectF(22, 18, 54, 30), {}, logo, "image/png", png});
+        doc.embeddedImages.last().rotation = 90;
+        doc.embeddedImages.last().rect = QRectF(-15 + 5e-9, 0, 20, 10);
+
+        auto legacy = QJsonDocument::fromJson(serializeDocument(doc, true)).object();
+        auto annotations = legacy["annotations"].toArray();
+        while (annotations.size() > MaxNotes) annotations.removeLast();
+        legacy["annotations"] = annotations;
+        auto migrated = loadDocumentObject(legacy, {});
+        QCOMPARE(migrated.notes.size(), MaxNotes + 32);
+        QCOMPARE(migrated.notes.at(MaxNotes).embeddedImageId, migrated.embeddedImages.first().id);
+        QCOMPARE(migrated.notes.last().rect, QRect(0, 0, 1, 15));
+        migrated.notes.last().comment = "Keep the last logo";
+
+        const auto project = serializeDocument(migrated, true);
+        QCOMPARE(loadDocumentObject(QJsonDocument::fromJson(project).object(), {}).notes, migrated.notes);
+        const auto feedback = exportFeedback(migrated, true);
+        const auto objects = feedback["objects"].toArray();
+        QCOMPARE(objects.size(), MaxNotes + 32);
+        QVERIFY(objects[MaxNotes].toObject()["annotations"].toArray().isEmpty());
+        QCOMPARE(objects.last().toObject()["annotations"].toArray().first().toObject()["number"].toInt(), MaxNotes + 32);
+        QCOMPARE(loadFeedback(feedback, {}).notes.last().comment, migrated.notes.last().comment);
+        if (!path.isEmpty()) {
+            QVERIFY(QDir().mkpath(path));
+            saveBytes(QDir(path).filePath("project-with-embedded-image-limit.json"), project);
+            saveBytes(QDir(path).filePath("feedback-with-embedded-image-limit.json"), QJsonDocument(feedback).toJson());
+        }
+    }
     void embeddedFormatsAndRotationRoundTripThroughProjectsAndFeedback() {
         auto doc = fromImage(sourceImage(), "file", "Canvas");
         const auto logo = doc.image.copy(0, 0, 12, 8);

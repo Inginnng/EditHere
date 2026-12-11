@@ -78,8 +78,8 @@
     "assets/ui-icons/icons/zoom-out.svg": "a68f2734815af41b55ad3609a795a791baf0c8b6d9db58ef736abcb2b96a2f2f",
     "assets/ui-icons/manifest.json": "bd01e312c38126bd6dc9bad4f6351e89417c06aff52cfba8f24c7546c0cb24a1",
     "shared/embedded-images.css": "26d44a2a0863e14ce8906be065ecdf6f93cd719141d203038c27a9bef6f01b9d",
-    "shared/embedded-images.mjs": "9a2e6de4f03c0d00c1c9b26fb02bcb79f2cb6e0f7e1783d75809a862ad894cc3",
-    "web/agent-session.cjs": "e9e349cb7e97f876a85c212f8a0e5b578400c65fdc6e644445f5fa53843d623a",
+    "shared/embedded-images.mjs": "e85067ef096985bb1506609a2151d7da98bcfd1cd971000b5165aba3566ac874",
+    "web/agent-session.cjs": "8d9940d5b58367629a9706973ab421a9adf5c1d824fb30889ca78decaa73ccee",
     "web/build.cjs": "95061c00a32bd6468baa3b8f30d582e5864a9f0f05849be153740ce7d712b42a",
     "web/image-set.cjs": "422769015af8b2804a3a7d03da3fbe64498417a57ddcbc9f1d0d9bd0e6f149d1",
     "web/mcp/build.mjs": "c510681fda650a735f02c72a9e81f1435db9623a3b9769882db905f314f9f356",
@@ -87,11 +87,11 @@
     "web/mcp/package.json": "4ca49659c74be8efbca3f09e511fb3e5f18b7aa9ba8574e97df943426f2043d8",
     "web/mcp/server.mjs": "969ba6d4bdb5c9aa9837e1a3dddab765a1b55bc380a05b130752874e11add1a3",
     "web/src/agent.js": "953e0e5d27b11ab02886aac23f69d02d86e1a612507ac2b7c25f12be8b212296",
-    "web/src/app.js": "653530fb188515bfd043d720419056370a42e20dbfa1e745c05f18b5ab613b3b",
+    "web/src/app.js": "9ef4065a41df238624f00533b7bac9be8593410d52f55492942defd0f1091f23",
     "web/src/bundle.js": "55db9c2aa41d934e7e9fb7fa1dba19d1d8c3bc66d645527b2e640ba74450c17b",
     "web/src/detector.js": "62907166244b47b0d18b561bd9f6d86120909aca8353077785620f1da12e8eee",
     "web/src/dsh-bridge.js": "76e04ff8ffdf37f29960a78102bd734b1b3aa7daea990fd7904f7e4137d19581",
-    "web/src/feedback.js": "9bc239ca8a76a9c2e267b69b66ef5ff6e50b45b129ae6707cb555f6555abb802",
+    "web/src/feedback.js": "7f92577fbc055a46e1ca37d36ab45523e088a13eb35d38694116d85b4794b57a",
     "web/src/help.css": "320279c850481e36cc524fd20494674e2045204c775338e20663bd69982189af",
     "web/src/help.js": "8d77bc4129bdc9499b340f546d32fefda45bd915320e329fa6fec99c2eeb185a",
     "web/src/image-format.js": "3f2bf1a77067f29233b385e418b02dfe73643b8d1e14dd0754aad33c9e42e5b8",
@@ -102,8 +102,8 @@
     "web/src/ui.js": "94185cc3f7e0e6e170b709b82b542d0d6b4bfed2778b8bcd1f3d2ad86ef149e9"
   },
   "artifacts": {
-    "web/EditHere.mcp.html": "aa2031f669221282de77a6c4fe5975e3491e3d841614775bffc038a07d876e23",
-    "web/mcp/server.bundle.cjs": "0d7c341d91e55dddc92b75e2f558c9eb026b24dfaedceb0d4ce32b0f388f3d76",
+    "web/EditHere.mcp.html": "1e34f7c77d5f43a4c73b04ff069623bf23a79d2ba4048b5293b76b5194ef51d2",
+    "web/mcp/server.bundle.cjs": "59f43cdd1d7010494b0ad81361a913c4788177f16cbd69c61ba308ad70ca58ed",
     "web/MCP-THIRD-PARTY-NOTICES.md": "507ce6aa295ec02125d556f2f1f7ee64790f79bba46b777e42931ddbfada6692"
   }
 }

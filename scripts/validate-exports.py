@@ -88,6 +88,7 @@ def validate(name, document):
 
 def check_objects(document):
     assert "embeddedImages" not in document
+    max_note_number = 1032 if document.get("schemaVersion") == "feedback-minimal-4" else 1000
     for item in document["objects"]:
         if "kind" in item:
             assert item["kind"] in ("region", "point", "global"), item
@@ -132,7 +133,7 @@ def check_objects(document):
             else:
                 assert not ({"source", "point", "movement", "recognizedText", "ocrtext"} & set(item))
             for annotation in item["annotations"]:
-                assert set(annotation) == {"number", "text"} and 1 <= annotation["number"] <= 1000, annotation
+                assert set(annotation) == {"number", "text"} and 1 <= annotation["number"] <= max_note_number, annotation
             continue
         assert {"source", "movements", "annotations"} <= set(item) <= {
             "id", "source", "movements", "annotations", "recognizedText"}, item
@@ -477,6 +478,16 @@ check_objects(limit_feedback)
 assert len(limit_feedback["objects"]) == 1001
 assert sum(len(item["annotations"]) for item in limit_feedback["objects"]) == 1000
 print("PASS: feedback with 1000 annotations and an additional moved object")
+
+limit_embedded = export("feedback-with-embedded-image-limit.json")
+validate("feedback-minimal.schema.json", limit_embedded)
+validate("feedback-minimal-v4.schema.json", limit_embedded)
+check_objects(limit_embedded)
+assert len(limit_embedded["objects"]) == 1032
+assert sum("embeddedImage" in item for item in limit_embedded["objects"]) == 32
+assert limit_embedded["objects"][-1]["annotations"][0]["number"] == 1032
+validate("project-v3.schema.json", export("project-with-embedded-image-limit.json"))
+print("PASS: a migrated project with 1000 ordinary notes and 32 embedded image cards")
 
 # The tag-less sample is what the importer accepts without annotationSpace, so it cannot be
 # validated against the schema that requires the tag; its structure is asserted instead.

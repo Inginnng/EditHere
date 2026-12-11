@@ -53,14 +53,15 @@ function validateFeedback(value, image, resolveFile) {
     }
   }catch(error){fail(error.message);}
   if (value.annotationSpace !== 'result') fail('Feedback must include this session\'s original image.');
-  if (!Array.isArray(value.objects) || value.objects.length > 1000) fail('Invalid feedback objects.');
+  const noteLimit = value.schemaVersion === 'feedback-minimal-4' ? feedbackFormat.MAX_STORED_NOTES : 1000;
+  if (!Array.isArray(value.objects) || value.objects.length > noteLimit) fail('Invalid feedback objects.');
   const typed = feedbackFormat.isTypedVersion(value.schemaVersion);
   const objects = feedbackFormat.flattenObjects(value.objects).map(object => {
     const original=object;
     object=feedbackFormat.legacyObject(object);
     if (!object || typeof object !== 'object' || Array.isArray(object) || Object.keys(object).sort().join(',') !== ['annotations','movements','source',...['id','recognizedText','embeddedImage'].filter(key=>Object.hasOwn(object,key))].sort().join(',')) fail('Invalid feedback object fields.');
     const source = object.source === null ? null : rectangle(object.source);
-    if (!Array.isArray(object.movements) || object.movements.length > 1000 || !Array.isArray(object.annotations) || object.annotations.length > 1000) fail('Invalid movement or annotation list.');
+    if (!Array.isArray(object.movements) || object.movements.length > 1000 || !Array.isArray(object.annotations) || object.annotations.length > noteLimit) fail('Invalid movement or annotation list.');
     if (source === null && object.movements.length) fail('A global annotation cannot move.');
     const movements = object.movements.map(movement => {
       if (!movement || typeof movement !== 'object' || Array.isArray(movement) || Object.keys(movement).join(',') !== 'to') fail('Invalid movement destination.');
@@ -180,7 +181,7 @@ function validateDraft(value, session) {
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width > 32767 || height > 32767 || width * height > 32000000) fail('Invalid draft dimensions.');
   allowedKeys(documentValue, ['id','timestampUs','image','notes','layout','capture','embeddedImages'], 'draft document');
   if (documentValue.image !== session.image || typeof documentValue.id !== 'string' || !documentValue.id || documentValue.id.length > 256 || /[\\/:*?"<>|\u0000-\u001f]/.test(documentValue.id) || documentValue.timestampUs !== null) fail('Draft must contain this session\'s original image.');
-  if (!Array.isArray(documentValue.notes) || documentValue.notes.length > 1000) fail('Invalid draft annotation list.');
+  if (!Array.isArray(documentValue.notes) || documentValue.notes.length > feedbackFormat.MAX_STORED_NOTES) fail('Invalid draft annotation list.');
   if (Object.hasOwn(documentValue,'embeddedImages')) {
     try { feedbackFormat.validateEmbeddedImages(documentValue.embeddedImages,{width,height},true); }
     catch(error) { fail(error.message); }

@@ -32,6 +32,10 @@
 
 namespace h2d {
 namespace {
+constexpr int MaxEmbeddedImages = 32;
+// Older projects could contain a full annotation list plus these image layers.
+constexpr int MaxStoredNotes = MaxNotes + MaxEmbeddedImages;
+
 // Free functions have no tr(); the enclosing "h2d" context groups them so the
 // translation file stays easy to review.
 inline QString tr(const char *text) {
@@ -312,7 +316,7 @@ QVector<ValidationIssue> collectDocumentValidationIssues(const Document &d) {
 
 static void validateDocumentStructure(const Document &d) {
     if (d.image.isNull() || qint64(d.image.width()) * d.image.height() > MaxPixels ||
-        d.image.width() > 32767 || d.image.height() > 32767 || d.notes.size() > MaxNotes)
+        d.image.width() > 32767 || d.image.height() > 32767 || d.notes.size() > MaxStoredNotes)
         fail(tr("图片或批注数量超出限制"));
     if (d.id.isEmpty() || !QDateTime::fromString(d.createdAt, Qt::ISODateWithMs).isValid())
         fail(tr("项目标识或日期不正确"));
@@ -974,7 +978,8 @@ QJsonObject exportFeedback(const Document &input, const FeedbackExportOptions &o
         }
         projected.append(note);
     }
-    if (projected.size() > MaxNotes) fail(tr("图片或批注数量超出限制"));
+    const auto projectedLimit = std::max(doc.notes.size(), MaxNotes + doc.embeddedImages.size());
+    if (projected.size() > projectedLimit) fail(tr("图片或批注数量超出限制"));
     doc.notes = std::move(projected);
     groupChildNotes(doc.notes);
     const auto movements = doc.layout ? layoutMovements(*doc.layout) : QVector<LayoutMovement>{};
@@ -1355,8 +1360,6 @@ static void exactKeys(const QJsonObject &o, const QStringList &keys) {
 }
 
 namespace {
-constexpr int MaxEmbeddedImages = 32;
-
 QRectF embeddedRect(const QJsonValue &value, QSizeF bounds, bool placement = false) {
     const auto rect = floatingJsonRect(value.toObject());
     // A rotated image can straddle a crop boundary without changing its local frame.
@@ -1469,8 +1472,10 @@ QTransform embeddedImageTransform(const EmbeddedImage &layer) {
 QRect embeddedAnnotationRect(const EmbeddedImage &layer, const QRect &canvas) {
     const auto bounds = embeddedImageTransform(layer).mapRect(layer.rect);
     const auto snap = [](double n) { return std::abs(n - std::round(n)) < 1e-8 ? std::round(n) : n; };
-    return QRectF(QPointF(snap(bounds.left()), snap(bounds.top())),
-                  QPointF(snap(bounds.right()), snap(bounds.bottom()))).toAlignedRect().intersected(canvas);
+    const QRect aligned = QRectF(QPointF(snap(bounds.left()), snap(bounds.top())),
+                                 QPointF(snap(bounds.right()), snap(bounds.bottom()))).toAlignedRect().intersected(canvas);
+    // Keep a visible sliver when snapping would collapse it against a canvas edge.
+    return aligned.isEmpty() ? bounds.toAlignedRect().intersected(canvas) : aligned;
 }
 } // namespace
 
@@ -1565,7 +1570,8 @@ static QJsonObject feedbackForImport(QJsonObject feedback) {
     const auto version = feedback.value("schemaVersion").toString();
     if (version != FeedbackSchemaVersion && version != "feedback-minimal-3")
         return feedback;
-    if (!feedback["objects"].isArray() || feedback["objects"].toArray().size() > MaxNotes + MaxLayoutMovements)
+    const int noteLimit = version == FeedbackSchemaVersion ? MaxStoredNotes : MaxNotes;
+    if (!feedback["objects"].isArray() || feedback["objects"].toArray().size() > noteLimit + MaxLayoutMovements)
         fail(tr("对象列表格式或数量不正确"));
     // Children are exported nested under their moved component. Flatten them here
     // so the single importer below keeps owning numbering and layout reconstruction.
@@ -1597,7 +1603,7 @@ static QJsonObject feedbackForImport(QJsonObject feedback) {
             pending.append({child.toObject(), object.value("source")});
         }
     }
-    if (flattened.size() > MaxNotes + MaxLayoutMovements)
+    if (flattened.size() > noteLimit + MaxLayoutMovements)
         fail(tr("对象列表格式或数量不正确"));
     QJsonArray objects;
     for (const auto &value : flattened) {
@@ -1908,8 +1914,9 @@ Document loadFeedback(const QJsonObject &input, const QImage &original, const QB
     if (feedback.contains("objects")) {
         // Object-oriented format. Each entry describes a source region (or a null
         // source for global feedback) together with its movements and text notes.
+        const int noteLimit = feedback["schemaVersion"] == FeedbackSchemaVersion ? MaxStoredNotes : MaxNotes;
         if (!feedback["objects"].isArray() ||
-            feedback["objects"].toArray().size() > MaxNotes + MaxLayoutMovements)
+            feedback["objects"].toArray().size() > noteLimit + MaxLayoutMovements)
             fail(tr("对象列表格式或数量不正确"));
         const auto objects = feedback["objects"].toArray();
         // Source rects may be zero-area (point annotations). Parse them with a
@@ -1937,7 +1944,7 @@ Document loadFeedback(const QJsonObject &input, const QImage &original, const QB
         // the interactive flow. This supports nested objects (parent + child
         // with overlapping sources) that the flat change-list cannot represent.
         QVector<LayoutSequence> layoutObjects;
-        qsizetype noteCount = 0, movementCount = 0;
+        qsizetype noteCount = 0, movementCount = 0, embeddedCount = 0, emptyMovements = 0;
         QSet<QString> objectIds;
         QSet<int> annotationNumbers;
         const auto fitsImage = [&](QRectF rect) {
@@ -1965,15 +1972,20 @@ Document loadFeedback(const QJsonObject &input, const QImage &original, const QB
                 validateRecognizedText(obj["recognizedText"].toObject());
             }
             if (obj.contains("parent")) fields.append("parent");
-            if (obj.contains("embeddedImage")) fields.append("embeddedImage");
+            if (obj.contains("embeddedImage")) {
+                if (feedback["schemaVersion"] != FeedbackSchemaVersion || ++embeddedCount > MaxEmbeddedImages)
+                    fail(tr("嵌入图片的格式、位置或大小无效。"));
+                fields.append("embeddedImage");
+            }
             exactKeys(obj, fields);
             if (!obj["movements"].isArray() || !obj["annotations"].isArray())
                 fail(tr("对象移动或批注格式不正确"));
             const auto movements = obj["movements"].toArray();
             const auto annotations = obj["annotations"].toArray();
-            noteCount += annotations.size();
+            noteCount += obj.contains("embeddedImage") && annotations.isEmpty() ? 1 : annotations.size();
             movementCount += movements.size();
-            if (noteCount > MaxNotes || movementCount > MaxLayoutMovements)
+            if (annotations.isEmpty() && !movements.isEmpty()) ++emptyMovements;
+            if (noteCount > noteLimit || movementCount > MaxLayoutMovements)
                 fail(tr("批注或移动数量超出限制"));
             for (const auto &annotation : annotations) {
                 QJsonValue text = annotation;
@@ -1981,7 +1993,7 @@ Document loadFeedback(const QJsonObject &input, const QImage &original, const QB
                     const auto item = annotation.toObject();
                     exactKeys(item, {"number", "text"});
                     const int number = integer(item["number"]);
-                    if (number <= 0 || number > MaxNotes || annotationNumbers.contains(number))
+                    if (number <= 0 || number > noteLimit || annotationNumbers.contains(number))
                         fail(tr("批注编号不正确或重复"));
                     annotationNumbers.insert(number);
                     text = item["text"];
@@ -2031,12 +2043,16 @@ Document loadFeedback(const QJsonObject &input, const QImage &original, const QB
             if (changed)
                 layoutObjects.append(info);
         }
+        const auto lastNumber = std::max<qsizetype>(MaxNotes, noteCount + emptyMovements);
+        if (std::any_of(annotationNumbers.cbegin(), annotationNumbers.cend(),
+                        [lastNumber](int number) { return number > lastNumber; }))
+            fail(tr("批注编号不正确或重复"));
         if (!layoutObjects.isEmpty()) {
             doc.layout = importLayoutSequences(layoutObjects, image.size());
         }
         QVector<std::pair<int, Note>> numberedNotes;
         int implicitNumber = 1;
-        qsizetype implicitSlots = MaxNotes - noteCount;
+        qsizetype implicitSlots = std::max<qsizetype>(0, MaxNotes - noteCount);
         const auto annotationText = [](const QJsonValue &annotation) {
             return annotation.isString() ? annotation.toString() : annotation.toObject()["text"].toString();
         };
@@ -2430,7 +2446,7 @@ Document loadDocumentObject(QJsonObject root, const QString &path) {
         fail(tr("大爆炸项目必须包含布局对象"));
     if (!QDateTime::fromString(root["exportedAt"].toString(), Qt::ISODateWithMs).isValid())
         fail(tr("导出日期不正确"));
-    if (!root["annotations"].isArray() || root["annotations"].toArray().size() > MaxNotes)
+    if (!root["annotations"].isArray() || root["annotations"].toArray().size() > (current ? MaxStoredNotes : MaxNotes))
         fail(tr("批注列表格式或数量不正确"));
     const auto c = root["capture"].toObject();
     QStringList captureFields{"id", "createdAt", "source", "title", "imageFile", "width", "height", "coordinateSpace", "origin", "rectangleConvention", "screenBounds", "sha256", "pngBase64"};
