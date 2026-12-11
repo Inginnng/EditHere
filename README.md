@@ -26,6 +26,9 @@
 <p align="center"><b>简体中文</b> · <a href="README.en.md">English</a></p>
 <p align="center">代码托管：<a href="https://github.com/Inginnng/EditHere">GitHub</a> · <a href="https://gitee.com/InnGing/EditHere">Gitee</a> · <a href="https://atomgit.com/Inginnng/EditHere">AtomGit</a></p>
 
+> [!NOTE]
+> **关于 Star 归零的说明**：2026-12-11 因本机 CLI 误操作将仓库短暂设为私有约 8 分钟，GitHub 机制清空了原有的 **~2k Stars**（详见置顶说明 [#110](https://github.com/Inginnng/EditHere/issues/110)）。项目代码、Release 与持续更新均不受影响；如果你之前收藏过 EditHere，欢迎顺手再点一次 **Star** ⭐
+
 <p align="center">
   <img src="assets/readme/hero-zh.gif" width="960" alt="AI 发起标注，用户在 EditHere 中圈出位置并写下意见，完成后 AI 读取反馈继续修改">
 </p>
@@ -429,6 +432,13 @@ EditHere 的原创软件采用 [PolyForm Noncommercial License 1.0.0](LICENSE)�
 名称与标识的使用见[商标与品牌政策](TRADEMARK-POLICY.md)，Qt、MinGW、QtKeychain 等组件遵循各自许可证，见[第三方声明](packaging/THIRD-PARTY-NOTICES.md)。
 
 ## Star History
+
+> 注：2026-12-11 因误切私有约 8 分钟导致原有 ~2k Stars 被 GitHub 清空（详见 [#110](https://github.com/Inginnng/EditHere/issues/110)）。下方保留重置前 ~2k Stars 的历史快照，以及重置后的实时曲线。
+
+<p align="center">
+  <img src="assets/readme/star-history-2k-2026-12-11.png" width="760" alt="EditHere Star History（2026-12-11 重置前，已达 ~2k Stars）">
+</p>
+<p align="center"><sub>重置前历史快照（2026-09 ~ 2026-12-11，约 2k Stars）</sub></p>
 
 <p align="center">
   <a href="https://star-history.com/#Inginnng/EditHere&Date">
