@@ -70,6 +70,11 @@
 <context>
     <name>h2d</name>
     <message>
+        <location filename="../aifeedbacksnapshot.cpp" line="16"/>
+        <source>贴图的 source 也位于结果图中。</source>
+        <translation>The source of an embedded image also refers to the result image.</translation>
+    </message>
+    <message>
         <source>嵌入图片的格式、位置或大小无效。</source>
         <translation>The embedded image format, position, or size is invalid.</translation>
     </message>

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "EditHere minimal design feedback",
-  "description": "Compatibility entry point for versioned and older image feedback. Coordinates are image pixels. Versioned images can reference same-directory files, embed data URLs or retain metadata only; old strings and missing images remain readable.",
+  "description": "Compatibility entry point for versioned and older image feedback. Version 4 includes embedded image placements in objects; the legacy placement list remains readable. Coordinates are image pixels. Versioned images can reference same-directory files, embed data URLs or retain metadata only; old strings and missing images remain readable.",
   "oneOf": [
     {
       "$ref": "#/$defs/objectFormat"

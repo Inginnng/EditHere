@@ -84,10 +84,11 @@ class LayoutTests : public QObject {
         QVERIFY(folder.isValid());
         auto doc = fromImage(sourceImage(), "file", "Canvas");
         const auto original = doc.png;
-        const auto legacy = QJsonDocument::fromJson(serializeDocument(doc, true)).object();
+        auto legacy = QJsonDocument::fromJson(serializeDocument(doc, true)).object();
+        const auto baselineFeedback = exportFeedback(doc);
         QCOMPARE(legacy["schemaVersion"].toString(), QString("3.0.0"));
         QVERIFY(!legacy.contains("embeddedImages"));
-        QVERIFY(!exportFeedback(doc).contains("embeddedImages"));
+        QVERIFY(!baselineFeedback.contains("embeddedImages"));
 
         QImage logo(12, 8, QImage::Format_ARGB32);
         logo.fill(Qt::red);
@@ -106,6 +107,22 @@ class LayoutTests : public QObject {
         QCOMPARE(restored.embeddedImages.size(), 1);
         QCOMPARE(restored.embeddedImages.first().rect, target);
         QCOMPARE(restored.embeddedImages.first().sourceRect, source);
+        QCOMPARE(restored.notes.size(), 1);
+        QCOMPARE(restored.notes.first().embeddedImageId, QString("logo"));
+        QVERIFY(restored.notes.first().comment.isEmpty());
+        auto older = QJsonDocument::fromJson(json).object();
+        older["annotations"] = QJsonArray{};
+        const auto migrated = loadDocumentObject(older, path);
+        QCOMPARE(migrated.notes.first().embeddedImageId, QString("logo"));
+        QCOMPARE(migrated.notes.first().rect, target.toRect());
+        auto cleared = doc;
+        cleared.notes.clear();
+        cleared.embeddedImages.clear();
+        QCOMPARE(exportFeedback(cleared), baselineFeedback);
+        auto cleanProject = QJsonDocument::fromJson(serializeDocument(cleared, true)).object();
+        legacy.remove("exportedAt");
+        cleanProject.remove("exportedAt");
+        QCOMPARE(cleanProject, legacy);
         QCOMPARE(renderDocumentResult(restored).pixelColor(40, 32), QColor(Qt::green));
         restored.embeddedImages.first().rect.translate(7, 5);
 
@@ -125,16 +142,42 @@ class LayoutTests : public QObject {
         const auto pages = QJsonDocument::fromJson(bundle.json).object()["pages"].toArray();
         QCOMPARE(pages.size(), 1);
         const auto feedback = pages.first().toObject()["feedback"].toObject();
-        const auto metadata = feedback["embeddedImages"].toArray().first().toObject();
+        QVERIFY(!feedback.contains("embeddedImages"));
+        const auto object = feedback["objects"].toArray().first().toObject();
+        QCOMPARE(object["kind"].toString(), QString("region"));
+        QCOMPARE(object["id"].toString(), QString("o1"));
+        QVERIFY(object["annotations"].toArray().isEmpty());
+        const auto metadata = object["embeddedImage"].toObject();
         QCOMPARE(metadata["name"].toString(), QString("Logo.png"));
         QCOMPARE(metadata["sourcePath"].toString(), QString("C:/Fixtures/Logo.png"));
         QCOMPARE(metadata["naturalWidth"].toInt(), 12);
-        QCOMPARE(metadata["rect"].toObject()["x1"].toDouble(), 29.0);
+        QCOMPARE(object["source"].toObject()["x1"].toInt(), 29);
         QCOMPARE(metadata["relativeRect"].toObject()["x1"].toDouble(), 29.0 / 160);
         QVERIFY(!metadata.contains("dataUrl"));
         const auto preview = feedback["image"].toObject()["preview"].toString();
         QCOMPARE(QImage::fromData(bundle.files.value(preview), "PNG").pixelColor(45, 36), QColor(Qt::green));
         QCOMPARE(loadFeedback(feedback, {}).png, original);
+        auto legacyFeedback = feedback;
+        auto legacyMetadata = metadata;
+        legacyMetadata["id"] = "logo";
+        legacyMetadata["rect"] = object["source"];
+        legacyFeedback["objects"] = QJsonArray{};
+        legacyFeedback["embeddedImages"] = QJsonArray{legacyMetadata};
+        QCOMPARE(loadFeedback(legacyFeedback, {}).png, original);
+        auto explained = reopened.pages[0].document;
+        Note first, last;
+        first.isGlobal = last.isGlobal = true;
+        first.comment = "First";
+        last.comment = "Last";
+        explained.notes.prepend(first);
+        explained.notes[1].comment = "  Move the logo  ";
+        explained.notes.append(last);
+        const auto noteProject = QJsonDocument::fromJson(serializeDocument(explained, true)).object();
+        const auto ordered = loadDocumentObject(noteProject, {});
+        QCOMPARE(ordered.notes, explained.notes);
+        const auto objects = exportFeedback(ordered)["objects"].toArray();
+        QCOMPARE(objects[1].toObject()["annotations"].toArray(),
+                 (QJsonArray{QJsonObject{{"number", 2}, {"text", "Move the logo"}}}));
         const auto artifacts = qEnvironmentVariable("H2D_TEST_ARTIFACTS");
         if (!artifacts.isEmpty()) {
             QDir().mkpath(artifacts);
@@ -190,10 +233,12 @@ class LayoutTests : public QObject {
         QCOMPARE(result.pixelColor(25, 36), doc.image.pixelColor(25, 36));
 
         const auto feedback = exportFeedback(restored, true);
-        const auto layers = feedback["embeddedImages"].toArray();
-        QVERIFY(!layers[0].toObject().contains("rotation"));
-        QCOMPARE(layers[3].toObject()["relativeRect"].toObject()["x1"].toDouble(), -10.0 / 160);
-        QCOMPARE(layers[3].toObject()["rotation"].toDouble(), 90.0);
+        const auto layers = feedback["objects"].toArray();
+        QVERIFY(!layers[0].toObject()["embeddedImage"].toObject().contains("rotation"));
+        const auto rotated = layers[3].toObject();
+        QCOMPARE(rotated["embeddedImage"].toObject()["relativeRect"].toObject()["x1"].toDouble(), -10.0 / 160);
+        QCOMPARE(rotated["embeddedImage"].toObject()["rotation"].toDouble(), 90.0);
+        QCOMPARE(rotated["source"].toObject(), (QJsonObject{{"x1", 6}, {"y1", 14}, {"x2", 18}, {"y2", 58}}));
         QCOMPARE(loadFeedback(feedback, {}).png, doc.png);
 
         auto layersForProject = root["embeddedImages"].toArray();

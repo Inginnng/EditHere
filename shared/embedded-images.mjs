@@ -125,13 +125,45 @@ function resize(image, handle, dx, dy, bounds, preserveRatio) {
   return boundedRect(anchorX - w * (1 - x) / 2, anchorY - h * (1 - y) / 2, w, h, bounds);
 }
 
+function rotatedBounds(image) {
+  const r = image.rect;
+  if (!image.rotation) return r;
+  const c = center(r), w = widthOf(r) / 2, h = heightOf(r) / 2;
+  const a = rotate(w, h, image.rotation), b = rotate(w, -h, image.rotation);
+  const dx = Math.max(Math.abs(a.x), Math.abs(b.x)), dy = Math.max(Math.abs(a.y), Math.abs(b.y));
+  return { x1: c.x - dx, y1: c.y - dy, x2: c.x + dx, y2: c.y + dy };
+}
+
+function annotationRect(image, { width, height }) {
+  const r = rotatedBounds(image);
+  const snap = (n) => Math.abs(n - Math.round(n)) < 1e-8 ? Math.round(n) : n;
+  return {
+    x1: clamp(Math.floor(snap(r.x1)), 0, width), y1: clamp(Math.floor(snap(r.y1)), 0, height),
+    x2: clamp(Math.ceil(snap(r.x2)), 0, width), y2: clamp(Math.ceil(snap(r.y2)), 0, height),
+  };
+}
+
+function annotationAnchor(image, { width, height }) {
+  const r = image.rect, c = center(r);
+  const corner = rotate(r.x1 - c.x, r.y1 - c.y, image.rotation ?? 0);
+  return { x: clamp(c.x + corner.x, 0, width - 1), y: clamp(c.y + corner.y, 0, height - 1) };
+}
+
+function visiblePlacement(image, { width, height }) {
+  return cropImage(image, { x1: 0, y1: 0, x2: width, y2: height }).length > 0;
+}
+
 function cropImage(image, crop) {
   const r = image.rect;
   if (image.rotation) {
-    const c = center(r), w = widthOf(r) / 2, h = heightOf(r) / 2;
-    const a = rotate(w, h, image.rotation), b = rotate(w, -h, image.rotation);
-    const dx = Math.max(Math.abs(a.x), Math.abs(b.x)), dy = Math.max(Math.abs(a.y), Math.abs(b.y));
-    if (c.x + dx <= crop.x1 || c.x - dx >= crop.x2 || c.y + dy <= crop.y1 || c.y - dy >= crop.y2) return [];
+    const bounds = rotatedBounds(image);
+    if (bounds.x2 <= crop.x1 || bounds.x1 >= crop.x2 || bounds.y2 <= crop.y1 || bounds.y1 >= crop.y2) return [];
+    // Test the two image-local axes as well as the crop's axes.
+    const c = center(r), cc = center(crop), w = widthOf(crop) / 2, h = heightOf(crop) / 2;
+    const offset = rotate(cc.x - c.x, cc.y - c.y, -image.rotation);
+    const a = rotate(w, h, -image.rotation), b = rotate(w, -h, -image.rotation);
+    if (Math.abs(offset.x) >= widthOf(r) / 2 + Math.max(Math.abs(a.x), Math.abs(b.x)) ||
+        Math.abs(offset.y) >= heightOf(r) / 2 + Math.max(Math.abs(a.y), Math.abs(b.y))) return [];
     return [{ ...image, rect: { x1: r.x1 - crop.x1, y1: r.y1 - crop.y1, x2: r.x2 - crop.x1, y2: r.y2 - crop.y1 } }];
   }
   const x1 = Math.max(r.x1, crop.x1), y1 = Math.max(r.y1, crop.y1);
@@ -311,13 +343,13 @@ async function readFiles(files, existing = [], originalLength = 0) {
   return result;
 }
 
-function feedback(images, { width, height }) {
-  return images.map(({ id, name, naturalWidth, naturalHeight, rect, sourcePath, rotation }) => ({
-    id, name, naturalWidth, naturalHeight, rect,
+function feedback({ name, naturalWidth, naturalHeight, rect, sourcePath, rotation }, { width, height }) {
+  return {
+    name, naturalWidth, naturalHeight,
     relativeRect: { x1: rect.x1 / width, y1: rect.y1 / height, x2: rect.x2 / width, y2: rect.y2 / height },
     ...(sourcePath ? { sourcePath } : {}),
     ...(rotation ? { rotation } : {}),
-  }));
+  };
 }
 
 function watchDrop({ zone, labels, onEmbed, onOpen, emptyOverlay }) {
@@ -420,6 +452,6 @@ function watchDrop({ zone, labels, onEmbed, onOpen, emptyOverlay }) {
   };
 }
 
-const embeddedImages = { handles, placements, contains, move, resize, resizeCursor, normalizeRotation, dragRotation, cropImage, sourceRect, draw,
+const embeddedImages = { handles, placements, contains, move, resize, resizeCursor, normalizeRotation, dragRotation, cropImage, sourceRect, annotationRect, annotationAnchor, visiblePlacement, draw,
   looksLikeImage, readFiles, bitmap, checkBudget, feedback, watchDrop };
 export default embeddedImages;

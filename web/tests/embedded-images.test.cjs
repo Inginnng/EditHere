@@ -188,6 +188,23 @@ test('offline image drop, resize, editable project and feedback bundle', async (
   assert.equal(inserted[1].rect.x1 - inserted[0].rect.x1, 24);
   assert.equal(inserted[1].rect.y1 - inserted[0].rect.y1, 24);
   assert.equal(firstSave.document.image, 'data:image/png;base64,' + original);
+  assert.deepEqual(firstSave.document.notes.map(note => [note.embeddedImageId,note.text]), inserted.map(image => [image.id,'']));
+  const cards = page.locator('#notes .note-card');
+  const pins = page.locator('#pins .embedded-note-pin');
+  assert.deepEqual(await cards.locator('.note-number').allTextContents(), ['1','2']);
+  assert.deepEqual(await pins.allTextContents(), ['1','2']);
+  await cards.first().click();
+  assert.ok(await cards.first().evaluate(card => card.classList.contains('selected')));
+  await cards.first().locator('[data-edit]').click();
+  assert.equal(await page.locator('#note-text').getAttribute('required'), null);
+  await page.locator('#note-text').fill('Temporary');
+  await page.locator('#note-text').press('Control+Enter');
+  await cards.first().locator('[data-edit]').click();
+  await page.locator('#note-text').fill('');
+  await page.locator('#note-text').press('Control+Enter');
+  await cards.nth(1).locator('[data-edit]').click();
+  await page.locator('#note-text').fill('  Keep the logo  ');
+  await page.locator('#note-text').press('Control+Enter');
   await dragHandle('e', 48, 0, false);
   const stretched = (await project(page)).document.embeddedImages[1].rect;
   assert.ok(stretched.x2 > inserted[1].rect.x2 + 20);
@@ -202,17 +219,29 @@ test('offline image drop, resize, editable project and feedback bundle', async (
   const resized = await project(page);
   assert.equal(resized.document.embeddedImages[1].rotation,60);
   const placed = resized.document.embeddedImages[1].rect;
+  const geometry = (await import('../../shared/embedded-images.mjs')).default;
+  const expectedSource = geometry.annotationRect(resized.document.embeddedImages[1], {width:600,height:400});
+  assert.deepEqual(resized.document.notes[1].source, expectedSource);
+  assert.equal(resized.document.notes[1].text, 'Keep the logo');
   assert.ok(Math.abs((placed.x2 - placed.x1) / (placed.y2 - placed.y1) - 2) < 1e-8);
   await page.keyboard.press('Backspace');
-  assert.equal((await project(page)).document.embeddedImages.length, 1);
+  const deleted = (await project(page)).document;
+  assert.equal(deleted.embeddedImages.length, 1);
+  assert.equal(deleted.notes.length, 1);
   await page.keyboard.press('Control+z');
-  assert.deepEqual((await project(page)).document.embeddedImages[1].rect, placed);
+  const undone = (await project(page)).document;
+  assert.deepEqual(undone.embeddedImages[1].rect, placed);
+  assert.deepEqual(undone.notes, resized.document.notes);
   await page.keyboard.press('Meta+Shift+z');
   assert.equal((await project(page)).document.embeddedImages.length, 1);
   await page.keyboard.press('Meta+z');
   assert.deepEqual((await project(page)).document.embeddedImages[1].rect, placed);
 
+  await cards.nth(1).click();
+  await outline.waitFor();
   await page.locator('#toggle-annotations').click();
+  assert.equal(await pins.count(), 0);
+  assert.equal(await outline.isVisible(), false);
   const pixel = await page.locator('#canvas').evaluate(canvas => [...canvas.getContext('2d').getImageData(324, 224, 1, 1).data]);
   assert.ok([20, 186, 104, 255].every((channel,i) => Math.abs(pixel[i]-channel)<5));
   await page.locator('#export').click();
@@ -221,23 +250,30 @@ test('offline image drop, resize, editable project and feedback bundle', async (
   const entries = B.unzip(new Uint8Array(await fs.readFile(await (await download).path())));
   const json = [...entries].find(([name]) => name.endsWith('.json'))[1];
   const feedback = F.normalizeImage(JSON.parse(Buffer.from(json).toString('utf8')));
-  assert.equal(feedback.objects.length, 0);
-  assert.deepEqual(feedback.embeddedImages[1].rect, placed);
-  assert.equal(feedback.embeddedImages[1].relativeRect.x1, placed.x1 / 600);
-  assert.equal(feedback.embeddedImages[1].rotation,60);
+  assert.equal(feedback.objects.length, 2);
+  assert.ok(!Object.hasOwn(feedback, 'embeddedImages'));
+  assert.deepEqual(feedback.objects[0].annotations, []);
+  assert.deepEqual(feedback.objects[1].annotations, [{number:2,text:'Keep the logo'}]);
+  assert.deepEqual(feedback.objects[1].source, expectedSource);
+  assert.equal(feedback.objects[1].embeddedImage.relativeRect.x1, placed.x1 / 600);
+  assert.equal(feedback.objects[1].embeddedImage.rotation,60);
   const preview = Buffer.from(entries.get(feedback.image.preview)).toString('base64');
-  const previewPixel = await page.evaluate(async data => {
+  const anchor = geometry.annotationAnchor(resized.document.embeddedImages[1], {width:600,height:400});
+  const [previewPixel,badgePixel] = await page.evaluate(async ({data,anchor}) => {
     const image = new Image(); image.src = 'data:image/png;base64,' + data;
     await image.decode();
     const canvas = document.createElement('canvas'); canvas.width = image.width; canvas.height = image.height;
     const ctx = canvas.getContext('2d'); ctx.drawImage(image, 0, 0);
-    return [...ctx.getImageData(324, 224, 1, 1).data];
-  }, preview);
+    return [[...ctx.getImageData(324, 224, 1, 1).data],
+      [...ctx.getImageData(Math.round(anchor.x)+8,Math.round(anchor.y),1,1).data]];
+  }, {data:preview,anchor});
   assert.deepEqual(previewPixel, pixel);
+  assert.deepEqual(badgePixel, [52,109,241,255]);
   await page.keyboard.press('Escape');
   await drop('drop', { alt: true });
   await page.locator('#set-bar').waitFor();
   assert.equal(await page.locator('[data-page]').count(), 2);
+  assert.equal(await page.locator('.page-count').textContent(), '2');
 
   const reopened = await context.newPage();
   reopened.setDefaultTimeout(8000);
@@ -250,6 +286,7 @@ test('offline image drop, resize, editable project and feedback bundle', async (
     name: 'Canvas.edithere-web.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(resized)),
   });
   await reopened.locator('#stage').waitFor();
+  assert.equal(await reopened.locator('#notes .note-card').nth(1).locator('p').textContent(), 'Keep the logo');
   await reopened.keyboard.press('v');
   const reopenedBox = await reopened.locator('#stage').boundingBox();
   const x = reopenedBox.x + (placed.x1 + placed.x2) / 2 / 600 * reopenedBox.width;
@@ -262,5 +299,39 @@ test('offline image drop, resize, editable project and feedback bundle', async (
   assert.equal((await project(reopened)).document.embeddedImages[1].rotation,60);
   await reopened.keyboard.press('Delete');
   assert.equal((await project(reopened)).document.embeddedImages.length, 1);
+  const restored = await context.newPage();
+  await restored.goto(html);
+  const legacy = structuredClone(resized);
+  legacy.document.notes = legacy.document.notes.filter(note => !note.embeddedImageId);
+  await restored.locator('#file-input').setInputFiles({
+    name:'Legacy.edithere-web.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(legacy)),
+  });
+  await restored.locator('#stage').waitFor();
+  const migrated = await project(restored);
+  assert.deepEqual(migrated.document.notes.slice(1).map(note => [note.embeddedImageId,note.text]),
+    inserted.map(image => [image.id,'']));
+  const cropBox = await restored.locator('#stage').boundingBox();
+  await restored.locator('#crop-canvas').click();
+  await restored.mouse.move(cropBox.x+cropBox.width*.05,cropBox.y+cropBox.height*.05);
+  await restored.mouse.down();
+  await restored.mouse.move(cropBox.x+cropBox.width*.2,cropBox.y+cropBox.height*.2,{steps:4});
+  await restored.mouse.up();
+  await restored.waitForFunction(() => document.querySelector('#canvas').width===90);
+  const cropped = (await project(restored)).document;
+  assert.equal(cropped.embeddedImages, undefined);
+  assert.deepEqual(cropped.notes, []);
+  await restored.keyboard.press('Control+z');
+  assert.deepEqual((await project(restored)).document.notes, migrated.document.notes);
+  await restored.locator('#stage').evaluate(async (stage) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 20;
+    const blob = await new Promise(resolve => canvas.toBlob(resolve));
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File([blob],'clipboard.png',{type:'image/png'}));
+    stage.dispatchEvent(new ClipboardEvent('paste',{clipboardData,bubbles:true,cancelable:true}));
+  });
+  await restored.locator('#notes .note-card').filter({hasText:'clipboard.png'}).waitFor();
+  const pasted = (await project(restored)).document;
+  assert.equal(pasted.notes.at(-1).embeddedImageId,pasted.embeddedImages.at(-1).id);
   assert.deepEqual(errors, []);
 });

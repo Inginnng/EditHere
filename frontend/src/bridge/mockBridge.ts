@@ -348,7 +348,8 @@ export function buildFeedbackPayload(pages: GalleryPage[], groupNotes: GroupNote
     const objects: Record<string, unknown>[] = [];
     for (const ann of page.annotations) {
       const text = ann.text.trim();
-      if (!text && !ann.movement) continue;
+      const image = page.embeddedImages?.find((layer) => layer.id === ann.embeddedImageId);
+      if (!text && !ann.movement && !image) continue;
       const object: Record<string, unknown> = {
         id: ann.id,
         kind: ann.kind,
@@ -365,6 +366,10 @@ export function buildFeedbackPayload(pages: GalleryPage[], groupNotes: GroupNote
         if (scaleX !== undefined && Math.abs(scaleX - 1) > 0.005) movement.scaleX = Number(scaleX.toFixed(3));
         if (scaleY !== undefined && Math.abs(scaleY - 1) > 0.005) movement.scaleY = Number(scaleY.toFixed(3));
         object.movement = movement;
+      }
+      if (image) {
+        object.source = embeddedImages.annotationRect(image, page);
+        object.embeddedImage = embeddedImages.feedback(image, page);
       }
       objects.push(object);
     }
@@ -404,12 +409,11 @@ export function buildFeedbackPayload(pages: GalleryPage[], groupNotes: GroupNote
         },
         capture: { source: 'demo', capturedAt: exportedAt, page: page.name, pageSource: 'agent' },
         objects,
-        ...(page.embeddedImages?.length ? { embeddedImages: embeddedImages.feedback(page.embeddedImages, page) } : {}),
       },
     };
   });
   const hasFeedback = (feedback: (typeof pageFeedback)[number]['feedback']) =>
-    feedback.objects.length > 0 || Boolean(feedback.embeddedImages?.length);
+    feedback.objects.length > 0;
   const annotatedPages = pageFeedback.filter(({ feedback }) => hasFeedback(feedback));
   const notes = groupNotes.map(({ text }) => text.trim()).filter(Boolean);
   if (notes.length === 0) {

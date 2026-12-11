@@ -135,6 +135,25 @@ class CanvasFeedbackTests : public QObject {
         return image;
     }
   private slots:
+    void previewMarksTheRotatedEmbeddedImageCorner() {
+        QImage canvas(960, 120, QImage::Format_ARGB32);
+        canvas.fill(Qt::white);
+        auto doc = fromImage(canvas, "file", "Preview");
+        QImage layer(12, 8, QImage::Format_ARGB32);
+        layer.fill(Qt::red);
+        doc.embeddedImages.append({"logo", "Logo.png", {}, QRectF(40, 30, 30, 20),
+                                   {}, layer, "image/png", encodePng(layer), 90});
+        const auto preview = previewImage(doc);
+        QCOMPARE(preview.pixelColor(65 + 24 + 8, 25 + 24), QColor("#007aff"));
+        QCOMPARE(preview.pixelColor(55 + 24, 42 + 24), QColor(Qt::red));
+        FeedbackExportOptions options;
+        options.mode = ImageExportMode::Embedded;
+        const auto bundle = buildFeedbackBundle(doc, options);
+        const auto companion = QImage::fromData(bundle.files.value(bundle.previewFile), "PNG");
+        QCOMPARE(companion.size(), canvas.size());
+        QCOMPARE(companion.pixelColor(65 + 8, 25), QColor("#007aff"));
+    }
+
     void initTestCase() {
 #ifdef Q_OS_WIN
         QFontDatabase::addApplicationFont(qEnvironmentVariable("WINDIR") + "/Fonts/segoeui.ttf");

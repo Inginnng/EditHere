@@ -11,7 +11,10 @@ void appendImages(AiFeedbackInput &input, const Document &document, const QStrin
                                          .arg(document.image.width()).arg(document.image.height()));
     if (!document.embeddedImages.isEmpty() || (document.layout && !exportLayoutChanges(*document.layout).isEmpty())) {
         input.images.append(renderDocumentResult(document));
-        input.imageLabels.append(prefix + tr("布局调整后的结果图，与原图尺寸相同。普通批注及 children 的 source 位于此图；movement 的 source 位于原图。"));
+        auto label = prefix + tr("布局调整后的结果图，与原图尺寸相同。普通批注及 children 的 source 位于此图；movement 的 source 位于原图。");
+        if (!document.embeddedImages.isEmpty())
+            label += tr("贴图的 source 也位于结果图中。");
+        input.imageLabels.append(label);
     } else {
         input.imageLabels.last() += tr("本帧没有布局移动，原图也是结果图。普通批注在此图中定位。");
     }

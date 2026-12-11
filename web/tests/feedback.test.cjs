@@ -9,6 +9,34 @@ const exportedAt = '2026-10-16T16:30:00+08:00';
 const metadata = {$schema:'urn:edithere:feedback-minimal:2', schemaVersion:'feedback-minimal-2', tool:{name:'EditHere', version},exportedAt};
 const rectangle = (x1, y1, x2, y2) => ({x1, y1, x2, y2});
 const image = require('./image-fixture.cjs').pngData(320,180);
+
+test('empty image placements consume their number between ordinary and movement notes', () => {
+  const source = { x1: 10, y1: 12, x2: 30, y2: 22 };
+  const moved = { x1: 70, y1: 62, x2: 90, y2: 72 };
+  const relativeRect = { x1: 10/320, y1: 12/180, x2: 30/320, y2: 22/180 };
+  const embeddedImage = { name: 'Logo.png', naturalWidth: 20, naturalHeight: 10, relativeRect };
+  const payload = feedback.exportImage({
+    image, movements: [{ source, destination: moved }],
+    notes: [
+      { source: null, text: 'First' },
+      { source, embeddedImage, text: ' ' },
+      { source: moved, movementSource: source, text: '' },
+      { source, embeddedImage, text: '  Keep this  ' },
+    ],
+  }, 'none');
+  assert.deepEqual(payload.objects.map(({ id, kind, annotations, movement, embeddedImage: placement }) =>
+    [id, kind, annotations, !!movement, !!placement]), [
+    ['o1', 'global', [{ number: 1, text: 'First' }], false, false],
+    ['o2', 'region', [], false, true],
+    ['o3', 'region', [], true, false],
+    ['o4', 'region', [{ number: 4, text: 'Keep this' }], false, true],
+  ]);
+  assert.deepEqual(feedback.normalizeImage(payload), payload);
+  const legacy = { ...payload, objects: [], embeddedImages: [{ id: 'logo', rect: source, ...embeddedImage }] };
+  assert.deepEqual(feedback.normalizeImage(legacy), legacy);
+  const outside = { ...payload.objects[1], source: { ...source, x2: 321 } };
+  assert.throws(() => feedback.normalizeImage({ ...payload, objects: [outside] }), /embedded image/i);
+});
 const imageDescriptor=mode=>feedback.imageFormat.descriptor(image,mode,'feedback.png');
 const source = rectangle(10, 10, 70, 50);
 const destination = rectangle(50, 50, 140, 110);

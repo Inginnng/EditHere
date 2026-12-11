@@ -337,6 +337,12 @@ export async function composePageToPng(
 
   if (includeAnnotations) {
     for (const note of page.annotations) {
+      const image = images.find((layer) => layer.id === note.embeddedImageId);
+      if (image) {
+        const { x, y } = embeddedImages.annotationAnchor(image, page);
+        drawBadgeCircle(ctx, Math.max(12, Math.min(w - 12, x)), Math.max(12, Math.min(h - 12, y)), note.number, '#007aff');
+        continue;
+      }
       const rect = resolveAnnotationRect(note, page.blocks);
       if (note.kind === 'region' && rect) {
         const { x1: x, y1: y } = rect;

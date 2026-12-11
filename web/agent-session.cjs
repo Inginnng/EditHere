@@ -58,7 +58,7 @@ function validateFeedback(value, image, resolveFile) {
   const objects = feedbackFormat.flattenObjects(value.objects).map(object => {
     const original=object;
     object=feedbackFormat.legacyObject(object);
-    if (!object || typeof object !== 'object' || Array.isArray(object) || Object.keys(object).sort().join(',') !== ['annotations','movements','source',...(Object.hasOwn(object,'id')?['id']:[]),...(Object.hasOwn(object,'recognizedText')?['recognizedText']:[])].sort().join(',')) fail('Invalid feedback object fields.');
+    if (!object || typeof object !== 'object' || Array.isArray(object) || Object.keys(object).sort().join(',') !== ['annotations','movements','source',...['id','recognizedText','embeddedImage'].filter(key=>Object.hasOwn(object,key))].sort().join(',')) fail('Invalid feedback object fields.');
     const source = object.source === null ? null : rectangle(object.source);
     if (!Array.isArray(object.movements) || object.movements.length > 1000 || !Array.isArray(object.annotations) || object.annotations.length > 1000) fail('Invalid movement or annotation list.');
     if (source === null && object.movements.length) fail('A global annotation cannot move.');
@@ -69,7 +69,7 @@ function validateFeedback(value, image, resolveFile) {
       return {to};
     });
     const annotations = object.annotations.map(annotation => typeof annotation === 'string' ? annotation : {...annotation});
-    if (!movements.length && !annotations.length) fail('Empty feedback objects are not valid.');
+    if (!movements.length && !annotations.length && !object.embeddedImage) fail('Empty feedback objects are not valid.');
     if (typed) return original;
     return {...(Object.hasOwn(object, 'id') ? {id:object.id} : {}), source, movements, annotations,
       ...(Object.hasOwn(object,'recognizedText')?{recognizedText:{...object.recognizedText}}:{})};
@@ -193,6 +193,8 @@ function validateDraft(value, session) {
     for (const movement of layout.movements || []) allowedKeys(movement, ['groupId','source','destination','sources'], 'draft movement');
     try { layoutFormat.validate(layout, width, height); } catch (error) { fail('Invalid draft layout: ' + error.message); }
   }
+  try { feedbackFormat.validateEmbeddedNoteLinks(documentValue.notes,documentValue.embeddedImages); }
+  catch (error) { fail(error.message); }
   const groups = new Set(layout?.groups.map(group => group.id) || []), ids = new Set();
   function draftRectangle(rect, allowNull = true) {
     if (rect === null && allowNull) return;
@@ -200,8 +202,8 @@ function validateDraft(value, session) {
     if (valid.x2 > width || valid.y2 > height) fail('Draft annotation is outside the image.');
   }
   for (const note of documentValue.notes) {
-    allowedKeys(note, ['id','source','text','groupId','groupIds','movementSource','movementSources','recognizedText','parent'], 'draft annotation');
-    if (typeof note.id !== 'string' || !note.id || note.id.length > 256 || ids.has(note.id) || typeof note.text !== 'string' || note.text.length > 10000 || !note.text.trim() && !note.movementSource) fail('Invalid draft annotation.');
+    allowedKeys(note, ['id','source','text','groupId','groupIds','movementSource','movementSources','recognizedText','parent','embeddedImageId'], 'draft annotation');
+    if (typeof note.id !== 'string' || !note.id || note.id.length > 256 || ids.has(note.id) || typeof note.text !== 'string' || note.text.length > 10000 || !note.text.trim() && !note.movementSource && !note.embeddedImageId) fail('Invalid draft annotation.');
     ids.add(note.id); draftRectangle(note.source);
     if(note.parent) {
       draftRectangle(note.parent.source,false);

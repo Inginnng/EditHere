@@ -87,6 +87,7 @@ def validate(name, document):
 
 
 def check_objects(document):
+    assert "embeddedImages" not in document
     for item in document["objects"]:
         if "kind" in item:
             assert item["kind"] in ("region", "point", "global"), item
@@ -96,6 +97,17 @@ def check_objects(document):
                 assert isinstance(item["ocrtext"], str) and item["ocrtext"].strip() and len(item["ocrtext"]) <= 500
             assert "movements" not in item and "result" not in item
             movement = item.get("movement")
+            if "embeddedImage" in item:
+                image = item["embeddedImage"]
+                source = item["source"]
+                relative = image["relativeRect"]
+                assert item["kind"] == "region" and not movement and "children" not in item
+                assert 0 <= source["x1"] < source["x2"] <= document["image"]["width"]
+                assert 0 <= source["y1"] < source["y2"] <= document["image"]["height"]
+                assert relative["x1"] < relative["x2"] and relative["y1"] < relative["y2"]
+                assert image.get("rotation") != 0
+                assert len(item["annotations"]) <= 1
+                assert all(annotation["text"] == annotation["text"].strip() for annotation in item["annotations"])
             if item["kind"] == "region":
                 assert {"source"} <= set(item) and "point" not in item
                 source = item["source"]
@@ -398,6 +410,16 @@ validate("image-set-feedback-v1.schema.json", export("feedback-with-embedded-ima
 validate("project-v3.schema.json", export("project-with-rotated-images.json"))
 validate("feedback-minimal-v4.schema.json", export("feedback-with-rotated-images.json"))
 validate("feedback-minimal.schema.json", export("feedback-with-rotated-images.json"))
+check_objects(export("feedback-with-rotated-images.json"))
+embedded_set_feedback = export("feedback-with-embedded-image.json")["pages"][0]["feedback"]
+check_objects(embedded_set_feedback)
+image_object = embedded_set_feedback["objects"][0]
+assert image_object["annotations"] == []
+with_text = dict(embedded_set_feedback, objects=[dict(image_object, annotations=[{"number": 1, "text": "Move the logo"}])])
+for schema_name in ("feedback-minimal-v4.schema.json", "feedback-minimal.schema.json"):
+    validate(schema_name, with_text)
+    legacy_image = dict(image_object["embeddedImage"], id="logo", rect=image_object["source"])
+    validate(schema_name, dict(embedded_set_feedback, objects=[], embeddedImages=[legacy_image]))
 print("PASS: editable embedded image projects and image set feedback")
 favorite_project = export("project-favorite.json")
 validate("project-v3.schema.json", favorite_project)

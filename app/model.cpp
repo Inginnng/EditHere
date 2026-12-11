@@ -8,6 +8,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFontMetrics>
+#include <QGuiApplication>
 #include <QHash>
 #include <QImageReader>
 #include <QDebug>
@@ -36,7 +37,8 @@ namespace {
 inline QString tr(const char *text) {
     return QCoreApplication::translate("h2d", text);
 }
-QJsonArray embeddedImagesForFeedback(const Document &doc);
+QJsonObject embeddedImageForFeedback(const EmbeddedImage &layer, QSize canvas);
+void validateEmbeddedObject(const QJsonValue &value, QSize canvas);
 void validateEmbeddedFeedback(const QJsonValue &value, QSize canvas);
 } // namespace
 static void fail(const QString &text) {
@@ -52,9 +54,9 @@ QString timestamp() {
 }
 bool Note::operator==(const Note &other) const {
     // Import/export grouping is session metadata, not persisted note content.
-    return std::tie(id, isPoint, isGlobal, movementSource, parent, point, rect,
+    return std::tie(id, isPoint, isGlobal, movementSource, embeddedImageId, parent, point, rect,
                     comment, target, recognizedText, createdAt, updatedAt) ==
-           std::tie(other.id, other.isPoint, other.isGlobal, other.movementSource,
+           std::tie(other.id, other.isPoint, other.isGlobal, other.movementSource, other.embeddedImageId,
                     other.parent, other.point, other.rect, other.comment,
                     other.target, other.recognizedText, other.createdAt, other.updatedAt);
 }
@@ -285,7 +287,7 @@ QVector<ValidationIssue> collectDocumentValidationIssues(const Document &d) {
         ids.insert(n.id);
         if (n.comment.size() > 10000)
             add("text_too_long", "text", "<=10000", int(n.comment.size()), tr("批注文字超过 10000 个 UTF-16 码元。"));
-        else if (!n.movementSource && n.comment.trimmed().isEmpty())
+        else if (!n.movementSource && n.embeddedImageId.isEmpty() && n.comment.trimmed().isEmpty())
             add("empty_text", "text", "non_empty", 0, tr("请填写批注文字。"));
         if (n.movementSource) {
             const auto r = *n.movementSource;
@@ -650,7 +652,7 @@ QVector<Note> remapNotes(const QVector<Note> &notes, const LayoutState &before, 
     const auto correspondence = correspondingPieces(before, after);
     const int width = after.canvas.width(), height = after.canvas.height();
     for (auto &note : result) {
-        if (note.isGlobal)
+        if (note.isGlobal || !note.embeddedImageId.isEmpty())
             continue;
         if (note.movementSource) {
             if (const auto destination = movementAnnotationDestination(note, after)) {
@@ -691,7 +693,7 @@ QVector<Note> remapNotes(const QVector<Note> &notes, const LayoutState &before, 
     return result;
 }
 QImage noteRecognitionImage(const Document &doc, const Note &note) {
-    if (note.isGlobal || doc.image.isNull()) return {};
+    if (note.isGlobal || !note.embeddedImageId.isEmpty() || doc.image.isNull()) return {};
     QRect area;
     if (note.movementSource) area = note.movementSource->toAlignedRect();
     else if (!note.isPoint) area = note.rect;
@@ -947,6 +949,7 @@ static QJsonObject typedFeedbackObject(QJsonObject object) {
 }
 QJsonObject exportFeedback(const Document &input, const FeedbackExportOptions &options) {
     auto doc = input;
+    synchronizeEmbeddedImageNotes(doc);
     normalizeNoteParents(doc);
     validateDocument(doc);
     // Project-only empty cards are an implementation detail. Materialize missing
@@ -991,6 +994,7 @@ QJsonObject exportFeedback(const Document &input, const FeedbackExportOptions &o
         QString movementKey;
         QJsonArray texts;
         QJsonObject recognizedText;
+        QJsonObject embeddedImage;
     };
     QVector<ObjectEntry> entries;
     QHash<QString, int> bySource;
@@ -1015,6 +1019,17 @@ QJsonObject exportFeedback(const Document &input, const FeedbackExportOptions &o
     int number = 0;
     for (const auto &note : doc.notes) {
         const QJsonObject annotation{{"number", ++number}, {"text", note.comment}};
+        if (!note.embeddedImageId.isEmpty()) {
+            const auto layer = std::find_if(doc.embeddedImages.cbegin(), doc.embeddedImages.cend(),
+                [&note](const EmbeddedImage &image) { return image.id == note.embeddedImageId; });
+            ObjectEntry entry;
+            entry.source = note.rect;
+            entry.embeddedImage = embeddedImageForFeedback(*layer, doc.image.size());
+            if (!note.comment.trimmed().isEmpty())
+                entry.texts.append(QJsonObject{{"number", number}, {"text", note.comment.trimmed()}});
+            entries.append(entry);
+            continue;
+        }
         if (note.isGlobal) {
             ObjectEntry e;
             e.id = note.feedbackObjectId;
@@ -1055,7 +1070,7 @@ QJsonObject exportFeedback(const Document &input, const FeedbackExportOptions &o
     for (const auto &entry : entries) {
         const bool hasRecognizedText = options.includeRecognizedText &&
             !entry.recognizedText["text"].toString().trimmed().isEmpty();
-        if (!entry.destination && entry.texts.isEmpty() && !hasRecognizedText)
+        if (!entry.destination && entry.embeddedImage.isEmpty() && entry.texts.isEmpty() && !hasRecognizedText)
             continue;
         if (!entry.id.isEmpty()) {
             reservedIds.insert(entry.id);
@@ -1095,6 +1110,7 @@ QJsonObject exportFeedback(const Document &input, const FeedbackExportOptions &o
         else
             obj.insert("source", floatingRectJson(e.source));
         if (e.destination) obj.insert("movement", movementResult(obj.value("source").toObject(), floatingRectJson(*e.destination)));
+        if (!e.embeddedImage.isEmpty()) obj.insert("embeddedImage", e.embeddedImage);
         obj.insert("annotations", e.texts);
         if (options.includeRecognizedText && !e.recognizedText["text"].toString().trimmed().isEmpty())
             obj.insert("ocrtext", e.recognizedText["text"]);
@@ -1144,7 +1160,6 @@ QJsonObject exportFeedback(const Document &input, const FeedbackExportOptions &o
         image.insert("preview", name);
     }
     result.insert("image", image);
-    if (!doc.embeddedImages.isEmpty()) result.insert("embeddedImages", embeddedImagesForFeedback(doc));
     if (!doc.capture.isEmpty()) result.insert("capture", exportCaptureContext(doc.capture, options.includeWindowTitle));
     return result;
 }
@@ -1218,7 +1233,8 @@ FeedbackBundle buildFeedbackBundle(const Document &doc, const FeedbackExportOpti
         bundle.files.insert(bundle.imageFile, doc.png);
     }
     if (options.preview) {
-        const auto png = encodePng(includeResult ? renderDocumentResult(doc) : previewImage(doc));
+        const bool paintAnnotations = !includeResult || qobject_cast<QGuiApplication *>(QCoreApplication::instance());
+        const auto png = encodePng(paintAnnotations ? previewImage(doc, includeResult) : renderDocumentResult(doc));
         if (png.size() > MaxImageFileBytes) fail(tr("标注示意图不能超过 48 MiB"));
         bundle.previewFile = image["preview"].toString();
         bundle.files.insert(bundle.previewFile, png);
@@ -1227,6 +1243,7 @@ FeedbackBundle buildFeedbackBundle(const Document &doc, const FeedbackExportOpti
 }
 static QJsonObject documentObject(const Document &input, bool embed, bool current) {
     auto d = input;
+    synchronizeEmbeddedImageNotes(d);
     normalizeNoteParents(d);
     validateDocument(d);
     QVector<Note> legacyNotes = d.notes;
@@ -1280,6 +1297,8 @@ static QJsonObject documentObject(const Document &input, bool embed, bool curren
             item.insert("recognizedText", n.recognizedText);
         if (n.movementSource)
             item.insert("movementSource", floatingRectJson(*n.movementSource));
+        if (!n.embeddedImageId.isEmpty())
+            item.insert("embeddedImageId", n.embeddedImageId);
         if (current && n.parent)
             item.insert("parent", QJsonObject{{"source", floatingRectJson(n.parent->source)},
                                               {"state", n.parent->state == ParentState::Unknown
@@ -1390,17 +1409,29 @@ QJsonObject embeddedMetadata(const EmbeddedImage &layer) {
     return value;
 }
 
-QJsonArray embeddedImagesForFeedback(const Document &doc) {
-    QJsonArray result;
-    for (const auto &layer : doc.embeddedImages) {
-        auto value = embeddedMetadata(layer);
-        const auto &rect = layer.rect;
-        const double w = doc.image.width(), h = doc.image.height();
-        value.insert("relativeRect", QJsonObject{{"x1", rect.left() / w}, {"y1", rect.top() / h},
-                                                 {"x2", rect.right() / w}, {"y2", rect.bottom() / h}});
-        result.append(value);
-    }
-    return result;
+QJsonObject embeddedImageForFeedback(const EmbeddedImage &layer, QSize canvas) {
+    auto value = embeddedMetadata(layer);
+    value.remove("id");
+    value.remove("rect");
+    const auto &rect = layer.rect;
+    const double w = canvas.width(), h = canvas.height();
+    value.insert("relativeRect", QJsonObject{{"x1", rect.left() / w}, {"y1", rect.top() / h},
+                                             {"x2", rect.right() / w}, {"y2", rect.bottom() / h}});
+    return value;
+}
+
+void validateEmbeddedObject(const QJsonValue &value, QSize canvas) {
+    const auto image = value.toObject();
+    QStringList fields{"name", "naturalWidth", "naturalHeight", "relativeRect"};
+    if (image.contains("sourcePath")) fields.append("sourcePath");
+    if (image.contains("rotation")) fields.append("rotation");
+    exactKeys(image, fields);
+    const auto relative = floatingJsonRect(image["relativeRect"].toObject());
+    auto legacy = image;
+    legacy.insert("id", "image");
+    legacy.insert("rect", floatingRectJson(QRectF(relative.x() * canvas.width(), relative.y() * canvas.height(),
+                                                  relative.width() * canvas.width(), relative.height() * canvas.height())));
+    validateEmbeddedFeedback(QJsonArray{legacy}, canvas);
 }
 
 void validateEmbeddedFeedback(const QJsonValue &value, QSize canvas) {
@@ -1426,7 +1457,44 @@ void validateEmbeddedFeedback(const QJsonValue &value, QSize canvas) {
             fail(tr("嵌入图片的格式、位置或大小无效。"));
     }
 }
+
+QTransform embeddedImageTransform(const EmbeddedImage &layer) {
+    QTransform transform;
+    const auto center = layer.rect.center();
+    transform.translate(center.x(), center.y());
+    transform.rotate(normalizeRotation(layer.rotation));
+    return transform.translate(-center.x(), -center.y());
+}
+
+QRect embeddedAnnotationRect(const EmbeddedImage &layer, const QRect &canvas) {
+    const auto bounds = embeddedImageTransform(layer).mapRect(layer.rect);
+    const auto snap = [](double n) { return std::abs(n - std::round(n)) < 1e-8 ? std::round(n) : n; };
+    return QRectF(QPointF(snap(bounds.left()), snap(bounds.top())),
+                  QPointF(snap(bounds.right()), snap(bounds.bottom()))).toAlignedRect().intersected(canvas);
+}
 } // namespace
+
+void synchronizeEmbeddedImageNotes(Document &doc) {
+    QSet<QString> linked;
+    for (auto &note : doc.notes) {
+        if (note.embeddedImageId.isEmpty()) continue;
+        const auto layer = std::find_if(doc.embeddedImages.cbegin(), doc.embeddedImages.cend(),
+            [&note](const EmbeddedImage &image) { return image.id == note.embeddedImageId; });
+        if (layer == doc.embeddedImages.cend() || linked.contains(note.embeddedImageId) ||
+            note.isPoint || note.isGlobal || note.movementSource || note.parent || !note.recognizedText.isEmpty())
+            fail(tr("嵌入图片的格式、位置或大小无效。"));
+        linked.insert(note.embeddedImageId);
+        note.rect = embeddedAnnotationRect(*layer, doc.image.rect());
+    }
+    for (const auto &layer : doc.embeddedImages) {
+        if (linked.contains(layer.id)) continue;
+        Note note;
+        note.isPoint = false;
+        note.embeddedImageId = layer.id;
+        note.rect = embeddedAnnotationRect(layer, doc.image.rect());
+        doc.notes.append(note);
+    }
+}
 
 QJsonArray embeddedImagesForProject(const Document &doc) {
     QJsonArray result;
@@ -1515,7 +1583,7 @@ static QJsonObject feedbackForImport(QJsonObject feedback) {
             if (version != FeedbackSchemaVersion) fail(tr("不支持这个反馈版本"));
             if (!object["children"].isArray() || object["children"].toArray().isEmpty())
                 fail(tr("子批注格式不正确"));
-            if (object["kind"] != "region") fail(tr("只有框选区域可以拥有子批注"));
+            if (object["kind"] != "region" || object.contains("embeddedImage")) fail(tr("只有框选区域可以拥有子批注"));
             children = object["children"].toArray();
             object.remove("children");
         }
@@ -1546,6 +1614,13 @@ static QJsonObject feedbackForImport(QJsonObject feedback) {
             ? QJsonArray{QJsonObject{{"to", object["movement"].toObject()["rect"]}}}
             : object.value("movements").toArray();
         const auto kind = object["kind"].toString();
+        if (object.contains("embeddedImage")) {
+            if (version != FeedbackSchemaVersion || kind != "region" || singleMovement ||
+                object.contains("movements") || object.contains("parent") ||
+                object.contains("recognizedText") || object.contains("ocrtext"))
+                fail(tr("嵌入图片的格式、位置或大小无效。"));
+            fields.append("embeddedImage");
+        }
         if (kind == "region") {
             fields.append("source");
             const auto source = floatingJsonRect(object["source"].toObject());
@@ -1890,6 +1965,7 @@ Document loadFeedback(const QJsonObject &input, const QImage &original, const QB
                 validateRecognizedText(obj["recognizedText"].toObject());
             }
             if (obj.contains("parent")) fields.append("parent");
+            if (obj.contains("embeddedImage")) fields.append("embeddedImage");
             exactKeys(obj, fields);
             if (!obj["movements"].isArray() || !obj["annotations"].isArray())
                 fail(tr("对象移动或批注格式不正确"));
@@ -1921,6 +1997,13 @@ Document loadFeedback(const QJsonObject &input, const QImage &original, const QB
             const auto source = sourceRect(obj["source"]);
             if (!fitsImage(source))
                 fail(tr("对象源区域超出画布"));
+            if (obj.contains("embeddedImage")) {
+                validateEmbeddedObject(obj["embeddedImage"], image.size());
+                if (source.isEmpty() || source != QRectF(source.toAlignedRect()) || annotations.size() > 1 ||
+                    (!annotations.isEmpty() && (!annotations.first().isObject() ||
+                        annotations.first().toObject()["text"].toString().trimmed().isEmpty())))
+                    fail(tr("嵌入图片的格式、位置或大小无效。"));
+            }
             if (obj.contains("id") && !source.isNull() && !movements.isEmpty())
                 doc.feedbackObjectIds.insert(feedbackSourceKey(source), obj["id"].toString());
             if (source.isNull()) {
@@ -2414,6 +2497,8 @@ Document loadDocumentObject(QJsonObject root, const QString &path) {
             noteFields.append("recognizedText");
         if (current && o.contains("movementSource"))
             noteFields.append("movementSource");
+        if (withEmbeddedImages && o.contains("embeddedImageId"))
+            noteFields.append("embeddedImageId");
         if (current && o.contains("parent"))
             noteFields.append("parent");
         exactKeys(o, noteFields);
@@ -2425,6 +2510,10 @@ Document loadDocumentObject(QJsonObject root, const QString &path) {
         n.id = o["id"].toString();
         n.isGlobal = o["kind"] == "global";
         n.isPoint = n.isGlobal || o["kind"] == "point";
+        if (o.contains("embeddedImageId")) {
+            n.embeddedImageId = o["embeddedImageId"].toString();
+            if (n.embeddedImageId.trimmed().isEmpty()) fail(tr("嵌入图片的格式、位置或大小无效。"));
+        }
         if (o.contains("movementSource")) {
             if (!o["movementSource"].isObject())
                 fail(tr("关联移动区域格式不正确"));
@@ -2474,6 +2563,7 @@ Document loadDocumentObject(QJsonObject root, const QString &path) {
     }
     if (version == "2.0.0" || (current && root["layout"].isObject()))
         d.layout = importLayout(root["layout"].toObject(), d.image.size());
+    synchronizeEmbeddedImageNotes(d);
     validateDocument(d);
     if (d.layout && !current)
         d.notes = remapNotes(d.notes, createLayout(d.image.size(), {}), *d.layout);
@@ -2641,14 +2731,16 @@ QImage exampleImage() {
     p.drawText(48, 680, tr("© FIELDNOTES · 示例图片，仅用于体验批注"));
     return image;
 }
-QImage previewImage(const Document &doc) {
+QImage previewImage(const Document &input, bool canvasOnly) {
+    auto doc = input;
+    synchronizeEmbeddedImageNotes(doc);
     // Keep original pixels and scale the entire annotation design with the
     // source width. Paint the image before the UI transform so fractional
     // scale factors never shift its pixel grid.
-    const int imageWidth = std::max(960, doc.image.width());
+    const int imageWidth = canvasOnly ? doc.image.width() : std::max(960, doc.image.width());
     const double imageScale = double(imageWidth) / doc.image.width();
-    const double uiScale = double(imageWidth) / 960;
-    const int margin = qRound(24 * uiScale);
+    const double uiScale = double(std::max(960, imageWidth)) / 960;
+    const int margin = canvasOnly ? 0 : qRound(24 * uiScale);
     const double scaledHeight = doc.image.height() * imageScale;
     if (scaledHeight > 32767 - margin * 2) fail(tr("预览图片过大，请保存项目"));
     const int imageHeight = std::max(1, qRound(scaledHeight));
@@ -2656,7 +2748,7 @@ QImage previewImage(const Document &doc) {
     QFontMetrics fm(font);
     QVector<int> heights;
     int total = 76;
-    for (const auto &n : doc.notes) {
+    if (!canvasOnly) for (const auto &n : doc.notes) {
         int h = std::max(
             110, fm.boundingRect(QRect(0, 0, 282, 100000), Qt::TextWordWrap, n.comment).height() + 72);
         heights.append(h);
@@ -2664,8 +2756,8 @@ QImage previewImage(const Document &doc) {
     }
     const double notesHeight = (total + 24) * uiScale;
     if (notesHeight > 32767) fail(tr("预览图片过大，请保存项目"));
-    int width = imageWidth + qRound(408 * uiScale),
-        height = std::max(imageHeight + margin * 2, qCeil(notesHeight));
+    int width = canvasOnly ? imageWidth : imageWidth + qRound(408 * uiScale),
+        height = canvasOnly ? imageHeight : std::max(imageHeight + margin * 2, qCeil(notesHeight));
     if (qint64(width) * height > MaxPixels || width > 32767 || height > 32767)
         fail(tr("预览图片过大，请保存项目"));
     QImage image(width, height, QImage::Format_ARGB32);
@@ -2697,6 +2789,11 @@ QImage previewImage(const Document &doc) {
         p.drawLine(to, to - direction * head - normal * head * 0.5);
     }
     auto badge = [&](QPointF c, int n) {
+        if (canvasOnly) {
+            const auto w = imageWidth / uiScale, h = imageHeight / uiScale;
+            const auto inset = std::min({14.0, w / 2, h / 2});
+            c = {std::clamp(c.x(), inset, w - inset), std::clamp(c.y(), inset, h - inset)};
+        }
         p.setPen(QPen(Qt::white, 2));
         p.setBrush(QColor("#007aff"));
         p.drawEllipse(c, 14, 14);
@@ -2715,15 +2812,27 @@ QImage previewImage(const Document &doc) {
     p.setPen(QColor("#242426"));
     p.drawText(x, 44, QString(tr("批注 %1 条")).arg(doc.notes.size()));
     for (const auto &n : doc.notes) {
-        if (!n.isGlobal && !n.isPoint) {
+        const auto layer = std::find_if(doc.embeddedImages.cbegin(), doc.embeddedImages.cend(),
+            [&n](const EmbeddedImage &image) { return image.id == n.embeddedImageId; });
+        const bool embedded = layer != doc.embeddedImages.cend();
+        if (!n.isGlobal && !n.isPoint && !embedded) {
             p.setPen(QPen(QColor("#007aff"), 2));
             p.setBrush(Qt::NoBrush);
             p.drawRect(QRectF(QPointF(n.rect.topLeft()) * markerScale + imageOrigin,
                              QSizeF(n.rect.size()) * markerScale));
         }
-        if (!n.isGlobal)
+        if (embedded) {
+            auto corner = embeddedImageTransform(*layer).map(layer->rect.topLeft());
+            corner.setX(std::clamp(corner.x(), 0.0, double(doc.image.width() - 1)));
+            corner.setY(std::clamp(corner.y(), 0.0, double(doc.image.height() - 1)));
+            badge(corner * markerScale + imageOrigin, i + 1);
+        } else if (!n.isGlobal)
             badge(movementAnchors.value(i, QPointF(n.isPoint ? n.point : n.rect.topLeft()) * markerScale + imageOrigin),
                   i + 1);
+        if (canvasOnly) {
+            ++i;
+            continue;
+        }
         p.setPen(Qt::NoPen);
         p.setBrush(Qt::white);
         p.drawRoundedRect(QRectF(x, y, 324, heights[i]), 12, 12);
@@ -2736,7 +2845,7 @@ QImage previewImage(const Document &doc) {
                                          .arg(n.rect.y())
                                          .arg(n.rect.x() + n.rect.width())
                                          .arg(n.rect.y() + n.rect.height());
-        p.drawText(x + 52, y + 31, coords);
+        p.drawText(x + 52, y + 31, embedded ? QFontMetrics(p.font()).elidedText(layer->name, Qt::ElideRight, 254) : coords);
         p.setPen(QColor("#242426"));
         p.setFont(font);
         p.drawText(QRectF(x + 18, y + 50, 288, heights[i] - 56), Qt::TextWordWrap, n.comment);

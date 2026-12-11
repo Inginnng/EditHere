@@ -183,7 +183,7 @@ FeedbackBundle buildImageSetFeedbackBundle(const ImageSet &set, const FeedbackEx
         pageOptions.previewFile = pageOptions.imageFile.chopped(4) + ".annotated.png";
         const auto pageBundle = buildFeedbackBundle(page.document, pageOptions);
         const auto feedback = QJsonDocument::fromJson(pageBundle.json).object();
-        const bool included = !feedback["objects"].toArray().isEmpty() || !page.document.embeddedImages.isEmpty();
+        const bool included = !feedback["objects"].toArray().isEmpty();
         QJsonObject item{{"id", page.id}, {"name", page.name}, {"index", i + 1}, {"width", page.document.image.width()}, {"height", page.document.image.height()}};
         if (included) {
             item["imageFile"] = pageOptions.imageFile;
