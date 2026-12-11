@@ -84,7 +84,7 @@
         for (let i=children.length-1;i>=0;i--) pending.push({object:children[i],child:true});
       }
       if (child) {
-        if (object.kind !== 'region') throw new Error('Child feedback must be a boxed region.');
+        if (object.kind !== 'region' || Object.hasOwn(object,'embeddedImage')) throw new Error('Child feedback must be a boxed region.');
       }
       flat.push(object);
       if (flat.length > 9704) throw new Error('Invalid feedback objects.');
@@ -106,6 +106,12 @@
     if (object.kind==='region') {
       fields.push('source');
       if (!rect(object.source)) throw new Error('Invalid region source.');
+      if (Object.hasOwn(object,'embeddedImage')) {
+        if (['movement','movements','result','children','recognizedText','ocrtext'].some(key=>Object.hasOwn(object,key)) ||
+            !Object.values(object.source).every(Number.isInteger) || object.annotations.length>1 ||
+            object.annotations.some(annotation=>!record(annotation))) throw new Error('Invalid embedded image object.');
+        fields.push('embeddedImage');
+      }
       for (const movement of movements) if (!exactKeys(movement,['to'])||!rect(movement.to)) throw new Error('Invalid movement target.');
       if (movements.length) {
         if(!singleMovement) fields.push('result');
@@ -201,7 +207,7 @@
     const ids = new Set(), numbers = new Set(), entries = [];
     for (const object of flattenObjects(objects)) {
       const legacy=legacyObject(object);
-      if (!exactKeys(legacy, ['source', 'movements', 'annotations', ...(Object.hasOwn(legacy || {}, 'id') ? ['id'] : []), ...(Object.hasOwn(legacy || {}, 'recognizedText') ? ['recognizedText'] : [])]) ||
+      if (!exactKeys(legacy, ['source', 'movements', 'annotations', ...['id','recognizedText','embeddedImage'].filter(key=>Object.hasOwn(legacy || {},key))]) ||
           !Array.isArray(legacy.movements) || !Array.isArray(legacy.annotations)) throw new Error('Invalid feedback object fields.');
       if (Object.hasOwn(legacy, 'recognizedText')) {
         if (legacy.source === null) throw new Error('Global feedback cannot contain recognized screenshot text.');
@@ -276,6 +282,28 @@
     }
     return images;
   }
+  function validateEmbeddedObject(image, source, bounds) {
+    if (!record(bounds) || !record(source) || !Object.values(source).every(Number.isInteger) ||
+        source.x1<0 || source.y1<0 || source.x2<=source.x1 || source.y2<=source.y1 ||
+        source.x2>bounds.width || source.y2>bounds.height ||
+        !exactKeys(image,['name','naturalWidth','naturalHeight','relativeRect',
+          ...['sourcePath','rotation'].filter(key=>Object.hasOwn(image||{},key))]) ||
+        !exactKeys(image.relativeRect,['x1','y1','x2','y2']) ||
+        !Object.values(image.relativeRect).every(Number.isFinite)) throw new Error('Invalid embedded image object.');
+    const rect=Object.fromEntries(Object.entries(image.relativeRect)
+      .map(([key,value])=>[key,value*(key[0]==='x'?bounds.width:bounds.height)]));
+    validateEmbeddedImages([{id:'image',rect,...image}],bounds);
+    return image;
+  }
+  function validateEmbeddedNoteLinks(notes, images = []) {
+    const remaining = new Set(images.map(image=>image.id));
+    for (const note of notes) {
+      if (!Object.hasOwn(note,'embeddedImageId')) continue;
+      if (!remaining.delete(note.embeddedImageId) || !note.source || note.source.x2<=note.source.x1 ||
+          note.source.y2<=note.source.y1 || ['groupId','groupIds','movementSource','movementSources','recognizedText','parent']
+            .some(key=>Object.hasOwn(note,key))) throw new Error('Invalid embedded image note link.');
+    }
+  }
   function normalizeImage(value) {
     const metadata = imageMetadata(value), modern = Object.hasOwn(value, 'schemaVersion');
     const objectFormat = Object.hasOwn(value, 'objects');
@@ -293,6 +321,9 @@
       if (isTypedVersion(value.schemaVersion) ? value.objects.some(object=>!record(object)||!Object.hasOwn(object,'kind')) : value.objects.some(object=>Object.hasOwn(object||{},'kind'))) throw new Error('Feedback object kinds require feedback-minimal-3 or newer.');
       if (!modern && value.objects.some(object => Object.hasOwn(object || {}, 'recognizedText') || Object.hasOwn(object || {}, 'ocrtext'))) throw new Error('Recognized screenshot text requires feedback-minimal-2.');
       annotationEntries(value.objects);
+      const embeds=flattenObjects(value.objects).filter(object=>Object.hasOwn(object,'embeddedImage'));
+      if (embeds.length && (value.schemaVersion!==IMAGE_VERSION || embeds.length>32)) throw new Error('Invalid embedded image objects.');
+      for (const object of embeds) validateEmbeddedObject(object.embeddedImage,object.source,value.image);
       return {...base, objects:value.objects};
     }
     if (!Array.isArray(value.annotations) || value.annotations.length > 1000 || !Array.isArray(value.changes) || value.changes.length > 8704) throw new Error('Invalid legacy feedback lists.');
@@ -432,6 +463,12 @@
     const childrenBySource = new Map();
     for (const [index, note] of projectedNotes(document,bounds).entries()) {
       const annotation = {number:index + 1, text:note.text};
+      if (note.embeddedImage) {
+        const source=rectangle(note.source),text=note.text.trim();
+        objects.push({source,embeddedImage:validateEmbeddedObject(note.embeddedImage,source,bounds),
+          annotations:text?[{number:annotation.number,text}]:[]});
+        continue;
+      }
       if (note.parent?.state === 'unknown') throw new Error('有批注还没确认归属，请先选择“是，作为子批注”或“否，独立对象”。');
       if (note.parent) {
         const child = {source:feedbackRectangle(note.source,bounds), annotations:[annotation]};
@@ -465,7 +502,7 @@
     for (const entry of objects) {
       entry.source=feedbackRectangle(entry.source,bounds);
     }
-    const outputObjects=objects.filter(entry=>entry.movement||entry.annotations.length||Object.hasOwn(entry,'recognizedText'));
+    const outputObjects=objects.filter(entry=>entry.movement||entry.embeddedImage||entry.annotations.length||Object.hasOwn(entry,'recognizedText'));
     // Every object is numbered, children included, so a reader can point at one.
     let objectNumber = 0;
     const numbered = object => {
@@ -477,7 +514,6 @@
       tool:{name:'EditHere', version:productVersion(document)},
       ...(document.capture ? {capture:{...validateCapture(document.capture)}} : {}),
       annotationSpace:'result', objects:outputObjects.map(object => numbered(typedObject(object))),
-      ...(document.embeddedImages ? {embeddedImages:validateEmbeddedImages(document.embeddedImages,image)} : {}),
       image};
   }
 
@@ -637,7 +673,7 @@
     const objects=flattenObjects(set?feedback.pages.flatMap(page=>page.feedback.objects):feedback.objects);
     const images=feedback.schemaVersion==='video-feedback-1'?feedback.frames.map(frame=>frame.feedback.image):set?feedback.pages.map(page=>page.feedback.image):[feedback.image];
     const byteLength=value=>new TextEncoder().encode(value).byteLength;
-    return {schemaVersion:feedback.schemaVersion || 'feedback-minimal-1', objects:objects.length,annotations:objects.reduce((sum,object)=>sum+object.annotations.length,0),
+    return {schemaVersion:feedback.schemaVersion || 'feedback-minimal-1', objects:objects.length,annotations:objects.reduce((sum,object)=>sum+(object.embeddedImage?1:object.annotations.length),0),
       movements:objects.reduce((sum,object)=>sum+(object.movement?1:(object.movements||[]).length),0), recognizedTexts:objects.filter(object=>object.ocrtext||object.recognizedText).length,
       ...(set?{pages:feedback.pages.length,pageCount:feedback.set.pageCount,annotatedPageCount:feedback.set.annotatedPageCount,groupNotes:feedback.groupNotes.length}:{}),
       bytes:byteLength(serialized),imageBytes:images.map(image=>imageFormat.dataUrlOf(image)).filter(Boolean).reduce((sum,image)=>sum+byteLength(image),0)};
@@ -678,5 +714,5 @@
     return lines.join('\n');
   }
 
-  return {exportImage, exportSet, normalizeSet, exportVideo, serialize, preview, summary, imageMetadata, normalizeImage, normalizeNoteParent, parentMovementResolver, upgradeImage, legacyImage, legacyObject, typedObject, flattenObjects, isTypedVersion, isImageVersion, annotationEntries, validateRecognizedText, validateVideoRecognitionIndex, validateCapture, validatePageContext, validateEmbeddedImages, timestampWithZone, imageFormat};
+  return {exportImage, exportSet, normalizeSet, exportVideo, serialize, preview, summary, imageMetadata, normalizeImage, normalizeNoteParent, parentMovementResolver, upgradeImage, legacyImage, legacyObject, typedObject, flattenObjects, isTypedVersion, isImageVersion, annotationEntries, validateRecognizedText, validateVideoRecognitionIndex, validateCapture, validatePageContext, validateEmbeddedImages, validateEmbeddedNoteLinks, timestampWithZone, imageFormat};
 });

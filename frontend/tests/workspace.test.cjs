@@ -1066,6 +1066,13 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     await images.waitFor();
     assert.equal(await editor.locator('.gallery-thumb-btn').count(), 1);
     assert.equal(await outline.locator('.embedded-image-handle').count(), 8);
+    const card = editor.locator('.note-card').filter({ hasText: 'logo.png' });
+    const pin = board.locator('.embedded-note-pin');
+    await card.waitFor();
+    assert.equal(await card.locator('.note-num').textContent(), await pin.textContent());
+    await card.locator('.note-body-btn').click();
+    await card.locator('textarea').fill('Keep the logo');
+    await card.locator('textarea').press('Escape');
     await editor.mouse.click(box.x + box.width / 5, box.y + box.height / 4);
     await outline.waitFor({ state: 'detached' });
     await editor.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
@@ -1074,6 +1081,9 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     await editor.waitForFunction(() => window.testMessages.some(({ method }) => method === 'file.saveProject'));
     const saved = await editor.evaluate(() => window.testMessages.find(({ method }) => method === 'file.saveProject').params.payload.pages[0]);
     assert.equal(saved.embeddedImages[0].sourcePath, 'C:/Fixtures/logo.png');
+    const savedNote = saved.annotations.find(note => note.embeddedImageId === saved.embeddedImages[0].id);
+    assert.equal(savedNote.text, 'Keep the logo');
+    assert.deepEqual(savedNote.rect, saved.embeddedImages[0].rect);
     assert.equal(saved.redactedPngBase64, undefined);
     const resize = async (handle, dx, dy, shift) => {
       const corner = await outline.locator(`[data-embed-handle="${handle}"]`).boundingBox();
@@ -1095,14 +1105,23 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     assert.ok(Math.abs(scaled.width / scaled.height - 2) < .02);
     await editor.keyboard.press('Backspace');
     await images.waitFor({ state: 'detached' });
+    await card.waitFor({ state: 'detached' });
     await editor.keyboard.press('Control+z');
     await images.waitFor();
+    assert.equal(await card.locator('.note-body-btn').textContent(), 'Keep the logo');
     await editor.keyboard.press('Meta+Shift+z');
     await images.waitFor({ state: 'detached' });
     await editor.keyboard.press('Meta+z');
     await images.waitFor();
 
+    await card.locator('.note-body-btn').click();
+    await card.locator('textarea').fill('');
+    await card.locator('textarea').press('Escape');
+    await outline.waitFor();
     await editor.getByRole('button', { name: 'Hide Annotations', exact: true }).click();
+    await pin.waitFor({ state: 'detached' });
+    await outline.waitFor({ state: 'detached' });
+    assert.equal(await images.count(), 1);
     await editor.keyboard.press('Control+c');
     await editor.waitForFunction(() => window.testMessages.some(({ method, params }) => method === 'clipboard.copyImage' && params.pngBase64));
     const exported = await editor.evaluate(async () => {
@@ -1117,6 +1136,7 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
       return [...ctx.getImageData(480, 240, 1, 1).data];
     });
     assert.deepEqual(exported, [20, 186, 104, 255]);
+    await editor.getByRole('button', { name: 'Show Annotations', exact: true }).click();
     await editor.getByRole('button', { name: 'Crop', exact: true }).click();
     const corner = await board.locator('.crop-window .handle-se').boundingBox();
     await editor.mouse.move(corner.x + corner.width / 2, corner.y + corner.height / 2);
@@ -1166,13 +1186,31 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     await editor.evaluate(() => { window.testMessages.length = 0; });
     await editor.keyboard.press('Control+s');
     await editor.waitForFunction(() => window.testMessages.some(({ method }) => method === 'file.saveProject'));
-    const rotatedLayer = await editor.evaluate(() => window.testMessages.find(({method}) =>
-      method === 'file.saveProject').params.payload.pages[0].embeddedImages[0]);
+    const rotatedPage = await editor.evaluate(() => window.testMessages.find(({method}) =>
+      method === 'file.saveProject').params.payload.pages[0]);
+    const rotatedLayer = rotatedPage.embeddedImages[0];
+    const rotatedNote = rotatedPage.annotations.find(note => note.embeddedImageId === rotatedLayer.id);
+    assert.equal(rotatedNote.text, '');
+    assert.equal(rotatedNote.rect.x2, rotatedPage.width);
     assert.equal(rotatedLayer.rotation,45);
     assert.ok(rotatedLayer.rect.x2 > 480);
     await editor.keyboard.press('Control+z');
+    await card.getByRole('button', { name: 'Delete Annotation' }).click();
+    await images.waitFor({ state: 'detached' });
+    await editor.keyboard.press('Control+z');
+    await card.waitFor();
     await drop('drop', { alt: true, name: 'new-page.png' });
     await editor.waitForFunction(() => document.querySelectorAll('.gallery-thumb-btn').length === 2);
+    await board.evaluate(async (canvas) => {
+      const image = document.createElement('canvas');
+      image.width = image.height = 20;
+      const blob = await new Promise(resolve => image.toBlob(resolve));
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(new File([blob], 'clipboard.png', { type: 'image/png' }));
+      canvas.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    });
+    await editor.locator('.note-card').filter({ hasText: 'clipboard.png' }).waitFor();
+    assert.equal(await editor.locator('.gallery-thumb-btn').count(), 2);
   });
 
   await t.test('fractional, missing-block, small and point badges stay anchored at high DPI', async (t) => {

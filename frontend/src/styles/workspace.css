@@ -353,6 +353,14 @@
   z-index: 8;
 }
 
+.embedded-note-pin { z-index: 10; }
+
+.embedded-note-summary { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+.embedded-note-summary img { width: 40px; height: 32px; object-fit: contain; border-radius: 4px; }
+.embedded-note-summary div { min-width: 0; display: grid; gap: 2px; }
+.embedded-note-summary strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.embedded-note-summary span { color: var(--muted); font-size: 11px; }
+
 /* Interactive Crop Overlay */
 .crop-overlay-layer {
   position: absolute;

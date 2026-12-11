@@ -16,12 +16,15 @@ declare const embeddedImages: {
   dragRotation(image: EmbeddedImage, start: PixelPoint, current: PixelPoint, snap: boolean): number | undefined;
   cropImage(image: EmbeddedImage, crop: PixelRect): EmbeddedImage[];
   sourceRect(image: EmbeddedImage): PixelRect;
+  annotationRect(image: EmbeddedImage, bounds: Bounds): PixelRect;
+  annotationAnchor(image: EmbeddedImage, bounds: Bounds): PixelPoint;
+  visiblePlacement(image: EmbeddedImage, bounds: Bounds): boolean;
   draw(ctx: CanvasRenderingContext2D, image: EmbeddedImage, bitmap: CanvasImageSource): void;
   looksLikeImage(file: File): boolean;
   readFiles(files: File[], existing?: EmbeddedImage[], originalLength?: number): Promise<Omit<EmbeddedImage, 'rect'>[]>;
   bitmap(image: EmbeddedImage): Promise<HTMLImageElement | ImageBitmap>;
   checkBudget(images: EmbeddedImage[], originalLength?: number): void;
-  feedback(images: EmbeddedImage[], bounds: Bounds): Array<Omit<EmbeddedImage, 'mimeType' | 'dataUrl' | 'sourceRect'> & { relativeRect: PixelRect }>;
+  feedback(image: EmbeddedImage, bounds: Bounds): Omit<EmbeddedImage, 'id' | 'rect' | 'mimeType' | 'dataUrl' | 'sourceRect'> & { relativeRect: PixelRect };
   watchDrop<T extends DropZone>(options: {
     zone(): T | null;
     labels(): { embed: string; page: string };

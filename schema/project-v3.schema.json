@@ -26,7 +26,10 @@
       "type": "boolean"
     },
     "schemaVersion": {
-      "enum": ["3.0.0", "3.1.0"]
+      "enum": [
+        "3.0.0",
+        "3.1.0"
+      ]
     },
     "tool": {
       "const": "EditHere"
@@ -59,25 +62,36 @@
       "const": "result"
     }
   },
-    "if": {
-      "properties": {
-        "schemaVersion": {
-          "const": "3.1.0"
-        }
+  "if": {
+    "properties": {
+      "schemaVersion": {
+        "const": "3.1.0"
       }
-    },
-    "then": {
+    }
+  },
+  "then": {
+    "required": [
+      "embeddedImages"
+    ]
+  },
+  "else": {
+    "not": {
       "required": [
         "embeddedImages"
       ]
     },
-    "else": {
-      "not": {
-        "required": [
-          "embeddedImages"
-        ]
+    "properties": {
+      "annotations": {
+        "items": {
+          "not": {
+            "required": [
+              "embeddedImageId"
+            ]
+          }
+        }
       }
-    },
+    }
+  },
   "$defs": {
     "embeddedPixelRect": {
       "type": "object",
@@ -184,7 +198,13 @@
           "maxLength": 4096
         },
         "mimeType": {
-          "enum": ["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"]
+          "enum": [
+            "image/png",
+            "image/jpeg",
+            "image/webp",
+            "image/gif",
+            "image/bmp"
+          ]
         },
         "dataUrl": {
           "type": "string",
@@ -545,14 +565,20 @@
               ]
             }
           }
+        },
+        "embeddedImageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
         }
       },
       "allOf": [
         {
           "if": {
             "not": {
-              "required": [
-                "movementSource"
+              "anyOf": [
+                { "required": ["movementSource"] },
+                { "required": ["embeddedImageId"] }
               ]
             }
           },
@@ -675,6 +701,39 @@
             "not": {
               "required": [
                 "movementSource"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "embeddedImageId"
+            ]
+          },
+          "then": {
+            "properties": {
+              "kind": {
+                "const": "rectangle"
+              }
+            },
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "movementSource"
+                  ]
+                },
+                {
+                  "required": [
+                    "parent"
+                  ]
+                },
+                {
+                  "required": [
+                    "recognizedText"
+                  ]
+                }
               ]
             }
           }

@@ -44,10 +44,11 @@ export function buildDraftExportSnapshot(pages: GalleryPage[], groupNotes: Group
     exportedAt: new Date().toISOString(),
     pages: pages.map(({ id, name, width, height, annotations }) => ({
       id, name, width, height,
-      annotations: annotations.map(({ id, number, kind, text, rect, point, movement, parent, ocrtext }) => ({
+      annotations: annotations.map(({ id, number, kind, text, rect, point, movement, embeddedImageId, parent, ocrtext }) => ({
         id, number, kind, text,
         rect: rect && projectRect(rect),
         point: point && projectPoint(point),
+        embeddedImageId,
         movement: movement && {
           source: projectRect(movement.source), rect: projectRect(movement.rect),
           dx: movement.dx, dy: movement.dy, scaleX: movement.scaleX, scaleY: movement.scaleY,
@@ -112,6 +113,7 @@ export function collectPreviewIssues(pages: GalleryPage[], groupNotes: GroupNote
   const issues: ValidationIssue[] = [];
   pages.forEach((page, pageIndex) => {
     const ids = new Set<string>();
+    const unlinkedImages = new Set(page.embeddedImages?.map(({ id }) => id));
     page.annotations.forEach((note, index) => {
       const add = (reason: string, field: string, expected: string, actual: string | number) => {
         issues.push({
@@ -124,8 +126,11 @@ export function collectPreviewIssues(pages: GalleryPage[], groupNotes: GroupNote
       else if (ids.has(note.id)) add('duplicate_id', 'id', 'unique_id', 'duplicate');
       ids.add(note.id);
       if (note.text.length > 10000) add('text_too_long', 'text', '<=10000', note.text.length);
-      else if (!note.movement && !note.text.trim()) add('empty_text', 'text', 'non_empty', 0);
-      if (note.kind === 'region' && (!validRect(note.rect, page) ||
+      else if (!note.movement && !note.embeddedImageId && !note.text.trim()) add('empty_text', 'text', 'non_empty', 0);
+      if (note.embeddedImageId && (!unlinkedImages.delete(note.embeddedImageId) || note.kind !== 'region' ||
+          note.movement || note.parent))
+        add('invalid_geometry', 'rect', 'within_canvas', 'invalid');
+      else if (note.kind === 'region' && (!validRect(note.rect, page) ||
           (note.movement && (!validRect(note.movement.source, page) || !validRect(note.movement.rect, page)))))
         add('invalid_geometry', 'rect', 'within_canvas', 'invalid');
       if (note.kind === 'point' && (!note.point || !Number.isInteger(note.point.x) ||

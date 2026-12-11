@@ -57,6 +57,7 @@ struct Note {
     bool isPoint = true;
     bool isGlobal = false;
     std::optional<QRectF> movementSource;
+    QString embeddedImageId;
     std::optional<ParentLink> parent;
     QPoint point;
     QRect rect;
@@ -100,6 +101,7 @@ struct Document {
 };
 QJsonArray embeddedImagesForProject(const Document &doc);
 QVector<EmbeddedImage> readEmbeddedImages(const QJsonValue &value, QSize canvas);
+void synchronizeEmbeddedImageNotes(Document &doc);
 QImage renderDocumentResult(const Document &doc);
 QByteArray encodePng(const QImage &image);
 // Opaque images, such as decoded video frames, trade a little size for speed.
@@ -182,7 +184,7 @@ void validatePageContext(const QString &page);
 QJsonObject exportCaptureContext(const QJsonObject &capture, bool includeWindowTitle = true);
 void saveBytes(const QString &path, const QByteArray &bytes);
 QImage exampleImage();
-QImage previewImage(const Document &doc);
+QImage previewImage(const Document &doc, bool canvasOnly = false);
 QImage noteRecognitionImage(const Document &doc, const Note &note);
 class CandidatePicker {
   public:

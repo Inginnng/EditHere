@@ -114,7 +114,7 @@ const FIT_VIEW = { zoom: 100, panOffset: { x: 0, y: 0 } };
 export interface EmbeddedDropTarget {
   area: HTMLElement;
   canvas: HTMLElement;
-  embed(files: File[], event: DragEvent): void;
+  embed(files: File[], event?: DragEvent): void;
 }
 
 interface EmbeddedDrag {
@@ -275,6 +275,25 @@ function sameRect(a: PixelRect, b: PixelRect) {
   return a.x1 === b.x1 && a.y1 === b.y1 && a.x2 === b.x2 && a.y2 === b.y2;
 }
 
+function reindexNotes(notes: AnnotationItem[]) {
+  return notes.map((note, index) => note.number === index + 1 ? note : { ...note, number: index + 1 });
+}
+
+function withEmbeddedImages(page: GalleryPage, images: EmbeddedImage[]) {
+  const byId = new Map(images.map((image) => [image.id, image]));
+  const annotations = page.annotations.flatMap((note) => {
+    if (!note.embeddedImageId) return [note];
+    const image = byId.get(note.embeddedImageId);
+    byId.delete(note.embeddedImageId);
+    return image ? [{ ...note, rect: embeddedImages.annotationRect(image, page) }] : [];
+  });
+  for (const image of byId.values()) annotations.push({
+    id: `embed-${image.id}`, number: 0, text: '', kind: 'region',
+    embeddedImageId: image.id, rect: embeddedImages.annotationRect(image, page),
+  });
+  return { ...page, embeddedImages: images, annotations: reindexNotes(annotations) };
+}
+
 function moveBlock(page: GalleryPage, block: ExplodeBlock, dest: PixelRect, originalNotes: AnnotationItem[]) {
   const { source, dest: from } = block;
   const dx = dest.x1 - source.x1;
@@ -307,7 +326,8 @@ function moveBlock(page: GalleryPage, block: ExplodeBlock, dest: PixelRect, orig
         kind: 'region', text: '', blockId: block.id, rect: dest, movement });
     }
   }
-  return { ...page, blocks: page.blocks.map((item) => item.id === block.id ? { ...item, dest } : item), annotations };
+  return { ...page, blocks: page.blocks.map((item) => item.id === block.id ? { ...item, dest } : item),
+    annotations: page.embeddedImages?.length ? reindexNotes(annotations) : annotations };
 }
 
 function restoreCanvasStates(current: GalleryPage[], snapshot: GalleryPage[]) {
@@ -903,14 +923,26 @@ export default function WorkspaceView({
   const previewEmbeddedDrag = (drag: EmbeddedDrag, event: React.PointerEvent) => {
     const dx = (event.clientX - drag.clientX) * drag.scaleX;
     const dy = (event.clientY - drag.clientY) * drag.scaleY;
+    let next: EmbeddedImage;
     if (drag.handle === 'rotate') {
       const rotation = embeddedImages.dragRotation(drag.image, drag.point,
         { x: drag.point.x + dx, y: drag.point.y + dy }, event.shiftKey);
-      return { ...drag.image, rotation };
+      next = { ...drag.image, rotation };
+    } else {
+      const rect = drag.handle ? embeddedImages.resize(drag.image, drag.handle, dx, dy, activePage, event.shiftKey) :
+        embeddedImages.move(drag.image.rect, dx, dy, activePage);
+      next = { ...drag.image, rect };
     }
-    const rect = drag.handle ? embeddedImages.resize(drag.image, drag.handle, dx, dy, activePage, event.shiftKey) :
-      embeddedImages.move(drag.image.rect, dx, dy, activePage);
-    return { ...drag.image, rect };
+    return embeddedImages.visiblePlacement(next, activePage) ? next : drag.image;
+  };
+
+  const selectEmbedded = (id: string, noteId?: string) => {
+    setSelectedEmbed({ pageId: activePage.id, id });
+    setSelectedNoteId(noteId ?? activePage.annotations.find((note) => note.embeddedImageId === id)?.id ?? '');
+    setSelectedNoteIndex(null);
+    setInspectorTab('page');
+    setSelectedMosaicId(null);
+    setSelectedBlockId(null);
   };
 
   const startEmbeddedDrag = (event: React.PointerEvent<HTMLDivElement>, point: PixelPoint) => {
@@ -924,12 +956,11 @@ export default function WorkspaceView({
       point: { x: (event.clientX - bounds.left) * scaleX, y: (event.clientY - bounds.top) * scaleY },
       clientX: event.clientX, clientY: event.clientY };
     event.preventDefault();
+    event.currentTarget.focus({ preventScroll: true });
     event.currentTarget.setPointerCapture(event.pointerId);
-    setSelectedMosaicId(null);
-    setSelectedNoteId('');
     setInlineEditNoteId(null);
     setHoveredNoteId(null);
-    setSelectedEmbed({ pageId: activePage.id, id: image.id });
+    selectEmbedded(image.id);
     return true;
   };
 
@@ -951,10 +982,10 @@ export default function WorkspaceView({
       area,
       canvas,
       embed: (files, event) => {
-        const point = clientToPixel(event.clientX, event.clientY);
+        const point = event ? clientToPixel(event.clientX, event.clientY) : { x: activePage.width / 2, y: activePage.height / 2 };
         const originalLength = activePage.imageUrl?.startsWith('data:') ? activePage.imageUrl.length :
           Math.ceil((activePage.imageBytes ?? 0) / 3) * 4;
-        const paths = isDesktopWebView() && window.chrome?.webview?.postMessageWithAdditionalObjects
+        const paths = event && isDesktopWebView() && window.chrome?.webview?.postMessageWithAdditionalObjects
           ? desktopRpc<{ paths: string[] }>('image.resolveDropPaths', {}, 1500, files)
             .then(({ paths }) => paths).catch((): string[] => [])
           : Promise.resolve<string[]>([]);
@@ -970,15 +1001,18 @@ export default function WorkspaceView({
               ...(sourcePaths[i] ? { sourcePath: sourcePaths[i] } : {}),
             }));
             const next = [...(page.embeddedImages ?? []), ...placed];
+            if (page.annotations.length + placed.length > 1000)
+              throw { code: 'too_many_notes' };
             embeddedImages.checkBudget(next, originalLength);
             added = true;
-            return { ...page, embeddedImages: next };
+            return withEmbeddedImages(page, next);
           }));
           if (added && activePageIdRef.current === activePage.id) {
             selectTool('select');
-            setSelectedEmbed({ pageId: activePage.id, id: images.at(-1)!.id });
+            const id = images.at(-1)!.id;
+            selectEmbedded(id, `embed-${id}`);
           }
-        }).catch((error: { code?: EmbedErrorCode }) => onToast(t(`workspace.embedError.${error.code ?? 'decode_failed'}`)));
+        }).catch((error: { code?: EmbedErrorCode | 'too_many_notes' }) => onToast(t(`workspace.embedError.${error.code ?? 'decode_failed'}`)));
       },
     };
     embeddedDropRef.current = target;
@@ -1294,6 +1328,7 @@ export default function WorkspaceView({
         const base = annotationDrag?.moved && !annotationDrag.resize ? restoreAnnotationGeometry(page, annotationDrag) : page;
         const annotations = base.annotations
           .map((note): AnnotationItem | null => {
+            if (note.embeddedImageId) return note;
             if (note.movement && !note.text.trim()) return null;
             if (note.kind === 'point' && note.point) {
               const x = note.point.x - crop.x1;
@@ -1329,10 +1364,13 @@ export default function WorkspaceView({
         }
         committed = true;
         pushUndoSnapshot([{ ...base, imageUrl: previousImageUrl }]);
-        return prev.map((item) => item !== page ? item : {
-          ...base, width: cropped.width, height: cropped.height, imageUrl: cropped.dataUrl, sceneId: undefined,
-          blocks, annotations, mosaics, brushStrokes,
-          embeddedImages: base.embeddedImages?.flatMap((image) => embeddedImages.cropImage(image, crop)),
+        return prev.map((item) => {
+          if (item !== page) return item;
+          const next = { ...base, width: cropped.width, height: cropped.height, imageUrl: cropped.dataUrl,
+            sceneId: undefined, blocks, annotations, mosaics, brushStrokes };
+          return base.embeddedImages?.length
+            ? withEmbeddedImages(next, base.embeddedImages.flatMap((image) => embeddedImages.cropImage(image, crop)))
+            : next;
         });
       });
       if (!committed) return;
@@ -1753,6 +1791,7 @@ export default function WorkspaceView({
       return; // handled by parent stage-wrap pan handler
     }
     if (event.button !== 0) return;
+    event.currentTarget.focus({ preventScroll: true });
     const pt = clientToPixel(event.clientX, event.clientY);
     const pointer = { pageId: activePage.id, pointerId: event.pointerId, capture: event.currentTarget };
 
@@ -1900,9 +1939,8 @@ export default function WorkspaceView({
       if (embed.pageId !== activePage?.id || isCropLocked(embed.pageId)) return;
       const updated = previewEmbeddedDrag(embed, event);
       if (!sameRect(updated.rect, embed.image.rect) || (updated.rotation ?? 0) !== (embed.image.rotation ?? 0)) {
-        commitPages((prev) => prev.map((page) => page.id !== embed.pageId ? page : {
-          ...page, embeddedImages: page.embeddedImages?.map((image) => image.id === embed.image.id ? updated : image),
-        }));
+        commitPages((prev) => prev.map((page) => page.id !== embed.pageId || !page.embeddedImages ? page :
+          withEmbeddedImages(page, page.embeddedImages.map((image) => image.id === embed.image.id ? updated : image))));
       }
       return;
     }
@@ -2114,12 +2152,20 @@ export default function WorkspaceView({
   };
 
   const deleteNote = (note: AnnotationItem) => {
-    if (isCropLocked(activePage.id) && (note.blockId || note.movement || note.parent?.confirmed)) return;
+    if (isCropLocked(activePage.id) && (note.embeddedImageId || note.blockId || note.movement || note.parent?.confirmed)) return;
+    if (note.embeddedImageId) {
+      cancelEmbeddedDrag();
+      setSelectedEmbed(null);
+      setSelectedNoteId('');
+    }
     if (inlineEditNoteId === note.id) setInlineEditNoteId(null);
     if (hoveredNoteId === note.id) setHoveredNoteId(null);
     commitPages((prev) => prev.map((page) => {
       if (page.id !== activePage.id) return page;
-      const annotations = page.annotations.filter((item) => item !== note);
+      if (note.embeddedImageId) return withEmbeddedImages(page,
+        (page.embeddedImages ?? []).filter((image) => image.id !== note.embeddedImageId));
+      const remaining = page.annotations.filter((item) => item !== note);
+      const annotations = page.embeddedImages?.length ? reindexNotes(remaining) : remaining;
       const next = { ...page, annotations };
       const block = page.blocks.find((item) => item.id === note.blockId);
       if (block && !annotations.some((item) => item.blockId === block.id))
@@ -2459,15 +2505,6 @@ export default function WorkspaceView({
     redo: handleRedo,
     fit: resetCanvasView,
     delete: () => {
-      if (selectedImage && tool === 'select') {
-        if (isCropLocked(activePage.id)) return;
-        cancelEmbeddedDrag();
-        commitPages((prev) => prev.map((page) => page.id !== activePage.id ? page : {
-          ...page, embeddedImages: page.embeddedImages?.filter((image) => image.id !== selectedImage.id),
-        }));
-        setSelectedEmbed(null);
-        return;
-      }
       if (selectedMosaicId) {
         if (isCropLocked(activePage.id)) return;
         commitPages((prev) => prev.map((page) => page.id === activePage.id
@@ -2481,7 +2518,7 @@ export default function WorkspaceView({
     },
     close: () => {
       if (cancelEmbeddedDrag()) return;
-      if (selectedImage) {
+      if (selectedImage && !inlineEditNoteId && !editingNoteId) {
         setSelectedEmbed(null);
         return;
       }
@@ -2621,7 +2658,8 @@ export default function WorkspaceView({
   };
 
   const notePlaceholder = (note: AnnotationItem) =>
-    t(note.movement ? 'workspace.clickToAddANoteAPosition' : 'validation.requiredText');
+    t(note.embeddedImageId ? 'workspace.embeddedImageNotePlaceholder' :
+      note.movement ? 'workspace.clickToAddANoteAPosition' : 'validation.requiredText');
   const localIssues = useMemo(
     () => collectPreviewIssues([activePage].filter(Boolean), groupNotes, false),
     [activePage?.annotations, activePage?.id, activePage?.width, activePage?.height, groupNotes],
@@ -2854,6 +2892,7 @@ export default function WorkspaceView({
             <div className="canvas-stage-inner">
               <div
                 ref={artboardRef}
+                tabIndex={-1}
                 className={`artboard ${isPanning ? 'is-panning' : ''} ${
                   isDrawingTool ? 'cursor-crosshair drawing-tool-active' : ''
                 } ${tool === 'smart' && draftBox ? 'cursor-crosshair' : ''
@@ -3081,6 +3120,26 @@ export default function WorkspaceView({
                 )}
 
                 {!hideAnnotations && activePage.annotations.map((note, index) => {
+                  if (note.embeddedImageId) {
+                    const layer = selectedLayer?.id === note.embeddedImageId ? selectedLayer :
+                      activePage.embeddedImages?.find((image) => image.id === note.embeddedImageId);
+                    if (!layer) return null;
+                    const { x, y } = embeddedImages.annotationAnchor(layer, activePage);
+                    return (
+                      <div key={note.id} className="annotation-badge-anchor embedded-note-pin"
+                        data-note-id={note.id} style={{ left: pctX(x), top: pctY(y) }}>
+                        <button type="button" className="corner-badge" title={note.text || notePlaceholder(note)}
+                          onPointerDown={(event) => event.stopPropagation()}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            selectTool('select');
+                            selectEmbedded(layer.id);
+                            if (!inspectorOpen) setInlineEditNoteId(note.id);
+                          }}>{note.number}</button>
+                        {!inspectorOpen && inlineEditNoteId === note.id && renderInlinePopover(note, x)}
+                      </div>
+                    );
+                  }
                   const preview = annotationResizePreview?.pageId === activePage.id && annotationResizePreview.noteId === note.id
                     ? annotationResizePreview.rect : undefined;
                   const rect = note.kind === 'region' ? resolveAnnotationRect(note, activePage.blocks, preview) : undefined;
@@ -3167,7 +3226,7 @@ export default function WorkspaceView({
                   );
                 })}
 
-                {tool === 'select' && selectedLayer && (
+                {!hideAnnotations && tool === 'select' && selectedLayer && (
                   <div className={`embedded-image-outline artboard-embedded-outline${rotatingLayer ? ' is-rotating' : ''}`}
                     style={{
                       ...rectStyle(selectedLayer.rect), transform: `rotate(${selectedLayer.rotation ?? 0}deg)`,
@@ -3848,15 +3907,25 @@ export default function WorkspaceView({
               {activePage.annotations.length === 0 ? (
                 <div style={{ padding: '32px 16px', textAlign: 'center', color: 'var(--muted)', fontSize: 12, lineHeight: 1.7 }}>{t("workspace.thisPageHasNoAnnotationsYet")}<br />{t("workspace.useBoxAnnotationBrushMosaicOrCrop")}</div>
               ) : (
-                activePage.annotations.map((note, index) => (
+                activePage.annotations.map((note, index) => {
+                  const image = selectedLayer?.id === note.embeddedImageId ? selectedLayer :
+                    activePage.embeddedImages?.find((item) => item.id === note.embeddedImageId);
+                  const focusNote = () => {
+                    if (image) {
+                      selectTool('select');
+                      selectEmbedded(image.id);
+                    } else setSelectedEmbed(null);
+                    setSelectedNoteId(note.id);
+                    setSelectedNoteIndex(index);
+                  };
+                  return (
                   <article
                     key={`${index}:${note.id}`}
                     data-validation-index={index}
                     className={`note-card ${pageIssues.has(index) ? 'validation-error' : ''} ${selectedNoteId === note.id &&
                       (selectedNoteIndex === null || selectedNoteIndex === index) ? 'selected' : ''}`}
                     onClick={() => {
-                      setSelectedNoteId(note.id);
-                      setSelectedNoteIndex(index);
+                      focusNote();
                       if (explodeInteractive && note.blockId) {
                         setSelectedBlockId(note.blockId);
                       }
@@ -3865,7 +3934,7 @@ export default function WorkspaceView({
                     <div className="note-card-head">
                       <span className={`note-num ${note.movement ? 'explode' : ''}`}>{note.number}</span>
                       <span className="badge neutral">
-                        {note.movement
+                        {image ? t("workspace.embeddedImageNote") : note.movement
                           ? t("workspace.offset", { xSign: note.movement.dx >= 0 ? '+' : '', x: note.movement.dx, ySign: note.movement.dy >= 0 ? '+' : '', y: note.movement.dy })
                           : note.kind === 'point'
                             ? t("workspace.point")
@@ -3890,7 +3959,7 @@ export default function WorkspaceView({
                         <button
                           className="icon-button"
                           title={t("workspace.deleteAnnotation")}
-                          disabled={cropLocked && Boolean(note.blockId || note.movement || note.parent?.confirmed)}
+                          disabled={cropLocked && Boolean(note.embeddedImageId || note.blockId || note.movement || note.parent?.confirmed)}
                           onClick={(e) => {
                             e.stopPropagation();
                             deleteNote(note);
@@ -3900,6 +3969,16 @@ export default function WorkspaceView({
                         </button>
                       </div>
                     </div>
+                    {image && (
+                      <div className="embedded-note-summary">
+                        <img src={image.dataUrl} alt="" />
+                        <div>
+                          <strong title={image.name}>{image.name}</strong>
+                          <span>{Math.round(image.rect.x2 - image.rect.x1)} × {Math.round(image.rect.y2 - image.rect.y1)} px
+                            {image.rotation ? ` · ${image.rotation}°` : ''}</span>
+                        </div>
+                      </div>
+                    )}
 
                     {editingNoteId === note.id && (editingNoteIndex === null || editingNoteIndex === index) ? (
                       <textarea
@@ -3921,8 +4000,7 @@ export default function WorkspaceView({
                         className={`note-body-btn ${!note.text ? 'note-body-placeholder' : ''}`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          setSelectedNoteId(note.id);
-                          setSelectedNoteIndex(index);
+                          focusNote();
                           setEditingNoteId(note.id);
                           setEditingNoteIndex(index);
                         }}
@@ -3933,7 +4011,7 @@ export default function WorkspaceView({
 
                     {pageIssues.has(index) && <p className="validation-note-message">{validationMessage(t, pageIssues.get(index)!)}</p>}
                     {parentControls(note)}
-                    {(note.rect || note.point) && (
+                    {!image && (note.rect || note.point) && (
                       <div className="note-meta-foot">
                         <span>
                           {note.rect
@@ -3945,7 +4023,8 @@ export default function WorkspaceView({
                       </div>
                     )}
                   </article>
-                ))
+                  );
+                })
               )}
             </div>
           </Tabs.Content>

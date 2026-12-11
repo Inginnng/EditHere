@@ -65,6 +65,7 @@ export interface AnnotationItem {
   rect?: PixelRect;
   point?: PixelPoint;
   blockId?: string;
+  embeddedImageId?: string;
   movement?: {
     source: PixelRect;
     rect: PixelRect;

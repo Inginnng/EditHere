@@ -20,16 +20,18 @@ const page = (id, annotations) => ({
   localPath: 'private.png', media: { bytes: 'private' },
 });
 
-test('validation uses UTF-16 lengths and requires text unless there is a movement', () => {
+test('validation uses UTF-16 lengths and accepts empty movement or image notes', () => {
   const max = String.fromCodePoint(0x1f642).repeat(5000);
   const notes = [
     region('at-limit', max),
     region('over-limit', max + 'x'),
     { ...region('only-a-block', ''), blockId: 'block' },
     { ...region('moved', ''), movement: { source: rect, rect, dx: 0, dy: 0 } },
+    { ...region('embed', ''), embeddedImageId: 'logo' },
   ];
   const groups = [{ id: 'at', text: max }, { id: 'over', text: max + 'x' }];
-  assert.deepEqual(collectPreviewIssues([page('one', notes)], groups).map(({ reason, actual }) => [reason, actual]), [
+  assert.deepEqual(collectPreviewIssues([{ ...page('one', notes), embeddedImages: [{ id: 'logo' }] }], groups)
+    .map(({ reason, actual }) => [reason, actual]), [
     ['text_too_long', 10001], ['empty_text', 0], ['group_note_too_long', 10001],
   ]);
 });

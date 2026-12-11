@@ -89,18 +89,22 @@ test('a page with only an embedded image keeps its editable draft and sends a co
   const rect={x1:0,y1:0,x2:1,y2:1};
   const layer={id:'logo',name:'Logo.png',naturalWidth:1,naturalHeight:1,rect};
   project.pages[1].embeddedImages=[{...layer,mimeType:'image/png',dataUrl:PNG}];
+  project.pages[1].notes=[{id:'logo-note',embeddedImageId:layer.id,source:rect,text:''}];
   sessions.saveDraft(session.token,project);
   assert.deepEqual(hydratedDraft(sessions.byId(session.id)).pages[1].embeddedImages,project.pages[1].embeddedImages);
+  assert.deepEqual(hydratedDraft(sessions.byId(session.id)).pages[1].notes,project.pages[1].notes);
   const value=feedback(snapshot);
   const preview='page-2-settings.annotated.png';
+  const embeddedImage={name:'Logo.png',naturalWidth:1,naturalHeight:1,relativeRect:rect};
   value.pages[0].feedback=F.exportImage({image:PNG,imageFile:'page-2-Settings.png',previewFile:preview,
-    notes:[],embeddedImages:[{...layer,relativeRect:rect}]},'embedded');
+    notes:[{source:rect,embeddedImage,text:''}]},'embedded');
   assert.throws(()=>sessions.submit(session.token,value),/preview/);
   const previews=[{id:'settings',dataUrl:PNG}];
   const receipt=sessions.submit(session.token,value,undefined,previews);
   assert.equal(receipt.state,'completed');
   const saved=JSON.parse(fs.readFileSync(output));
-  assert.deepEqual(saved.pages[0].feedback.embeddedImages,[{...layer,relativeRect:rect}]);
+  assert.equal(Object.hasOwn(saved.pages[0].feedback,'embeddedImages'),false);
+  assert.deepEqual(saved.pages[0].feedback.objects,[{id:'o1',kind:'region',source:rect,embeddedImage,annotations:[]}]);
   assert.equal(fs.readFileSync(path.join(dir,preview),'base64'),PNG.split(',')[1]);
   assert.deepEqual(sessions.submit(session.token,value,undefined,previews),receipt);
 });

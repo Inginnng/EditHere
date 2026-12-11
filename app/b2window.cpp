@@ -855,6 +855,7 @@ QJsonArray B2Window::buildPagesJson() const {
             a["number"] = noteIndex + 1;
             a["kind"] = note.isGlobal ? "global" : (note.isPoint ? "point" : "region");
             a["text"] = note.comment;
+            if (!note.embeddedImageId.isEmpty()) a["embeddedImageId"] = note.embeddedImageId;
             if (!note.isGlobal) {
                 if (note.isPoint) {
                     a["point"] = QJsonObject{{"x", note.point.x()}, {"y", note.point.y()}};
@@ -1245,9 +1246,17 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
                 if (documents.isEmpty() && failure) std::rethrow_exception(failure);
             }
             const bool pasted = !documents.isEmpty();
-            for (auto &doc : documents)
-                appendCapturedDocument(std::move(doc));
-            sendRpcResult(id, true, QJsonObject{{"pasted", pasted}});
+            QJsonObject result{{"pasted", pasted}};
+            if (params["embed"].toBool()) {
+                QJsonArray images;
+                for (const auto &doc : documents)
+                    images.append(QJsonObject{{"name", doc.capture.value("fileName").toString("Clipboard.png")},
+                        {"dataUrl", "data:image/png;base64," + QString::fromLatin1(doc.png.toBase64())}});
+                result.insert("images", images);
+            } else {
+                for (auto &doc : documents) appendCapturedDocument(std::move(doc));
+            }
+            sendRpcResult(id, true, result);
         } catch (const ImageReadError &e) {
             sendRpcResult(id, false, {}, QString::fromUtf8(e.what()), e.code());
         } catch (const std::exception &e) {
@@ -1952,6 +1961,7 @@ Document B2Window::buildDocumentFromJsPage(const B2Page &basePage, const QJsonOb
         note.id = id;
         note.snapshotNumber = ann.value("number").toInt();
         note.comment = ann.value("text").toString();
+        note.embeddedImageId = ann.value("embeddedImageId").toString();
         note.movementSource.reset();
         const QString kind = ann.value("kind").toString("region");
         note.isGlobal = kind == "global";
@@ -2034,6 +2044,7 @@ Document B2Window::buildDocumentFromJsPage(const B2Page &basePage, const QJsonOb
     }
     if (!doc.layout && !sequences.isEmpty())
         doc.layout = importLayoutSequences(sequences, doc.image.size());
+    synchronizeEmbeddedImageNotes(doc);
     return doc;
 }
 
@@ -2083,7 +2094,7 @@ void B2Window::buildBundleFromPayload(const QJsonObject &payload, const Feedback
         if (set.groupNotes.isEmpty()) {
             const ImageSetPage *onlyPage = nullptr;
             for (const auto &page : set.pages) {
-                if (page.document.embeddedImages.isEmpty() && exportFeedback(page.document)["objects"].toArray().isEmpty()) continue;
+                if (exportFeedback(page.document)["objects"].toArray().isEmpty()) continue;
                 if (onlyPage) {
                     onlyPage = nullptr;
                     break;

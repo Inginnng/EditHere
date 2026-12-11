@@ -342,7 +342,7 @@
     const order = orderedPieces(before), destinations = new Map(after.pieces.map(piece => [piece.id, piece]));
     for (const note of result) {
       // Component notes retain their membership and the UI resolves live bounds.
-      if (note.source === null || note.groupId) continue;
+      if (note.source === null || note.groupId || note.embeddedImageId) continue;
       const r = readRect(note.source, true);
       if (r.x1 === r.x2 && r.y1 === r.y2) {
         const piece = topmost(order, r.x1, r.y1), next = piece && destinations.get(piece.id);

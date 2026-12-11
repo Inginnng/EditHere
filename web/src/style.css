@@ -132,6 +132,11 @@ input[type="checkbox"],input[type="range"] { accent-color:var(--blue); }
 .note-card:last-child { margin-bottom:0; }
 .note-card:hover { background:var(--hover); }
 .note-card.selected { border-color:color-mix(in srgb,var(--blue) 45%,transparent);background:var(--pale); }
+.embedded-note-summary { display:flex;align-items:center;gap:8px;margin-top:8px; }
+.embedded-note-summary img { width:40px;height:32px;object-fit:contain;border-radius:4px; }
+.embedded-note-summary div { min-width:0;display:grid;gap:2px; }
+.embedded-note-summary strong { overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px; }
+.embedded-note-summary small { color:var(--muted); }
 .note-top { display:contents; }
 .note-number { grid-column:1;grid-row:1;align-self:start;margin-top:4px;min-width:16px;height:16px;display:grid;place-items:center;font:10px var(--mono);color:var(--blue); }
 .note-kind { display:none; }

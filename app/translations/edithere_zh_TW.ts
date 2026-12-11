@@ -70,6 +70,11 @@
 <context>
     <name>h2d</name>
     <message>
+        <location filename="../aifeedbacksnapshot.cpp" line="16"/>
+        <source>贴图的 source 也位于结果图中。</source>
+        <translation>貼圖的 source 也位於結果圖中。</translation>
+    </message>
+    <message>
         <source>嵌入图片的格式、位置或大小无效。</source>
         <translation>嵌入圖片的格式、位置或大小無效。</translation>
     </message>

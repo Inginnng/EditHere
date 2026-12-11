@@ -933,7 +933,9 @@ export default function App() {
     }
   };
 
-  const pasteDesktopImage = () => desktopRpc<{ pasted: boolean }>('clipboard.pasteImage');
+  const pasteDesktopImage = (embed = false) => desktopRpc<{
+    pasted: boolean; images?: { name: string; dataUrl: string }[];
+  }>('clipboard.pasteImage', embed ? { embed: true } : undefined);
 
   // Resolves clipboard file paths natively and opens the first video it finds.
   // Returns true when a video path was found and submitted; false otherwise.
@@ -994,11 +996,18 @@ export default function App() {
   const importImageFilesRef = useRef(importImageFiles);
   importImageFilesRef.current = importImageFiles;
 
-  const pasteImage = async () => {
+  const embeddedDropRef = useRef<EmbeddedDropTarget | null>(null);
+  const pasteImage = async (intoCanvas = false) => {
+    const target = intoCanvas ? embeddedDropRef.current : null;
     try {
       if (isDesktopWebView()) {
         if (await openVideoFromClipboard()) return;
-        const result = await pasteDesktopImage();
+        const result = await pasteDesktopImage(!!target);
+        if (target && result.images) {
+          const files = await Promise.all(result.images.map(async ({ name, dataUrl }) =>
+            new File([await (await fetch(dataUrl)).blob()], name, { type: 'image/png' })));
+          if (files.length && embeddedDropRef.current?.canvas === target.canvas) target.embed(files);
+        }
         if (result.pasted) return;
       } else {
         const items = await navigator.clipboard.read();
@@ -1006,7 +1015,9 @@ export default function App() {
           const type = item.types.find((format) => format.startsWith('image/'));
           if (type) {
             const image = await item.getType(type);
-            handleImportImage(new File([image], `clipboard.${type.split('/')[1]}`, { type }), 'Clipboard');
+            const file = new File([image], `clipboard.${type.split('/')[1]}`, { type });
+            if (target) target.embed([file]);
+            else handleImportImage(file, 'Clipboard');
             return;
           }
         }
@@ -1019,7 +1030,6 @@ export default function App() {
 
   const pasteImageRef = useRef(pasteImage);
   pasteImageRef.current = pasteImage;
-  const embeddedDropRef = useRef<EmbeddedDropTarget | null>(null);
   const dropLabels = useRef({ embed: '', page: '' });
   dropLabels.current = { embed: t('workspace.dropEmbedImage'), page: t('workspace.dropAddPage') };
   useEffect(() => {
@@ -1048,16 +1058,19 @@ export default function App() {
       const clipboardFiles = Array.from(event.clipboardData?.files ?? []);
       const hasVideo = clipboardFiles.some(isVideoFile);
       const imageFiles = clipboardFiles.filter((file) => file.type.startsWith('image/'));
+      const target = embeddedDropRef.current;
+      const canvasPaste = !!target && event.target instanceof Node && target.canvas.contains(event.target);
       if (!hasVideo && imageFiles.length) {
         event.preventDefault();
-        void importImageFilesRef.current(imageFiles, true);
+        if (canvasPaste) target.embed(imageFiles);
+        else void importImageFilesRef.current(imageFiles, true);
         return;
       }
       if (isDesktopWebView()) {
         // A video in the clipboard, or a file-manager copy whose files are not
         // exposed to clipboardData.files, is resolved natively by path.
         event.preventDefault();
-        void pasteImageRef.current();
+        void pasteImageRef.current(canvasPaste);
       }
     };
     window.addEventListener('paste', handlePaste);
@@ -1445,7 +1458,7 @@ export default function App() {
                 setGroupNotes(update);
               }}
               onOpenFiles={openFiles}
-              onPasteImage={pasteImage}
+              onPasteImage={() => void pasteImage(true)}
               onViewShortcut={handleViewShortcut}
               onAnalyze={() => setView('analysis')}
               onToast={notify}
