@@ -27,6 +27,9 @@
 <p align="center"><a href="README.md">简体中文</a> · <b>English</b></p>
 <p align="center">AtomGit mirror in China: <a href="https://atomgit.com/Inginnng/EditHere">EditHere</a></p>
 
+> [!NOTE]
+> **About the Star count reset**: On Dec 11, 2026, an accidental 8-minute CLI visibility switch to private caused GitHub to reset our **~2k stars** (see pinned notice [#110](https://github.com/Inginnng/EditHere/issues/110)). Code, releases, and development are completely unaffected — if you previously starred EditHere, we'd really appreciate a re-star ⭐
+
 <p align="center">
   <img src="assets/readme/hero-en.gif" width="960" alt="EditHere with an AI agent: the agent opens a review, you mark up the dashboard, click Finish and return to AI, and the agent applies the changes">
 </p>
@@ -336,6 +339,13 @@ Personal, educational, research, charitable and government **noncommercial** use
 The EditHere name and marks are not licensed under these terms; see the [trademark policy (Chinese)](TRADEMARK-POLICY.md). Qt, MinGW and other third-party components are covered by their own licences; see the [third-party notices (Chinese)](packaging/THIRD-PARTY-NOTICES.md).
 
 ## Star History
+
+> Note: On Dec 11, 2026, an accidental 8-minute visibility toggle to private caused GitHub to reset our ~2k stars (see [#110](https://github.com/Inginnng/EditHere/issues/110)). Below is the historical snapshot before the reset alongside the live chart.
+
+<p align="center">
+  <img src="assets/readme/star-history-2k-2026-12-11.png" width="760" alt="EditHere Star History before reset (~2k Stars, Dec 11, 2026)">
+</p>
+<p align="center"><sub>Snapshot before reset (Sep 2026 – Dec 11, 2026, ~2k Stars)</sub></p>
 
 <p align="center">
   <a href="https://star-history.com/#Inginnng/EditHere&Date">
