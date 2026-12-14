@@ -46,6 +46,11 @@ void components(const QVector<int> &map, int w, int h, bool ignoreZero,
     }
 }
 } // namespace
+bool isOversizedDetection(QRectF bounds, QSize canvas) {
+    // Use image pixels so zoom and window size cannot change which blocks are detected.
+    constexpr double maxAreaFraction = 0.60;
+    return bounds.width() * bounds.height() > double(canvas.width()) * canvas.height() * maxAreaFraction;
+}
 QVector<Candidate> detectBlocks(const QImage &original) {
     if (original.width() < 16 || original.height() < 16)
         return {};
@@ -62,7 +67,7 @@ QVector<Candidate> detectBlocks(const QImage &original) {
         int xx = int(std::ceil(double(r.x() + r.width()) * original.width() / w)),
             yy = int(std::ceil(double(r.y() + r.height()) * original.height() / h));
         QRect b(x, y, xx - x, yy - y);
-        if (b.width() < 12 || b.height() < 10 || b == original.rect())
+        if (b.width() < 12 || b.height() < 10 || isOversizedDetection(b, original.size()))
             return;
         auto target = manualTarget();
         target["source"] = "vision";

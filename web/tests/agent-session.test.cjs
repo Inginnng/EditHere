@@ -312,6 +312,21 @@ test('draft validation rejects another image, unknown fields and invalid layout 
   assert.equal(fs.existsSync(paths.output),false);
 });
 
+test('Agent drafts restore detected groups and reject invalid origin flags without overwriting the last draft', () => {
+  const paths=fixture(),store=new AgentSessions(paths),opened=create(store,paths),project=draftProject();
+  const layout=require('../src/layout.js');
+  project.document.layout=layout.create(1,1,[{bounds:{x1:0,y1:0,x2:0.5,y2:1}}]);
+  store.saveDraft(token(opened),project);
+  const restored=()=>hydratedDraft(new AgentSessions(paths).byId(opened.sessionId)).document.layout;
+  assert.equal(layout.canDismissDetection(restored(),project.document.layout.groups[0].id),true);
+  for(const extra of [{automatic:'true'},{automatic:null},{unexpected:true}]) {
+    const invalid=structuredClone(project);
+    Object.assign(invalid.document.layout.groups[0],extra);
+    assert.throws(()=>store.saveDraft(token(opened),invalid));
+    assert.deepEqual(restored(),project.document.layout);
+  }
+});
+
 test('Agent drafts preserve recognized text and explicit deletion while rejecting malformed or global OCR', () => {
   const paths=fixture(),store=new AgentSessions(paths),opened=create(store,paths),project=draftProject();
   project.document.notes=[{id:'ocr-note',source:rectangle,text:'放大按钮',recognizedText:{text:'开始',engine:'windows-ocr'}}];

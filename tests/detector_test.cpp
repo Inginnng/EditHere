@@ -27,6 +27,19 @@ class DetectorTests : public QObject {
         return false;
     }
   private slots:
+    void ignoreOversizedColorRegions() {
+        QImage image(200, 100, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        QPainter painter(&image);
+        painter.fillRect(20, 0, 120, 100, Qt::black);
+        painter.end();
+        QVERIFY(has(detectBlocks(image), {20, 0, 120, 100}, "color-region"));
+        painter.begin(&image);
+        painter.fillRect(140, 0, 1, 100, Qt::black);
+        painter.end();
+        for (const auto &candidate : detectBlocks(image))
+            QVERIFY(candidate.bounds.width() * candidate.bounds.height() <= 12000);
+    }
     void linedTables_data() {
         QTest::addColumn<QColor>("background");
         QTest::addColumn<QColor>("ink");
@@ -73,7 +86,7 @@ class DetectorTests : public QObject {
         QVERIFY(whole);
     }
     void textAndAlternatingRows() {
-        QImage image(1400, 900, QImage::Format_RGB32);
+        QImage image(1600, 900, QImage::Format_RGB32);
         image.fill(Qt::white);
         QPainter p(&image);
         for (int row = 0; row < 8; ++row) {
@@ -113,9 +126,18 @@ class DetectorTests : public QObject {
             QVERIFY(overlay.save(QDir(folder).filePath("table-detected.png")));
         }
     }
+    void denseTableKeepsStructureInExplosion_data() {
+        QTest::addColumn<int>("side");
+        QTest::addColumn<bool>("keepOuter");
+        QTest::newRow("ordinary") << 1300 << true;
+        QTest::newRow("oversized-outer-only") << 1200 << false;
+    }
     void denseTableKeepsStructureInExplosion() {
-        auto image = grid({1100, 1100}, {40, 40, 1000, 1000}, 20, 20, Qt::white, QColor("#f3f3f3"));
+        QFETCH(int, side);
+        QFETCH(bool, keepOuter);
+        auto image = grid({side, side}, {40, 40, 1000, 1000}, 20, 20, Qt::white, QColor("#f3f3f3"));
         auto candidates = detectBlocks(image);
+        QCOMPARE(has(candidates, {40, 40, 1000, 1000}, "table-outer"), keepOuter);
         // Add many native/legacy proposals, as on a complex web page.
         for (int i = 0; i < 300; ++i)
             candidates.append({{i % 20 * 45, i / 20 * 40, 16, 16}, manualTarget()});
@@ -128,7 +150,8 @@ class DetectorTests : public QObject {
             row |= choice.label == "表格行";
             column |= choice.label == "表格列";
         }
-        QVERIFY(outer && row && column);
+        QCOMPARE(outer, keepOuter);
+        QVERIFY(row && column);
     }
     void nativeResolutionAndDenseCells() {
         auto image = grid({3840, 2160}, {420, 200, 2880, 1620}, 18, 18, Qt::white, QColor("#f3f3f3"));

@@ -2240,10 +2240,12 @@ class UiTests : public QObject {
         editor.resize(1600, 900);
         QTest::qWait(80);
         const auto defaults = defaultSettings();
+        auto visibleByDefault = defaults.toolbarActions;
+        visibleByDefault.removeAll("generateInstructions"); // Labs opt-in takes precedence over toolbar placement.
         for (const auto &definition : toolbarActionDefinitions()) {
             auto action = editor.findChild<QPushButton *>(definition.id);
             QVERIFY(action);
-            QCOMPARE(action->isVisible(), defaults.toolbarActions.contains(definition.id));
+            QCOMPARE(action->isVisible(), visibleByDefault.contains(definition.id));
             if (definition.id == "copyJson" || definition.id == "copyJsonText")
                 QVERIFY(action->toolTip().contains("Agent"));
             else
@@ -2307,6 +2309,10 @@ class UiTests : public QObject {
                 QVERIFY(menu);
                 for (const auto &definition : toolbarActionDefinitions()) {
                     auto action = menu->findChild<QAction *>("more_" + definition.id);
+                    if (definition.id == "generateInstructions") {
+                        QVERIFY(!action);
+                        continue;
+                    }
                     QVERIFY(action && action->isEnabled());
                     QCOMPARE(action->text(), definition.label);
                 }
@@ -2350,7 +2356,7 @@ class UiTests : public QObject {
         editor.setPreferences(defaults);
         for (const auto &definition : toolbarActionDefinitions())
             QCOMPARE(editor.findChild<QPushButton *>(definition.id)->isVisible(),
-                     defaults.toolbarActions.contains(definition.id));
+                     visibleByDefault.contains(definition.id));
         editor.hide();
     }
     void movementCardsCountAndOpenTextFromSidebar() {
@@ -2801,7 +2807,16 @@ class UiTests : public QObject {
         layout->transformSelection(QRectF(440, 60, 120, 90));
         const QString movementId = editor.document().notes.first().id;
         finishInlineNote(editor, "这一格挪到右边", movementId);
-        layout->transformSelection(home);
+        auto reset = editor.findChild<QPushButton *>("resetDetectedRegion");
+        auto dismiss = editor.findChild<QPushButton *>("dismissDetectedRegion");
+        QVERIFY(reset && dismiss && reset->isVisible() && dismiss->isHidden());
+        QTest::keyClick(layout, Qt::Key_Delete);
+        QCOMPARE(layout->selectionBounds(), QRectF(440, 60, 120, 90));
+        reset->click();
+        QCOMPARE(layout->selectionBounds(), home);
+        QVERIFY(reset->isHidden() && dismiss->isVisible());
+        dismiss->click();
+        QVERIFY(layout->selected().isEmpty());
         QCOMPARE(editor.document().notes.size(), 1);
         QCOMPARE(editor.document().notes.first().id, movementId);
         QCOMPARE(editor.document().notes.first().comment, QString("这一格挪到右边"));
@@ -2987,6 +3002,8 @@ class UiTests : public QObject {
             auto dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget()); QVERIFY(dialog);
             QVERIFY(!dialog->findChild<QPushButton *>("saveFeedbackBundle"));
             QVERIFY(!dialog->findChild<QComboBox *>("feedbackImageMode"));
+            auto ai = dialog->findChild<QPushButton *>("generateInstructions");
+            QVERIFY(!ai || !ai->isVisible());
             auto embed = dialog->findChild<QCheckBox *>("feedbackEmbedImage"); QVERIFY(embed); embed->setChecked(true);
             auto dialogOptions = dialog->findChild<QPushButton *>("copyJsonTextOptions"); QVERIFY(dialogOptions);
             dialogOptions->findChild<QAction *>("copyJsonTextWithoutImage")->trigger();
@@ -3001,7 +3018,10 @@ class UiTests : public QObject {
         editor.hide();
     }
     void compactToolbarKeepsJsonTextOptionsInMoreMenu() {
-        Editor editor; editor.setDocument(gridDocument()); editor.resize(760, 650); QTest::qWait(60);
+        auto settings = defaultSettings();
+        settings.aiAnalysisEnabled = true;
+        Editor editor; editor.setPreferences(settings);
+        editor.setDocument(gridDocument()); editor.resize(760, 650); QTest::qWait(60);
         auto options = editor.findChild<QPushButton *>("copyJsonTextOptions");
         auto text = editor.findChild<QPushButton *>("copyJsonText"); QVERIFY(options && text);
         auto ai = editor.findChild<QPushButton *>("generateInstructions");
@@ -3028,13 +3048,17 @@ class UiTests : public QObject {
         QVERIFY(text->rect().contains(options->geometry()));
         editor.hide();
     }
-    void aiParsingIsVisibleInDefaultAndMinimumToolbars() {
+    void aiParsingRequiresOptInAndFitsMinimumToolbar() {
         Editor editor;
         editor.show();
         auto ai = editor.findChild<QPushButton *>("generateInstructions");
         QVERIFY(ai);
         QCOMPARE(ai->text(), QString("AI解析"));
         editor.resize(1280, 850);
+        QVERIFY(!ai->isVisible());
+        auto settings = defaultSettings();
+        settings.aiAnalysisEnabled = true;
+        editor.setPreferences(settings);
         QTRY_VERIFY(ai->isVisible());
         QVERIFY(!ai->isEnabled()); // The empty home still exposes the feature.
         editor.setDocument(gridDocument());
@@ -3047,9 +3071,11 @@ class UiTests : public QObject {
         }
         artifact(editor, "ai-toolbar-minimum-light.png");
         applyTheme(ThemeMode::Dark);
-        editor.setPreferences(defaultSettings());
+        editor.setPreferences(settings);
         QTest::qWait(1);
         artifact(editor, "ai-toolbar-minimum-dark.png");
+        editor.setPreferences(defaultSettings());
+        QVERIFY(!ai->isVisible());
         applyTheme(ThemeMode::Light);
         editor.hide();
     }
@@ -3182,6 +3208,55 @@ class UiTests : public QObject {
         sendWheel({0, -120});
         QCOMPARE(zooms.size(), 1);
         QVERIFY(zooms.first().first().toDouble() < canvas.zoom());
+    }
+    void explosionCutsInsideDetectionAndDismissesWithoutErasing() {
+        auto document = gridDocument();
+        document.layout = createLayout(document.image.size(), {{{40, 40, 600, 440}, manualTarget()}});
+        Note existing;
+        existing.point = {100, 100};
+        existing.comment = "保留已有意见";
+        document.notes.append(existing);
+        Editor editor;
+        editor.setDocument(document);
+        editor.resize(1240, 820);
+        QTest::qWait(60);
+        editor.findChild<QPushButton *>("explodeButton")->click();
+        auto canvas = editor.layoutCanvas();
+        QVERIFY(canvas);
+        canvas->zoomRequested(1.0);
+        auto dismiss = editor.findChild<QPushButton *>("dismissDetectedRegion");
+        QVERIFY(dismiss && dismiss->isHidden());
+        QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, canvasPoint(canvas, {320, 280}));
+        QVERIFY(dismiss->isVisible());
+        dismiss->click();
+        const auto dismissed = canvas->state();
+        QCOMPARE(dismissed.groups.size(), 1);
+        QCOMPARE(renderLayout(document.image, dismissed).convertToFormat(QImage::Format_ARGB32), document.image);
+        QCOMPARE(editor.document().notes, document.notes);
+        auto undo = toolButton(editor, "撤销");
+        QVERIFY(undo && undo->isEnabled());
+        undo->click();
+        QCOMPARE(canvas->state(), *document.layout);
+        QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, canvasPoint(canvas, {320, 280}));
+        QTest::keyClick(canvas, Qt::Key_Delete);
+        QCOMPARE(canvas->state(), dismissed);
+        undo->click();
+
+        // Start on an existing pin inside the detected parent. The rectangle
+        // tool must win, then let the next drag move just this new cut.
+        editor.findChild<QPushButton *>("mode_rect")->click();
+        drag(canvas, {100, 100}, {220, 180});
+        QCOMPARE(canvas->selectionBounds(), QRectF(100, 100, 120, 80));
+        QVERIFY(!canvas->drawingMode() && dismiss->isHidden());
+        QVERIFY(exportLayoutChanges(canvas->state()).isEmpty());
+        drag(canvas, {160, 140}, {350, 300});
+        QCOMPARE(canvas->selectionBounds(), QRectF(290, 260, 120, 80));
+        const auto moved = renderLayout(document.image, canvas->state());
+        QCOMPARE(moved.pixelColor(160, 140).alpha(), 0);
+        QCOMPARE(moved.pixelColor(350, 300), document.image.pixelColor(160, 140));
+        QCOMPARE(moved.pixelColor(70, 70), document.image.pixelColor(70, 70));
+        QCOMPARE(editor.document().notes.size(), 2);
+        QVERIFY(editor.document().notes.last().movementSource.has_value());
     }
     void explosionCancelsInterruptedGesturesAndPreservesSelectionOnFocusChange() {
         auto document = gridDocument();

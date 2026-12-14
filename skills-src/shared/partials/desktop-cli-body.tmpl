@@ -9,7 +9,7 @@ If missing or below required version, direct the user to <https://github.com/Ing
 
 ## Commands & Single-Call Capture
 
-When the user asks to annotate any window or screen without providing an existing image, always start an AI session with `edithere-cli capture --annotate --output <new-feedback.json>`. Ask the user to select the window or area, choose **Annotate**, then click **Finish and return to AI** in the editor. Never substitute bare `capture` for this workflow.
+When the user asks to annotate a window or screen without providing an existing image, run `edithere-cli capture --annotate --output <new-feedback.json>`. If they named a window, pass `--window <title>` or `--window-id <id>` so only that window is captured. With no target, EditHere automatically captures the display under the pointer and opens the editor directly. Ask the user to annotate and click **Finish and return to AI**. Bare `capture` opens the manual picker without an AI session.
 
 ```text
 edithere-cli windows

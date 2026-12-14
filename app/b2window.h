@@ -99,15 +99,16 @@ class B2Window final : public QMainWindow {
                                       const QString &error, const QString &errorCode,
                                       const QJsonObject &errorDetails = {});
     void pushEvent(const QString &eventName, const QJsonObject &data);
-    void pushSessionState();
+    void pushWorkspaceState();
     void pushAgentSessionState(const QString &reason = {});
     void resetWorkspace();
-    void appendCapturedDocument(Document doc);
+    void appendPages(QVector<B2Page> additions, bool fromFileDialog = false);
     QString uniquePageName(const QString &baseName) const;
     void markWorkspaceDirty();
     QJsonObject requestWorkspaceSnapshot();
     QJsonObject updateResultJson() const;
 
+    QJsonObject buildWorkspaceStateJson() const;
     QJsonObject buildSessionStateJson() const;
     QJsonObject buildDoctorSnapshotJson() const;
     QJsonObject buildDiagnosticsJson() const;
@@ -116,11 +117,14 @@ class B2Window final : public QMainWindow {
     QJsonObject buildSkillsStateJson() const;
     QJsonArray buildPagesJson() const;
     QJsonArray blocksForPage(const B2Page &page) const;
+    QJsonArray blocksForPage(const B2Page &page, const QVector<MovementMarker> &markers) const;
     void syncDwmTitleBar(bool dark);
     void toggleFullscreen();
     bool maximizedBeforeFullscreen_ = false;
     bool isEffectiveDark() const;
+    void applyPreferences(const AppSettings &settings);
     void preloadAiCredentials();
+    void saveAiCredentials(const QJsonValue &rpcId, QMap<QString, QString> changes);
     void runStartupSkillCheckIfNeeded();
     void resetBlockDetectionQueue();
     void enqueueBlockDetection(const QStringList &pageIds, bool prioritizeActive = false);
@@ -128,8 +132,13 @@ class B2Window final : public QMainWindow {
 
     Document buildDocumentFromJsPage(const B2Page &basePage, const QJsonObject &jsPage) const;
     ImageSet buildImageSetFromPayload(const QJsonObject &payload, bool confirmParents = false) const;
-    void buildBundleFromPayload(const QJsonObject &payload, const FeedbackExportOptions &options,
-                                FeedbackBundle *outBundle, int *outCount, QString *outSchema) const;
+    Document singlePageFromPayload(const QJsonObject &payload) const;
+    struct WorkspaceFeedback {
+        FeedbackBundle bundle;
+        int annotations;
+        QString schema;
+    };
+    WorkspaceFeedback buildBundleFromPayload(const QJsonObject &payload, const FeedbackExportOptions &options) const;
     bool openVideoByPath(const QString &path);
     void handleOpenFilesDialog(const QJsonValue &rpcId);
     void handleSaveTextDialog(const QJsonValue &rpcId, const QJsonObject &params);
@@ -153,7 +162,7 @@ class B2Window final : public QMainWindow {
     B2AssetServer server_;
     WebView2Host *webview_ = nullptr;
     OcrEngine *ocr_ = nullptr;
-    AiCredentials *aiCredentials_ = nullptr;
+    AiCredentials *aiCredentialReader_ = nullptr;
     AiFeedbackClient *aiClient_ = nullptr;
     UpdateChecker *updater_ = nullptr;
     SettingsApplyHandler settingsApplyHandler_;
@@ -182,7 +191,6 @@ class B2Window final : public QMainWindow {
     QString agentDiagnosticSession_;
     FeedbackExportOptions agentExportOptions_;
     bool jsReady_ = false;
-    bool aiCredentialLoadStarted_ = false;
     bool dirty_ = false;
     bool checkingReplacement_ = false;
     int workspaceGeneration_ = 0;

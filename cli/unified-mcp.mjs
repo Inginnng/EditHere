@@ -63,7 +63,7 @@ export const UNIFIED_TOOLS = [
   },
   {
     name: 'edithere_capture',
-    description: 'Interactive capture defaults to an annotation session with Finish and return to AI. Screen, window and web capture default to PNG output. Pass annotate to override the default and poll annotation sessions with edithere_annotate_poll.',
+    description: 'With no arguments, capture the display under the pointer and open the annotation editor directly. Use annotate=false with interactive to open the manual picker. Screen, window and web capture default to PNG output. Pass annotate=true to start a session and poll it with edithere_annotate_poll.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -91,7 +91,7 @@ export const UNIFIED_TOOLS = [
   },
   {
     name: 'edithere_annotate_start',
-    description: 'Start a non-blocking session with Finish and return to AI. Omit imagePath to select a desktop window or area, or specify a desktop capture target. Use imagePath for existing media or a project manifest.',
+    description: 'Start a non-blocking session with Finish and return to AI. Omit imagePath to automatically capture the display under the pointer, or specify a window or screen target. Use imagePath for existing media or a project manifest.',
     inputSchema: {
       type: 'object',
       properties: {

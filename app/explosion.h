@@ -34,6 +34,7 @@ class LayoutCanvas final : public QWidget {
         return drawingMode_;
     }
     void clearSelection();
+    void dismissDetectedSelection();
     void transformSelection(QRectF destination);
     void undo();
     void redo();
@@ -74,6 +75,7 @@ class LayoutCanvas final : public QWidget {
     void stopMiddlePan(bool suppressMouse = false);
     int hitMovement(QPointF screen) const;
     void updateAnnotationHover(QPointF screen);
+    void applySelectionTransform(const LayoutState &before, QRectF from, QRectF to);
     void commit(const LayoutState &before);
     void select(QStringList ids);
     void toggleSelect(QString id);
@@ -113,12 +115,12 @@ class LayoutInspector final : public QWidget {
     LayoutCanvas *canvas_;
     QLabel *selection_;
     QVector<QLabel *> fieldLabels_;
-    QPushButton *clear_, *annotate_;
+    QPushButton *clear_, *annotate_, *dismiss_, *reset_;
     QWidget *fieldsPanel_;
     QVector<QDoubleSpinBox *> fields_;
     bool updating_ = false;
     QString fieldSelection_;
-    QRectF scaleBase_;
+    QRectF scaleBase_, resetBounds_;
 };
 class ExplosionWave final : public QWidget {
     Q_OBJECT

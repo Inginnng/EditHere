@@ -1,10 +1,10 @@
 #include "canvas.h"
+#include "detector.h"
 #include "i18n.h"
 #include "ui.h"
 #include "fonts.h"
 #include <QScrollArea>
 #include <QFocusEvent>
-#include <QHash>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMouseEvent>
@@ -41,13 +41,14 @@ QRectF magnifierPlacement(const QRectF &viewport, const QRectF &image, QPointF c
     return {};
 }
 
+} // namespace
 bool backgroundBounds(QRectF bounds, QSize canvas) {
     const double fraction = bounds.width() * bounds.height() /
                             std::max(1.0, double(canvas.width()) * canvas.height());
     return fraction >= .94 || (fraction >= .65 &&
            (bounds.width() >= canvas.width() * .95 || bounds.height() >= canvas.height() * .95));
 }
-double segmentDistance(QPointF point, QPointF start, QPointF finish) {
+static double segmentDistance(QPointF point, QPointF start, QPointF finish) {
     const auto vector = finish - start;
     const double lengthSquared = QPointF::dotProduct(vector, vector);
     const double t = lengthSquared > .0001
@@ -87,7 +88,16 @@ void paintMovement(QPainter &p, const MovementMarker &movement,
     p.setBrush(QColor(255, 255, 255, hovered ? 220 : 95));
     p.drawEllipse(start, hovered ? 2.5 : 2.2, hovered ? 2.5 : 2.2);
 }
-} // namespace
+int movementAt(const QVector<MovementMarker> &movements, QPointF screen, double zoom, QSize viewport) {
+    for (int i = movements.size() - 1; i >= 0; --i) {
+        const auto trajectory = movementMarkerLine(movements[i]);
+        if (segmentDistance(screen, trajectory.p1() * zoom, trajectory.p2() * zoom) < 8 ||
+            (movements[i].noteIndex >= 0 &&
+             QLineF(screen, movementMarkerAnchor(movements[i], zoom, viewport)).length() < 17))
+            return i;
+    }
+    return -1;
+}
 
 Canvas::Canvas(QWidget *parent) : QWidget(parent) {
     setMouseTracking(true);
@@ -110,7 +120,8 @@ void Canvas::setDocument(Document *doc) {
     doc_ = doc;
     if (doc) previewSize_ = {};
     layoutPreview_ = false;
-    layoutImage_ = {};
+    displayImage_ = {};
+    displaySourceKey_ = 0;
     selected_.clear();
     hoveredNote_.clear();
     hoveredMovement_ = -1;
@@ -171,55 +182,55 @@ void Canvas::setAnnotationsVisible(bool visible) {
     update();
 }
 void Canvas::rebuildDisplay() {
-    layoutImage_ = {};
-    displayImage_ = {};
-    displaySourceKey_ = 0;
     displayCandidates_.clear();
+    manualOutlines_.clear();
     movements_.clear();
+    if (!doc_ || !doc_->layout)
+        layoutPreview_ = false;
+    if (!layoutPreview_) {
+        layoutImage_ = {};
+        renderedPieces_.clear();
+    }
     if (!doc_)
         return;
-    if (doc_->layout)
-        try {
-            movements_ = movementMarkers(*doc_->layout, doc_->notes);
-        } catch (const std::exception &) {
-            // Keep an invalid unsaved layout inspectable; export reports its validation error.
-        }
-    if (!layoutPreview_ || !doc_->layout) {
-        displayCandidates_ = doc_->candidates;
-        if (doc_->layout)
-            for (const auto &group : doc_->layout->groups)
-                if (group.origin == "manual") {
-                    auto target = manualTarget();
-                    target["method"] = "manual-region";
-                    target["label"] = group.label;
-                    displayCandidates_.append({layoutBounds(*doc_->layout, group.id).toAlignedRect(), target});
-                }
+    if (!layoutPreview_)
+        for (const auto &candidate : doc_->candidates)
+            if (candidate.target["method"] == "manual-region" ||
+                !isOversizedDetection(candidate.bounds, doc_->image.size()))
+                displayCandidates_.append(candidate);
+    if (!doc_->layout)
         return;
-    }
     const auto &layout = *doc_->layout;
-    layoutImage_ = renderLayout(doc_->image, layout);
-    QHash<QString, QRectF> destinations;
-    for (const auto &piece : layout.pieces)
-        destinations.insert(piece.id, piece.destination);
-    displayCandidates_.reserve(layout.groups.size());
-    for (const auto &group : layout.groups) {
-        QRectF bounds;
-        for (const auto &id : group.pieces) {
-            const auto piece = destinations.value(id);
-            bounds = bounds.isEmpty() ? piece : bounds.united(piece);
-        }
-        // Round outward to include every visible pixel of a resized component.
-        const int x1 = std::clamp(int(std::floor(bounds.x())), 0, doc_->image.width());
-        const int y1 = std::clamp(int(std::floor(bounds.y())), 0, doc_->image.height());
-        const int x2 = std::clamp(int(std::ceil(bounds.x() + bounds.width())), 0, doc_->image.width());
-        const int y2 = std::clamp(int(std::ceil(bounds.y() + bounds.height())), 0, doc_->image.height());
-        const QRect rectangle(x1, y1, x2 - x1, y2 - y1);
+    try {
+        movements_ = movementMarkers(layout, doc_->notes);
+    } catch (const std::exception &) {
+        // Keep an invalid unsaved layout inspectable; export reports its validation error.
+    }
+    // Text, selection and detection metadata do not change the composited image.
+    // Qt shares the piece list until the next edit, so unchanged refreshes are cheap.
+    if (layoutPreview_ && (layoutImage_.size() != layout.canvas || layoutSourceKey_ != doc_->image.cacheKey() ||
+                           renderedPieces_ != layout.pieces)) {
+        layoutImage_ = renderLayout(doc_->image, layout);
+        renderedPieces_ = layout.pieces;
+        layoutSourceKey_ = doc_->image.cacheKey();
+    }
+    const auto bounds = layoutGroupBounds(layout);
+    displayCandidates_.reserve(displayCandidates_.size() + layout.groups.size());
+    for (qsizetype i = 0; i < layout.groups.size(); ++i) {
+        const auto &group = layout.groups[i];
+        const bool manual = group.origin == "manual";
+        if (!layoutPreview_ && !manual)
+            continue;
+        const QRect rectangle = bounds[i].toAlignedRect().intersected(doc_->image.rect());
         if (rectangle.isEmpty())
             continue;
+        if (manual)
+            manualOutlines_.append(rectangle);
         auto target = manualTarget();
-        target["source"] = "vision";
+        if (layoutPreview_)
+            target["source"] = "vision";
         target["label"] = group.label;
-        target["method"] = group.origin == "manual" ? "manual-region" : "layout-region";
+        target["method"] = manual ? "manual-region" : "layout-region";
         displayCandidates_.append({rectangle, target});
     }
 }
@@ -257,15 +268,7 @@ int Canvas::hit(QPointF p, bool rectangles) const {
     return -1;
 }
 int Canvas::hitMovement(QPointF screen) const {
-    if (annotationsVisible_)
-        for (int i = movements_.size() - 1; i >= 0; --i) {
-            const auto trajectory = movementMarkerLine(movements_[i]);
-            if (segmentDistance(screen, trajectory.p1() * zoom_, trajectory.p2() * zoom_) < 8 ||
-                (movements_[i].noteIndex >= 0 &&
-                 QLineF(screen, movementMarkerAnchor(movements_[i], zoom_, size())).length() < 17))
-                return i;
-        }
-    return -1;
+    return annotationsVisible_ ? movementAt(movements_, screen, zoom_, size()) : -1;
 }
 void Canvas::updateAnnotationHover(QPointF screen) {
     const int note = hit(screen, false);
@@ -388,10 +391,9 @@ void Canvas::paintScene(QPainter &p, QRect exposed, bool magnified) {
         p.setBrush(fill ? QBrush(wash) : Qt::NoBrush);
         p.drawRect(scaled);
     };
-    if (doc_->layout && (mode_ == Smart || mode_ == Rectangle))
-        for (const auto &group : doc_->layout->groups)
-            if (group.origin == "manual")
-                outline(layoutBounds(*doc_->layout, group.id).toAlignedRect(), QColor(0, 122, 255, 75), false, true);
+    if (mode_ == Smart || mode_ == Rectangle)
+        for (const auto &rectangle : manualOutlines_)
+            outline(rectangle, QColor(0, 122, 255, 75), false, true);
     if (mode_ == Smart && !drawing_ && picker_.current())
         outline(picker_.current()->bounds, accent(), true, true);
     if (annotationsVisible_)

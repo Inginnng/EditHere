@@ -1,5 +1,7 @@
 import type { ExplodeBlock, PixelRect } from '../bridge/types';
 
+const MAX_DETECTED_AREA_FRACTION = 0.60;
+
 function clampRect(r: PixelRect, width: number, height: number): PixelRect {
   const x1 = Math.max(0, Math.min(width - 1, Math.round(r.x1)));
   const y1 = Math.max(0, Math.min(height - 1, Math.round(r.y1)));
@@ -19,23 +21,6 @@ function intersectArea(a: PixelRect, b: PixelRect): number {
   const y2 = Math.min(a.y2, b.y2);
   if (x2 <= x1 || y2 <= y1) return 0;
   return (x2 - x1) * (y2 - y1);
-}
-
-function fallbackQuadrants(width: number, height: number): ExplodeBlock[] {
-  const mx = Math.round(width * 0.5);
-  const my = Math.round(height * 0.5);
-  const padX = Math.max(4, Math.round(width * 0.03));
-  const padY = Math.max(4, Math.round(height * 0.03));
-  const raw: PixelRect[] = [
-    { x1: padX, y1: padY, x2: Math.max(padX + 16, mx - padX), y2: Math.max(padY + 16, my - padY) },
-    { x1: mx + padX, y1: padY, x2: width - padX, y2: Math.max(padY + 16, my - padY) },
-    { x1: padX, y1: my + padY, x2: Math.max(padX + 16, mx - padX), y2: height - padY },
-    { x1: mx + padX, y1: my + padY, x2: width - padX, y2: height - padY },
-  ];
-  return raw.map((rect, idx) => {
-    const clamped = clampRect(rect, width, height);
-    return { id: `region-q${idx + 1}`, source: clamped, dest: { ...clamped } };
-  });
 }
 
 /**
@@ -61,7 +46,7 @@ export function detectImageRegions(
     canvas.width = sw;
     canvas.height = sh;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return fallbackQuadrants(width, height);
+    if (!ctx) return [];
 
     ctx.drawImage(img, 0, 0, sw, sh);
     const { data } = ctx.getImageData(0, 0, sw, sh);
@@ -183,7 +168,7 @@ export function detectImageRegions(
       const boxArea = bw * bh;
       const canvasArea = sw * sh;
       if (bw < sw * 0.02 || bh < sh * 0.02) continue;
-      if (boxArea > canvasArea * 0.9 || (bw > sw * 0.95 && bh > sh * 0.95)) continue;
+      if (boxArea > canvasArea * MAX_DETECTED_AREA_FRACTION) continue;
 
       rawBoxes.push({
         x1: (minX / sw) * width,
@@ -191,10 +176,6 @@ export function detectImageRegions(
         x2: ((maxX + 1) / sw) * width,
         y2: ((maxY + 1) / sh) * height,
       });
-    }
-
-    if (rawBoxes.length === 0) {
-      return fallbackQuadrants(width, height);
     }
 
     // Sort larger boxes first then merge heavily overlapping boxes
@@ -221,17 +202,12 @@ export function detectImageRegions(
     }
 
     merged.sort((a, b) => (Math.abs(a.y1 - b.y1) > 24 ? a.y1 - b.y1 : a.x1 - b.x1));
-    const finalBoxes = merged.slice(0, 14).map((box, index) => {
-      const clamped = clampRect(box, width, height);
-      return {
-        id: `detected-${index + 1}`,
-        source: clamped,
-        dest: { ...clamped },
-      };
-    });
-
-    return finalBoxes.length > 0 ? finalBoxes : fallbackQuadrants(width, height);
+    // Merging and rounding can grow a box beyond the limit.
+    return merged.map((box) => clampRect(box, width, height))
+      .filter((box) => areaOf(box) <= width * height * MAX_DETECTED_AREA_FRACTION)
+      .slice(0, 14)
+      .map((source, index) => ({ id: 'detected-' + (index + 1), source, dest: { ...source } }));
   } catch {
-    return fallbackQuadrants(width, height);
+    return [];
   }
 }

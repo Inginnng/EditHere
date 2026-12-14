@@ -38,9 +38,10 @@ if ($ValidationDirectory) { $ValidationDirectory = (Resolve-Path -LiteralPath (J
 foreach ($notice in @("LICENSE", "LICENSING.md", "COMMERCIAL-LICENSE.md", "NOTICE")) {
     if (-not (Test-Path -LiteralPath (Join-Path $projectRoot $notice))) { throw "Application license material is missing: $notice" }
 }
-$b2UiSource = Join-Path $buildPath "b2-ui"
+# Vite cleans dist on each build. CMake's incremental copy can retain obsolete hashed assets.
+$b2UiSource = Join-Path $projectRoot "frontend/dist"
 if (-not (Test-Path -LiteralPath (Join-Path $b2UiSource "index.html"))) {
-    $b2UiSource = Join-Path $projectRoot "frontend/dist"
+    $b2UiSource = Join-Path $buildPath "b2-ui"
 }
 if (-not (Test-Path -LiteralPath (Join-Path $b2UiSource "index.html"))) {
     throw "B2 frontend dist (b2-ui/index.html) is missing. Build frontend/dist or rebuild EditHere first."

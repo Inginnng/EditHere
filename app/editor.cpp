@@ -901,11 +901,7 @@ void Editor::detectCurrentFrame(int generation) {
     auto watcher = new QFutureWatcher<QVector<Candidate>>(this);
     connect(watcher, &QFutureWatcher<QVector<Candidate>>::finished, this, [this, watcher, generation] {
         if (generation == generation_) {
-            auto candidates = watcher->result();
-            doc_.candidates += candidates;
-            auto whole = manualTarget();
-            whole["label"] = QT_TRANSLATE_NOOP("EditHere", "整个图片");
-            doc_.candidates.append({QRect(QPoint(0, 0), doc_.image.size()), whole});
+            doc_.candidates += watcher->result();
             canvas_->refresh();
             explosion_->setEnabled(!video_ || (!videoPlayback_->playing() && !videoPlayback_->positioning()));
             updateLayoutControls();
@@ -1397,8 +1393,9 @@ void Editor::updateToolbar() {
     for (const auto &definition : toolbarActionDefinitions()) {
         auto button = outputButtons_.value(definition.id);
         if (!button) continue;
-        button->setVisible(preferences_.toolbarActions.contains(definition.id) ||
-                           (definition.id == "copyJsonText" && preferences_.toolbarActions.contains("copyJson")));
+        const bool allowed = definition.id != "generateInstructions" || preferences_.aiAnalysisEnabled;
+        button->setVisible(allowed && (preferences_.toolbarActions.contains(definition.id) ||
+                           (definition.id == "copyJsonText" && preferences_.toolbarActions.contains("copyJson"))));
         button->setToolTip(definition.id == "copyJson"
             ? tr("直接复制文件（携带原图信息），适用于可以发送文件的 Agent。")
             : definition.id == "copyJsonText"
@@ -2486,8 +2483,10 @@ void Editor::explode() {
 }
 void Editor::removeSelected() {
     finishNoteEdit();
-    if (componentEditing_)
+    if (componentEditing_) {
+        layoutCanvas_->dismissDetectedSelection();
         return;
+    }
     const auto id = canvas_->selected();
     if (id.isEmpty())
         return;
@@ -2817,6 +2816,7 @@ void Editor::exportJson() {
     auto status = mutedLabel({}, &dialog); status->setObjectName("exportStatus"); status->setWordWrap(true); layout->addWidget(status);
     auto ai = textButton(tr("AI解析"), false, &dialog);
     ai->setObjectName("generateInstructions");
+    ai->setVisible(preferences_.aiAnalysisEnabled);
     ai->setIcon(glyph("notes"));
     ai->setToolTip(tr("AI 解析（预览）：把画面与批注转成文字需求，结果请核对。"));
     connect(ai, &QPushButton::clicked, &dialog, [&] {
@@ -2892,7 +2892,7 @@ void Editor::exportJson() {
     refresh(); dialog.exec();
 }
 void Editor::generateInstructions() {
-    if (!hasDocument() && !video_) return;
+    if (!preferences_.aiAnalysisEnabled || (!hasDocument() && !video_)) return;
     finishNoteEdit(); commitVideoFrame();
     AiFeedbackInput input;
     try {
@@ -2923,6 +2923,7 @@ void Editor::generateInstructions() {
         }
         if (result != AiInstructionsDialog::Configure) break;
         emit aiSettingsRequested();
+        if (!preferences_.aiAnalysisEnabled) break;
     }
 }
 void Editor::showContext(QPoint p) {
@@ -2933,6 +2934,7 @@ void Editor::showContext(QPoint p) {
     menu.addAction(glyph("layout-settings"),tr("自定义工具栏…"),this,&Editor::toolbarSettingsRequested);
     bool hiddenActions=false;
     for (const auto &definition : toolbarActionDefinitions()) {
+        if (definition.id == "generateInstructions" && !preferences_.aiAnalysisEnabled) continue;
         auto button=outputButtons_.value(definition.id);
         if (!button || !button->isHidden()) continue;
         if (!hiddenActions) { menu.addSeparator(); hiddenActions=true; }

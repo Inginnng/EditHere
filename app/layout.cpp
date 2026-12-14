@@ -1,4 +1,5 @@
 #include "layout.h"
+#include "detector.h"
 #include "model.h"
 #include <QCoreApplication>
 #include <QHash>
@@ -10,6 +11,7 @@
 #include <set>
 #include <stdexcept>
 #include <tuple>
+#include <utility>
 namespace h2d {
 namespace {
 // Free functions have no tr(); the enclosing "h2d" context groups them so the
@@ -37,9 +39,10 @@ QRectF sourcePart(const LayoutPiece &piece, QRectF destination) {
 // Split a visible rectangle once. Groups share references, never duplicate pixels.
 QStringList cut(LayoutState &state, QRectF region) {
     QVector<LayoutPiece> next;
+    next.reserve(state.pieces.size());
     QHash<QString, QStringList> replacements;
     QStringList selected;
-    for (const auto &piece : state.pieces) {
+    for (const auto &piece : std::as_const(state.pieces)) {
         const QRectF d = piece.destination, intersection = d.intersected(region);
         if (!positive(intersection)) {
             next.append(piece);
@@ -50,7 +53,7 @@ QStringList cut(LayoutState &state, QRectF region) {
             selected.append(piece.id);
             continue;
         }
-        QVector<QRectF> parts{
+        const QRectF parts[]{
             {d.left(), d.top(), d.width(), intersection.top() - d.top()},
             {d.left(), intersection.bottom(), d.width(), d.bottom() - intersection.bottom()},
             {d.left(), intersection.top(), intersection.left() - d.left(), intersection.height()},
@@ -71,15 +74,25 @@ QStringList cut(LayoutState &state, QRectF region) {
         require(next.size() <= MaxLayoutPieces, tr("区域过于复杂，请减少手动切分"));
     }
     require(next.size() <= MaxLayoutPieces, tr("区域过于复杂，请减少手动切分"));
+    if (replacements.isEmpty())
+        return selected;
     for (auto &group : state.groups) {
+        // The state is a copy-on-write snapshot. Only rebuild memberships for
+        // groups that actually referenced a split piece.
+        const auto &existing = std::as_const(group.pieces);
         QStringList ids;
-        for (const auto &id : group.pieces) {
-            if (replacements.contains(id))
-                ids += replacements.value(id);
-            else
-                ids.append(id);
+        for (qsizetype i = 0; i < existing.size(); ++i) {
+            const auto found = replacements.constFind(existing[i]);
+            if (found != replacements.cend()) {
+                if (ids.isEmpty())
+                    ids = existing.first(i);
+                ids += found.value();
+            } else if (!ids.isEmpty()) {
+                ids.append(existing[i]);
+            }
         }
-        group.pieces = std::move(ids);
+        if (!ids.isEmpty())
+            group.pieces = std::move(ids);
     }
     state.pieces = std::move(next);
     return selected;
@@ -193,6 +206,13 @@ bool fits(QRectF r, QSize size) {
            std::isfinite(r.height()) && r.left() >= -epsilon && r.top() >= -epsilon &&
            r.right() <= size.width() + epsilon && r.bottom() <= size.height() + epsilon;
 }
+void appendCanvasGroup(LayoutState &state) {
+    QStringList all;
+    for (const auto &piece : state.pieces)
+        all.append(piece.id);
+    state.groups.append({uniqueId(), QT_TRANSLATE_NOOP("EditHere", "整个图片"), "canvas",
+                         QRectF(QPointF(0, 0), state.canvas), all});
+}
 } // namespace
 LayoutState createLayout(QSize size, const QVector<Candidate> &input) {
     require(size.width() > 0 && size.height() > 0 && qint64(size.width()) * size.height() <= MaxPixels,
@@ -213,7 +233,7 @@ LayoutState createLayout(QSize size, const QVector<Candidate> &input) {
     QVector<QRectF> seen;
     for (const auto &candidate : candidates) {
         QRectF bounds = QRectF(candidate.bounds).intersected(full);
-        if (!positive(bounds) || bounds == full || seen.contains(bounds) ||
+        if (!positive(bounds) || isOversizedDetection(bounds, size) || seen.contains(bounds) ||
             state.groups.size() >= MaxLayoutGroups - 1)
             continue;
         LayoutState next = state;
@@ -229,10 +249,7 @@ LayoutState createLayout(QSize size, const QVector<Candidate> &input) {
             const std::runtime_error &) { /* Keep existing regions when the partition limit is reached. */
         }
     }
-    QStringList all;
-    for (const auto &piece : state.pieces)
-        all.append(piece.id);
-    state.groups.append({uniqueId(), QT_TRANSLATE_NOOP("EditHere", "整个图片"), "canvas", full, all});
+    appendCanvasGroup(state);
     return state;
 }
 static QString addLayoutRegionUnchecked(LayoutState &state, QRectF bounds, const QString &label,
@@ -268,6 +285,34 @@ QString addLayoutRegion(LayoutState &state, QRectF bounds, const QString &label)
     require(state.groups.size() < MaxLayoutGroups, tr("最多支持 512 个可选区域"));
     return addLayoutRegionUnchecked(state, bounds, label);
 }
+QRectF detectedLayoutResetBounds(const LayoutState &state, const LayoutGroup &group) {
+    if (group.origin != "detected")
+        return {};
+    if (!state.movements)
+        return sameRectangle(group.originalBounds, layoutBounds(state, group.id)) ? QRectF() : group.originalBounds;
+    for (const auto &movement : *state.movements)
+        if (movement.groupId == group.id && !sameRectangle(movement.source, movement.destination))
+            // A detached child may have shortened the parent's bounds. Reverse
+            // the original transform without stretching the remaining pixels.
+            return transformedRectangle(layoutBounds(state, group.id), movement.destination, movement.source);
+    return {};
+}
+bool dismissDetectedLayoutGroup(LayoutState &state, const QString &id) {
+    const auto group = std::find_if(state.groups.cbegin(), state.groups.cend(), [&](const LayoutGroup &g) {
+        return g.id == id;
+    });
+    if (group == state.groups.cend() || group->origin != "detected" ||
+        !detectedLayoutResetBounds(state, *group).isEmpty())
+        return false;
+    // Only drop the suggestion and its reset trajectory. Other groups may share
+    // its pieces, so removing the box must never remove the underlying pixels.
+    if (state.movements)
+        state.movements->removeIf([&](const LayoutMovement &movement) { return movement.groupId == id; });
+    state.groups.erase(group);
+    if (state.groups.isEmpty())
+        appendCanvasGroup(state);
+    return true;
+}
 QRectF layoutBounds(const LayoutState &state, const QString &groupId) {
     QStringList ids;
     for (const auto &group : state.groups)
@@ -282,19 +327,29 @@ QRectF layoutBounds(const LayoutState &state, const QString &groupId) {
             result = result.isEmpty() ? piece.destination : result.united(piece.destination);
     return result;
 }
-QVector<LayoutChoice> layoutChoices(const LayoutState &state, QPointF point) {
+QVector<QRectF> layoutGroupBounds(const LayoutState &state, bool includeCanvas) {
     QHash<QString, QRectF> pieces;
+    pieces.reserve(state.pieces.size());
     for (const auto &piece : state.pieces)
         pieces.insert(piece.id, piece.destination);
+    QVector<QRectF> result(state.groups.size());
+    for (qsizetype i = 0; i < state.groups.size(); ++i) {
+        const auto &group = state.groups[i];
+        if (!includeCanvas && group.origin == "canvas")
+            continue;
+        auto &bounds = result[i];
+        for (const auto &id : group.pieces)
+            bounds = bounds.united(pieces.value(id));
+    }
+    return result;
+}
+QVector<LayoutChoice> layoutChoices(const LayoutState &state, QPointF point, bool includeCanvas) {
+    const auto bounds = layoutGroupBounds(state, includeCanvas);
     QVector<LayoutChoice> result;
-    for (const auto &group : state.groups) {
-        QRectF bounds;
-        for (const auto &id : group.pieces) {
-            auto r = pieces.value(id);
-            bounds = bounds.isEmpty() ? r : bounds.united(r);
-        }
-        if (contains(bounds, point))
-            result.append({group.id, group.label, bounds});
+    for (qsizetype i = 0; i < state.groups.size(); ++i) {
+        const auto &group = state.groups[i];
+        if (contains(bounds[i], point))
+            result.append({group.id, group.label, bounds[i]});
     }
     std::stable_sort(result.begin(), result.end(), [](const auto &a, const auto &b) {
         return a.bounds.width() * a.bounds.height() < b.bounds.width() * b.bounds.height();

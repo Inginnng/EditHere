@@ -59,6 +59,8 @@ class StartupFlowTestAccess {
     static QJsonArray blocks(const B2Window &window, const B2Page &page) { return window.blocksForPage(page); }
     static const auto &pins(const Controller &controller) { return controller.pins_; }
     static const auto &activePage(const B2Window &window) { return window.activePageId_; }
+    static QJsonObject aiState(const B2Window &window) { return window.buildAiStateJson(); }
+    static bool hasCachedAiKey(const B2Window &window, const QString &id) { return window.apiKeys_.contains(id); }
     static QJsonObject snapshot(B2Window &window) {
         return {{"generation", window.workspaceGeneration_}, {"pages", window.buildPagesJson()}};
     }
@@ -94,11 +96,11 @@ class StartupFlowTestAccess {
     static const QJsonObject &pendingReceipt(const Controller &controller) {
         return controller.pendingInstallationReceipt_;
     }
-    static void captureFixture(Controller &controller, const ScreenFrame &frame, int &reads) {
+    static void captureFixture(Controller &controller, const QVector<ScreenFrame> &frames, int &reads, const QString &error = {}) {
         controller.captureIo_.prepare = [](QObject *, std::function<void()> ready, bool) { ready(); };
-        controller.captureIo_.grab = [frame, &reads](CaptureCallback done) {
+        controller.captureIo_.grab = [frames, &reads, error](CaptureCallback done) {
             ++reads;
-            done({frame}, {});
+            done(frames, error);
         };
     }
     static Overlay *overlay(const Controller &controller) { return controller.overlays_.value(0); }
@@ -595,9 +597,11 @@ class StartupFlowTests : public QObject {
         page.document.candidates.append({QRect(125, 200, 170, 90), {}});
         page.document.candidates.append({QRect(100, 150, 440, 320), {}});
         page.document.candidates.append({page.document.image.rect(), {}});
+        page.document.candidates.append({QRect(0, 0, 577, 720), {}});
+        page.document.candidates.append({QRect(0, 0, 576, 720), {}});
 
         const auto blocks = StartupFlowTestAccess::blocks(window, page);
-        QCOMPARE(blocks.size(), 27);
+        QCOMPARE(blocks.size(), 28);
         const auto bounds = [&](int index) {
             const auto box = blocks[index].toObject()["source"].toObject();
             return QRect(box["x1"].toInt(), box["y1"].toInt(),
@@ -606,6 +610,7 @@ class StartupFlowTests : public QObject {
         QCOMPARE(bounds(24), QRect(150, 220, 30, 20));
         QVERIFY(bounds(25).contains(bounds(24)));
         QVERIFY(bounds(26).contains(bounds(25)));
+        QCOMPARE(bounds(27), QRect(0, 0, 576, 720)); // Exactly 60% is still selectable.
     }
 
     void overlappingWindowsNeverSelectBehindFront() {
@@ -1178,43 +1183,100 @@ class StartupFlowTests : public QObject {
         QVERIFY(controller.handleAgentRequest({{"command", "status"}}).value("capturing").toBool());
         QVERIFY(!editor->isVisible());
     }
-    void interactiveAgentCapture_data() {
+    void agentCaptureOpensEditor_data() {
         QTest::addColumn<QString>("action");
-        for (const auto *action : {"finish", "close", "escape", "right-click", "copy", "pin", "save", "cancel-save", "save-timeout"}) {
+        for (const auto *action : {"finish", "close", "timeout", "capture-timeout", "missing-display"})
             QTest::newRow(action) << QString::fromLatin1(action);
-        }
     }
-    void interactiveAgentCapture() {
+    void agentCaptureOpensEditor() {
         if (QGuiApplication::platformName() != "offscreen") QSKIP("Uses an isolated test desktop.");
         QFETCH(QString, action);
         QTemporaryDir fixture;
         QVERIFY(fixture.isValid());
-        auto settings = quietSettings();
         const auto output = fixture.filePath("feedback.json");
+        int reads = 0;
+        Controller controller(nullptr, quietSettings(), fixture.filePath("settings.ini"));
+        ScreenFrame frame;
+        frame.image = QImage(640, 480, QImage::Format_RGB32);
+        frame.image.fill(Qt::blue);
+        frame.logicalGeometry = QRect(QCursor::pos() - QPoint(160, 120), QSize(320, 240));
+        frame.nativeGeometry = QRect(QPoint(-640, 0), frame.image.size());
+        frame.nativePixels = true;
+        ScreenFrame other = frame;
+        other.logicalGeometry.translate(320, 0);
+        other.image.fill(Qt::red);
+        if (action == "capture-timeout")
+            StartupFlowTestAccess::holdCapture(controller);
+        else if (action == "missing-display")
+            StartupFlowTestAccess::captureFixture(controller, {other}, reads, "Display unavailable");
+        else
+            StartupFlowTestAccess::captureFixture(controller, {other, frame}, reads);
+        auto *editor = editorOf(controller);
+        QVERIFY(editor);
+        QSignalSpy finished(&controller, &Controller::agentSessionFinished);
+        const auto session = controller.handleAgentRequest({{"command", "capture"}, {"annotate", true},
+            {"imageMode", "none"}, {"output", output}, {"pageContext", "Current display"},
+            {"timeout", action.endsWith("timeout") ? 1 : 1800}});
+        QVERIFY(session["pending"].toBool());
+        if (action == "capture-timeout" || action == "missing-display") {
+            QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 2500);
+            QVERIFY(!editor->hasDocument());
+        } else {
+            QTRY_VERIFY(editor->hasDocument());
+            QVERIFY(!StartupFlowTestAccess::overlay(controller));
+            QCOMPARE(reads, 1);
+            QCOMPARE(finished.size(), 0);
+            QVERIFY(!QFileInfo::exists(output));
+            QCOMPARE(editor->document().image.convertToFormat(frame.image.format()), frame.image);
+            QVERIFY(editor->document().screenBounds == frame.nativeGeometry);
+            QCOMPARE(editor->document().capture["page"].toString(), QString("Current display"));
+            auto *finish = editor->findChild<QPushButton *>("agentFinish");
+            QVERIFY(finish && finish->isVisible());
+            if (action == "finish") finish->click();
+            else if (action == "close") editor->close();
+            else QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 2500);
+        }
+        QVERIFY(!StartupFlowTestAccess::overlay(controller));
+        QCOMPARE(finished.size(), 1);
+        QCOMPARE(finished.first()[0].toString(), session["session"].toString());
+        const int expectedExit = action == "finish" ? 0 : action == "close" ? 6 : action == "missing-display" ? 3 : 7;
+        QCOMPARE(agentExitCode(finished.first()[1].toJsonObject()), expectedExit);
+        const auto status = controller.handleAgentRequest({{"command", "status"}});
+        QVERIFY(!status["agentSession"].toBool());
+        QVERIFY(!status["capturing"].toBool());
+        QCOMPARE(QFileInfo::exists(output), action == "finish");
+        if (action == "finish") {
+            QFile feedback(output);
+            QVERIFY(feedback.open(QIODevice::ReadOnly));
+            const auto capture = QJsonDocument::fromJson(feedback.readAll()).object()["capture"].toObject();
+            QCOMPARE(capture["page"].toString(), QString("Current display"));
+            QCOMPARE(capture["pageSource"].toString(), QString("agent"));
+        }
+    }
+    void manualCaptureActions_data() {
+        QTest::addColumn<QString>("action");
+        for (const auto *action : {"escape", "right-click", "copy", "pin", "save", "cancel-save"})
+            QTest::newRow(action) << QString::fromLatin1(action);
+    }
+    void manualCaptureActions() {
+        if (QGuiApplication::platformName() != "offscreen") QSKIP("Uses an isolated test desktop.");
+        QFETCH(QString, action);
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
         const auto png = fixture.filePath("capture.png");
         int reads = 0;
-        Controller controller(nullptr, settings, fixture.filePath("settings.ini"));
+        Controller controller(nullptr, quietSettings(), fixture.filePath("settings.ini"));
         ScreenFrame frame;
         frame.image = QImage(640, 480, QImage::Format_RGB32);
         frame.image.fill(Qt::blue);
         frame.logicalGeometry = frame.nativeGeometry = frame.image.rect();
         frame.nativePixels = true;
-        StartupFlowTestAccess::captureFixture(controller, frame, reads);
-        auto *editor = editorOf(controller);
-        QVERIFY(editor);
+        StartupFlowTestAccess::captureFixture(controller, {frame}, reads);
         QSignalSpy finished(&controller, &Controller::agentSessionFinished);
-        const auto session = controller.handleAgentRequest({{"command", "capture"}, {"annotate", true},
-            {"imageMode", "none"}, {"output", output}, {"pageContext", "Interactive page"},
-            {"timeout", action == "save-timeout" ? 1 : 1800}});
-        QVERIFY(session["pending"].toBool());
-        QTRY_VERIFY(StartupFlowTestAccess::overlay(controller));
-        QCOMPARE(reads, 1);
+        QVERIFY(controller.handleAgentRequest({{"command", "capture"}})["accepted"].toBool());
         auto *overlay = StartupFlowTestAccess::overlay(controller);
-        if (action == "finish") {
-            emit editor->captureRequested();
-            QCOMPARE(StartupFlowTestAccess::overlay(controller), overlay);
-            QCOMPARE(finished.size(), 0);
-        }
+        QVERIFY(overlay);
+        QCOMPARE(reads, 1);
         if (action == "right-click") {
             QTest::mouseClick(overlay, Qt::RightButton, Qt::NoModifier, QPoint(20, 20));
         } else if (action == "escape") {
@@ -1232,8 +1294,8 @@ class StartupFlowTests : public QObject {
                 QVERIFY(!QApplication::clipboard()->image().isNull());
             } else if (action == "pin") {
                 QTest::keyClick(overlay, Qt::Key_T, Qt::ControlModifier);
-            } else if (action == "save" || action == "cancel-save" || action == "save-timeout") {
-                QTimer::singleShot(action == "save-timeout" ? 1150 : 0, &controller, [&] {
+            } else if (action == "save" || action == "cancel-save") {
+                QTimer::singleShot(0, &controller, [&] {
                     if (auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget())) {
                         if (action == "save") {
                             dialog->selectFile(png);
@@ -1247,33 +1309,15 @@ class StartupFlowTests : public QObject {
                 QCOMPARE(QFileInfo::exists(png), action == "save");
                 if (action == "cancel-save") {
                     QCOMPARE(StartupFlowTestAccess::overlay(controller), overlay);
-                    QVERIFY(controller.handleAgentRequest({{"command", "status"}})["agentSession"].toBool());
+                    QVERIFY(!controller.handleAgentRequest({{"command", "status"}})["agentSession"].toBool());
                     QCOMPARE(finished.size(), 0);
                     QTest::keyClick(overlay, Qt::Key_Escape);
                 }
-            } else {
-                QTest::keyClick(overlay, Qt::Key_Return);
-                QVERIFY(editor->findChild<QPushButton *>("agentFinish")->isVisible());
-                QCOMPARE(editor->document().capture["page"].toString(), QString("Interactive page"));
-                QVERIFY(controller.handleAgentRequest({{"command", "status"}})["agentSession"].toBool());
-                if (action == "finish") editor->findChild<QPushButton *>("agentFinish")->click();
-                else editor->close();
             }
         }
         QVERIFY(!StartupFlowTestAccess::overlay(controller));
-        QCOMPARE(finished.size(), 1);
-        QCOMPARE(finished.first()[0].toString(), session["session"].toString());
-        const int expectedExit = action == "finish" ? 0 : action == "save-timeout" ? 7 : 6;
-        QCOMPARE(agentExitCode(finished.first()[1].toJsonObject()), expectedExit);
+        QCOMPARE(finished.size(), 0);
         QVERIFY(!controller.handleAgentRequest({{"command", "status"}})["agentSession"].toBool());
-        QCOMPARE(QFileInfo::exists(output), action == "finish");
-        if (action == "finish") {
-            QFile feedback(output);
-            QVERIFY(feedback.open(QIODevice::ReadOnly));
-            const auto capture = QJsonDocument::fromJson(feedback.readAll()).object()["capture"].toObject();
-            QCOMPARE(capture["page"].toString(), QString("Interactive page"));
-            QCOMPARE(capture["pageSource"].toString(), QString("agent"));
-        }
     }
 
     void windowsCaptureHandsSelectionToLiveWorkbench() {
@@ -1319,7 +1363,7 @@ class StartupFlowTests : public QObject {
         frame.image.setPixelColor(47, 41, QColor("#ffc35f"));
         frame.logicalGeometry = frame.nativeGeometry = frame.image.rect();
         frame.nativePixels = true;
-        StartupFlowTestAccess::captureFixture(controller, frame, reads);
+        StartupFlowTestAccess::captureFixture(controller, {frame}, reads);
 
         trayCapture->trigger();
         auto *overlay = StartupFlowTestAccess::overlay(controller);
@@ -1356,7 +1400,7 @@ class StartupFlowTests : public QObject {
         connect(host, &WebView2Host::failed, &loop, &QEventLoop::quit);
         connect(host, &WebView2Host::messageReceived, &loop, [&](const QJsonObject &message) {
             const auto method = message.value("method").toString();
-            if (method == "ai.getState") {
+            if (method == "theme.sync") {
                 host->postJsonMessage({{"type", "event"}, {"event", "workspace.requestSnapshot"},
                                        {"data", QJsonObject{{"request", "capture-flow"}}}});
             } else if (method == "workspace.snapshot") {
@@ -1411,15 +1455,12 @@ class StartupFlowTests : public QObject {
         const auto capture = controller.handleAgentRequest({{"command", "capture"}, {"annotate", true},
             {"output", captureOutput}, {"pageContext", "AI capture page"}});
         QVERIFY(capture["pending"].toBool());
-        QTRY_VERIFY(StartupFlowTestAccess::overlay(controller));
-        overlay = StartupFlowTestAccess::overlay(controller);
-        QTest::mousePress(overlay, Qt::LeftButton, Qt::NoModifier, start);
-        QMouseEvent agentDrag(QEvent::MouseMove, end, overlay->mapToGlobal(end), Qt::NoButton,
-                              Qt::LeftButton, Qt::NoModifier);
-        QApplication::sendEvent(overlay, &agentDrag);
-        QTest::mouseRelease(overlay, Qt::LeftButton, Qt::NoModifier, end);
-        QTest::keyClick(overlay, Qt::Key_Return);
-        QVERIFY(workbench->isAgentSessionActive());
+        QTRY_VERIFY(workbench->isAgentSessionActive());
+        QVERIFY(!StartupFlowTestAccess::overlay(controller));
+        QCOMPARE(StartupFlowTestAccess::pages(*workbench).size(), 1);
+        QCOMPARE(StartupFlowTestAccess::pages(*workbench).first().document.image.size(), frame.image.size());
+        QCOMPARE(captureFinished.size(), 0);
+        QVERIFY(!QFileInfo::exists(captureOutput));
         StartupFlowTestAccess::rpc(*workbench, "agent.complete",
                                    {{"payload", StartupFlowTestAccess::snapshot(*workbench)}});
         QCOMPARE(captureFinished.size(), 1);
@@ -1459,7 +1500,7 @@ class StartupFlowTests : public QObject {
         QVERIFY(workbench->hasDocument() && !workbench->isAgentSessionActive());
 
         frame.selectionComplete = true;
-        StartupFlowTestAccess::captureFixture(controller, frame, reads);
+        StartupFlowTestAccess::captureFixture(controller, {frame}, reads);
         const auto abortedOutput = fixture.filePath("aborted-feedback.json");
         const QJsonObject retry{{"command", "capture"}, {"annotate", true}, {"output", abortedOutput}};
         QVERIFY(controller.handleAgentRequest(retry)["pending"].toBool());
@@ -1623,6 +1664,142 @@ class StartupFlowTests : public QObject {
         call("agent.complete");
         QCOMPARE(response["ok"].toBool(), false);
         QCOMPARE(completed.size(), 1);
+    }
+
+    void editedPageRequiresMatchingRenderedPixelsBeforeAgentCompletion() {
+        if (QGuiApplication::platformName() != "offscreen") QSKIP("Uses an isolated workbench.");
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        B2Window window(quietSettings(), fixture.filePath("settings.ini"));
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        QImage original(160, 100, QImage::Format_RGB32);
+        original.fill(Qt::blue);
+        window.openCapturedDocument(fromImage(original, "file", "Private page"));
+        const auto output = fixture.filePath("feedback.json");
+        const FeedbackExportOptions options;
+        const auto sidecar = fixture.filePath(options.imageFile);
+        window.setAgentSession(true, output, options, {}, "test-redaction-session");
+        QSignalSpy completed(&window, &B2Window::agentSessionCompleted);
+        QJsonObject response;
+        StartupFlowTestAccess::observeRpcResult(window, response);
+        auto payload = StartupFlowTestAccess::snapshot(window);
+        auto page = payload["pages"].toArray().first().toObject();
+        page["mosaics"] = QJsonArray{QJsonObject{{"x1", 0}, {"y1", 0}, {"x2", 160}, {"y2", 100}}};
+        const auto submit = [&](const QJsonObject &submitted) {
+            response = {};
+            payload["pages"] = QJsonArray{submitted};
+            StartupFlowTestAccess::rpc(window, "agent.complete", {{"payload", payload}});
+        };
+        const auto reject = [&](const QJsonObject &invalid) {
+            submit(invalid);
+            QCOMPARE(response.value("ok"), QJsonValue(false));
+            QVERIFY(!response["error"].toString().isEmpty());
+            QVERIFY(window.isAgentSessionActive());
+            QVERIFY(completed.isEmpty());
+            QVERIFY(!QFileInfo::exists(output));
+            QVERIFY(!QFileInfo::exists(sidecar));
+        };
+
+        reject(page);
+        page["redactedPngBase64"] = QString::fromLatin1(QByteArray("not a PNG").toBase64());
+        reject(page);
+        page["redactedPngBase64"] = QString::fromLatin1(encodePng(original.copy(0, 0, 80, 100)).toBase64());
+        reject(page);
+        QImage edited(original.size(), original.format());
+        edited.fill(Qt::black);
+        const auto png = encodePng(edited);
+        page["redactedPngBase64"] = QString::fromLatin1(png.toBase64());
+        auto stale = page;
+        stale["id"] = "different-page";
+        reject(stale);
+
+        submit(page);
+        QCOMPARE(response.value("ok"), QJsonValue(true));
+        QCOMPARE(completed.size(), 1);
+        QVERIFY(!window.isAgentSessionActive());
+        QFile file(sidecar);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), png);
+        QCOMPARE(loadDocument(output).image.pixelColor(80, 50), QColor(Qt::black));
+    }
+
+    void pinPageRequiresRenderedPixels() {
+        if (QGuiApplication::platformName() != "offscreen") QSKIP("Uses an isolated workbench.");
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        B2Window window(quietSettings(), fixture.filePath("settings.ini"));
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        QImage image(160, 100, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        window.openCapturedDocument(fromImage(image, "file", "Private page"));
+        QSignalSpy pinned(&window, &B2Window::pinImageRequested);
+        QJsonObject response;
+        StartupFlowTestAccess::observeRpcResult(window, response);
+        QJsonObject params{{"pageId", StartupFlowTestAccess::activePage(window)}};
+        StartupFlowTestAccess::rpc(window, "pin.page", params);
+        QCOMPARE(response.value("ok"), QJsonValue(false));
+        QVERIFY(pinned.isEmpty());
+        response = {};
+        params["pngBase64"] = "invalid!";
+        StartupFlowTestAccess::rpc(window, "pin.page", params);
+        QCOMPARE(response.value("ok"), QJsonValue(false));
+        QVERIFY(pinned.isEmpty());
+        image.fill(Qt::black);
+        params["pngBase64"] = QString::fromLatin1(encodePng(image).toBase64());
+        StartupFlowTestAccess::rpc(window, "pin.page", params);
+        QCOMPARE(response.value("ok"), QJsonValue(true));
+        QCOMPARE(pinned.size(), 1);
+        QCOMPARE(qvariant_cast<QImage>(pinned.first().first()).pixelColor(80, 50), QColor(Qt::black));
+    }
+
+    void multiFilePastePublishesOneGalleryAndKeepsEveryPageAddressable() {
+        if (QGuiApplication::platformName() != "offscreen") QSKIP("Uses an isolated test clipboard.");
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        B2Window window(quietSettings(), fixture.filePath("settings.ini"));
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        const auto &pages = StartupFlowTestAccess::pages(window);
+        QImage image(56, 42, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        const auto original = fromImage(image, "screen", "First");
+        window.openCapturedDocument(original);
+        const auto firstId = pages.first().id;
+        const auto generation = StartupFlowTestAccess::snapshot(window)["generation"].toInt();
+        QSignalSpy changes(&window, &B2Window::workspaceChanged);
+
+        const auto path = fixture.filePath("Batch.png");
+        QVERIFY(image.save(path));
+        const auto broken = fixture.filePath("Broken.png");
+        saveBytes(broken, "not a PNG");
+        auto *files = new QMimeData;
+        const auto url = QUrl::fromLocalFile(path);
+        files->setUrls({url, QUrl::fromLocalFile(broken), url, url});
+        auto *clipboard = QGuiApplication::clipboard();
+        clipboard->setMimeData(files);
+        StartupFlowTestAccess::rpc(window, "clipboard.pasteImage");
+        clipboard->clear();
+
+        QCOMPARE(changes.size(), 1);
+        QCOMPARE(pages.size(), 4);
+        QCOMPARE(pages.first().id, firstId);
+        QCOMPARE(pages[1].name, QString("Batch"));
+        QCOMPARE(pages[2].name, QString("Batch 2"));
+        QCOMPARE(pages[3].name, QString("Batch 3"));
+        QCOMPARE(StartupFlowTestAccess::activePage(window), pages.last().id);
+        QCOMPARE(StartupFlowTestAccess::snapshot(window)["generation"].toInt(), generation);
+        QVERIFY(window.hasUnsavedChanges());
+
+        // Reusing a document must not replace its earlier page in the media server.
+        auto copy = original;
+        copy.image.fill(Qt::red);
+        copy.png = encodePng(copy.image);
+        window.openCapturedDocument(std::move(copy));
+        QVERIFY(pages.last().id != firstId);
+        const auto copyId = pages.last().id;
+        StartupFlowTestAccess::rpc(window, "page.remove", {{"pageId", copyId}});
+        QCOMPARE(pages.size(), 4);
+        QCOMPARE(pages.first().id, firstId);
+        QCOMPARE(pages.first().document.image.pixelColor(0, 0), QColor(Qt::blue));
     }
 
     void workbenchImportsClipboardFormatsAndDroppedImageBytes() {
@@ -1849,6 +2026,82 @@ class StartupFlowTests : public QObject {
         QCOMPARE(loadSettings(settingsPath).workspaceExportAction, "original");
     }
 
+    void workbenchAnalysisRequiresExplicitOptIn() {
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        const auto file = fixture.filePath("settings.ini");
+        auto settings = quietSettings();
+        settings.aiSystemPrompt = "Keep this prompt";
+        QJsonObject response;
+        B2Window window(settings, file);
+        StartupFlowTestAccess::observeRpcResult(window, response);
+        const auto save = [&](bool enabled) {
+            StartupFlowTestAccess::rpc(window, "settings.save", {{"aiAnalysisEnabled", enabled}});
+            QVERIFY(response["ok"].toBool());
+            QCOMPARE(response["data"].toObject()["aiAnalysisEnabled"].toBool(), enabled);
+            QCOMPARE(loadSettings(file).aiAnalysisEnabled, enabled);
+            QCOMPARE(loadSettings(file).aiSystemPrompt, settings.aiSystemPrompt);
+        };
+        StartupFlowTestAccess::rpc(window, "ai.saveProviders", {{"systemPrompt", "Unexpected"}});
+        QVERIFY(!response["ok"].toBool());
+        save(true);
+        StartupFlowTestAccess::rpc(window, "ai.saveProviders", {{"systemPrompt", settings.aiSystemPrompt}});
+        QVERIFY(response["ok"].toBool());
+        save(false);
+        StartupFlowTestAccess::rpc(window, "ai.getState");
+        QVERIFY(!response["ok"].toBool());
+    }
+
+    void failedProviderSettingsWritePreservesWorkbenchState() {
+        if (QGuiApplication::platformName() != "offscreen") QSKIP("Uses an isolated workbench.");
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        QFile blocker(fixture.filePath("not-a-directory"));
+        QVERIFY(blocker.open(QIODevice::WriteOnly));
+        blocker.close();
+        auto settings = quietSettings();
+        settings.aiAnalysisEnabled = true;
+        settings.aiProviderId = "openai";
+        settings.aiSystemPrompt = "Original prompt";
+        QJsonObject response;
+        B2Window window(settings, blocker.fileName() + "/settings.ini");
+        StartupFlowTestAccess::observeRpcResult(window, response);
+        const auto before = StartupFlowTestAccess::aiState(window);
+        QCOMPARE(before["defaultProviderId"].toString(), settings.aiProviderId);
+        QCOMPARE(before["systemPrompt"].toString(), settings.aiSystemPrompt);
+        const QJsonObject provider{{"id", "claude"}, {"model", "changed-model"}};
+        StartupFlowTestAccess::rpc(window, "ai.saveProviders",
+            {{"defaultProviderId", "claude"}, {"systemPrompt", "Changed prompt"},
+             {"providers", QJsonArray{provider}}});
+        QTRY_VERIFY_WITH_TIMEOUT(!response.isEmpty(), 1000);
+        QCOMPARE(response.value("ok"), QJsonValue(false));
+        QVERIFY(!response["error"].toString().isEmpty());
+        QCOMPARE(StartupFlowTestAccess::aiState(window), before);
+    }
+
+    void failedProviderCredentialWriteDoesNotCacheKeyOrReportSuccess() {
+        if (QGuiApplication::platformName() != "offscreen") QSKIP("Uses an isolated workbench.");
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        const auto file = fixture.filePath("settings.ini");
+        auto settings = quietSettings();
+        settings.aiAnalysisEnabled = true;
+        QVERIFY(saveSettings(settings, nullptr, file));
+        QJsonObject response;
+        B2Window window(settings, file);
+        StartupFlowTestAccess::observeRpcResult(window, response);
+        const QString id = "test-invalid-key";
+        // An internal newline is rejected asynchronously before any OS keyring job can start.
+        const QJsonObject provider{{"id", id}, {"model", "test-model"}, {"endpoint", "https://example.invalid/v1"},
+                                   {"protocol", "chat-completions"}, {"keyEdited", true}, {"key", "invalid\nkey"}};
+        StartupFlowTestAccess::rpc(window, "ai.saveProviders", {{"providers", QJsonArray{provider}}});
+        QVERIFY(!StartupFlowTestAccess::hasCachedAiKey(window, id));
+        QTRY_VERIFY_WITH_TIMEOUT(!response.isEmpty(), 1000);
+        QCOMPARE(response.value("ok"), QJsonValue(false));
+        QVERIFY(!response["error"].toString().isEmpty());
+        QVERIFY(!StartupFlowTestAccess::hasCachedAiKey(window, id));
+    }
+
     void workbenchPreservesLegacyLayoutAndGroupNotesWhenSaving() {
         QTemporaryDir fixture;
         QVERIFY(fixture.isValid());
@@ -1914,7 +2167,7 @@ class StartupFlowTests : public QObject {
         QJsonObject jsSnapshot;
         connect(host, &WebView2Host::messageReceived, &window, [&](const QJsonObject &message) {
             const auto method = message["method"].toString();
-            if (method == "ai.getState") jsReady = true;
+            if (method == "theme.sync") jsReady = true;
             if (method == "workspace.snapshot") {
                 const auto params = message["params"].toObject();
                 if (params["request"] == "favorite-test") jsSnapshot = params["payload"].toObject();

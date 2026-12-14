@@ -9,7 +9,6 @@
 #include <QList>
 #include <QRegularExpression>
 #include <QSet>
-#include <QTemporaryDir>
 #include <QUrl>
 #include <algorithm>
 #include <cmath>
@@ -64,7 +63,7 @@ QString resolvedSource(const QString &source, const QString &projectPath) {
     return source;
 }
 bool annotated(const Document &document) {
-    if (!document.notes.isEmpty())
+    if (!document.notes.isEmpty() || !document.embeddedImages.isEmpty())
         return true;
     if (document.layout) {
         for (const auto &movement : layoutMovements(*document.layout))
@@ -110,6 +109,10 @@ QVector<const VideoFrame *> orderedFrames(const VideoProject &project) {
             continue;
         pixels += qint64(document.image.width()) * document.image.height();
         encodedBytes += ((qint64(document.png.size()) + 2) / 3) * 4;
+        for (const auto &layer : document.embeddedImages) {
+            pixels += qint64(layer.image.width()) * layer.image.height();
+            encodedBytes += ((qint64(layer.bytes.size()) + 2) / 3) * 4;
+        }
         annotations += document.notes.size();
         if (document.layout)
             annotations += layoutMovements(*document.layout).size();
@@ -277,10 +280,6 @@ VideoProject loadVideoProject(const QString &path) {
     const auto frames = root["frames"].toArray();
     if (frames.size() > MaxVideoFrames)
         fail(tr("视频项目最多支持 1000 个标注帧"));
-    QTemporaryDir directory;
-    if (!directory.isValid())
-        fail(tr("无法创建视频帧读取目录"));
-    const auto framePath = directory.filePath("frame.edithere");
     qint64 pixels = 0, annotations = 0;
     QSet<QString> ids;
     QSet<qint64> times;
@@ -301,22 +300,27 @@ VideoProject loadVideoProject(const QString &path) {
             fail(tr("标注帧缺少可编辑图片项目"));
         const auto document = frame["document"].toObject();
         const auto capture = document["capture"].toObject();
-        if (document["schemaVersion"] != "3.0.0" || capture["id"] != frame["id"])
+        if ((document["schemaVersion"] != "3.0.0" && document["schemaVersion"] != "3.1.0") ||
+            capture["id"] != frame["id"])
             fail(tr("标注帧项目版本或标识不正确"));
         const qint64 width = integer(capture["width"], "width", 32767);
         const qint64 height = integer(capture["height"], "height", 32767);
         if (!width || !height || width * height > MaxPixels)
             fail(tr("标注帧尺寸超出限制"));
         pixels += width * height;
+        for (const auto &layerValue : document["embeddedImages"].toArray()) {
+            const auto layer = layerValue.toObject();
+            pixels += integer(layer["naturalWidth"], "naturalWidth", MaxImageSide) *
+                      integer(layer["naturalHeight"], "naturalHeight", MaxImageSide);
+        }
         if (pixels > MaxVideoProjectPixels)
             fail(tr("标注帧总像素超过 1.28 亿，请减少标注帧或缩小截图"));
-        if (!capture["pngBase64"].isString() || capture["pngBase64"].toString().isEmpty() ||
-            capture["pngBase64"].toString().size() > ((MaxImageFileBytes + 2) / 3) * 4)
+        const auto pngSize = capture["pngBase64"].toString().size();
+        if (pngSize == 0 || pngSize > ((MaxImageFileBytes + 2) / 3) * 4)
             fail(tr("视频项目的标注帧必须内嵌不超过 48 MiB 的原图"));
-        // Use the same strict lossless project reader as single-image editing.
-        // Its 96 MiB limit applies to one frame, never to the complete video.
-        saveBytes(framePath, QJsonDocument(document).toJson(QJsonDocument::Compact));
-        auto restored = loadDocument(framePath);
+        // Keep the single-frame storage limit without writing and reparsing a temporary project.
+        validateProjectStorageSize(QJsonDocument(document).toJson(QJsonDocument::Compact).size());
+        auto restored = loadDocumentObject(document, path);
         annotations += restored.notes.size();
         if (restored.layout)
             annotations += layoutMovements(*restored.layout).size();
@@ -342,9 +346,7 @@ QByteArray serializeVideoProject(const VideoProject &project) {
     const auto ordered = orderedFrames(project);
     QJsonArray frames;
     for (const auto *frame : ordered) {
-        // serializeDocument is the lossless current format. exportDocument is a
-        // legacy exporter and cannot retain movement-attached or global notes.
-        const auto document = QJsonDocument::fromJson(serializeDocument(frame->document, true)).object();
+        const auto document = embeddedProjectObject(frame->document);
         frames.append(QJsonObject{{"id", frame->document.id}, {"timestampMs", frame->timestampUs / 1000},
                                   {"timestampUs", frame->timestampUs}, {"document", document}});
     }
@@ -366,11 +368,9 @@ FeedbackBundle buildVideoFeedbackBundle(const VideoProject &project, const Feedb
         auto frameOptions = options;
         frameOptions.imageFile = "frame-" + frame->document.id + ".png";
         frameOptions.previewFile = "frame-" + frame->document.id + ".annotated.png";
-        const auto frameBundle = buildFeedbackBundle(frame->document, frameOptions);
-        const auto feedback = QJsonDocument::fromJson(frameBundle.json).object();
-        if (feedback["objects"].toArray().isEmpty()) continue;
+        const auto feedback = appendFeedbackPage(frame->document, frameOptions, bundle);
+        if (feedback.isEmpty()) continue;
         if (frames.isEmpty()) dimensions = frame->document.image.size();
-        for (auto it = frameBundle.files.cbegin(); it != frameBundle.files.cend(); ++it) bundle.files.insert(it.key(), it.value());
         QJsonObject frameObject{{"id", frame->document.id}, {"timestampMs", frame->timestampUs / 1000},
                                 {"timestampUs", frame->timestampUs}, {"feedback", feedback}};
         if (options.mode == ImageExportMode::File) frameObject.insert("imageFile", frameOptions.imageFile);

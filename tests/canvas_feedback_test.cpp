@@ -448,7 +448,7 @@ class CanvasFeedbackTests : public QObject {
         QVERIFY_EXCEPTION_THROWN(serializeFeedback(doc, true), std::runtime_error);
         QCOMPARE(*doc.layout, damaged);
     }
-    void blankWheelZoomsAndConcreteBlockKeepsAllContainingRanges() {
+    void blankWheelZoomsAndConcreteBlockKeepsEligibleRanges() {
         auto doc = document();
         Canvas canvas;
         canvas.setDocument(&doc);
@@ -463,9 +463,9 @@ class CanvasFeedbackTests : public QObject {
         QCOMPARE(zoom.first().first().toDouble(), 1.12);
 #endif
         wheel(canvas, {90, 90});
-        wheel(canvas, {90, 90});
         QCOMPARE(zoom.size(), 1);
-        QVERIFY(hints.last().first().toString().contains("3 / 3"));
+        // The full-image candidate must not appear as another selectable range.
+        QVERIFY(hints.last().first().toString().contains("2 / 2"));
         // A broad background strip must behave like empty image space as well.
         auto background = manualTarget();
         background["method"] = "color-region";
@@ -474,14 +474,22 @@ class CanvasFeedbackTests : public QObject {
         wheel(canvas, {520, 390}, -120);
         QCOMPARE(zoom.size(), 2);
         QVERIFY(zoom.last().first().toDouble() < 1);
-        // Large, explicitly detected tables are still selectable content, not background.
+        // A detected table at 60% is selectable. One extra row exceeds the limit.
         auto table = manualTarget();
         table["method"] = "table-grid";
         table["label"] = "表格";
-        doc.candidates = {{{0, 40, 640, 410}, table}, {{0, 0, 640, 480}, background}};
+        doc.candidates = {{{0, 130, 640, 288}, table}, {{0, 0, 640, 480}, background}};
         canvas.refresh();
         wheel(canvas, {520, 390});
         QCOMPARE(zoom.size(), 2);
+        doc.candidates[0].bounds.setHeight(289);
+        canvas.refresh();
+        wheel(canvas, {520, 390});
+        QCOMPARE(zoom.size(), 3);
+        doc.candidates[0].target["method"] = "manual-region";
+        canvas.refresh();
+        wheel(canvas, {520, 390});
+        QCOMPARE(zoom.size(), 3);
     }
     void rectangleCreatesCachedRegionBeforeAnnotation() {
         auto doc = document();
@@ -1030,6 +1038,66 @@ class CanvasFeedbackTests : public QObject {
         canvas.setAnnotationsVisible(true);
         QTest::mouseClick(&canvas, Qt::LeftButton, Qt::NoModifier, {14, 14});
         QCOMPARE(edits.size(), 1);
+    }
+    void multiSelectionKeepsRelativeGeometryAcrossDragResizeAndKeyboard() {
+        QImage image(480, 360, QImage::Format_ARGB32);
+        image.fill(Qt::white);
+        auto state = createLayout(image.size(), {});
+        const auto first = addLayoutRegion(state, {40, 40, 60, 40});
+        const auto second = addLayoutRegion(state, {160, 40, 60, 40});
+        LayoutCanvas canvas(image, state);
+        canvas.setAnnotationsVisible(false);
+        canvas.show();
+        QTest::mouseClick(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(70, 60));
+        QTest::mouseClick(&canvas, Qt::LeftButton, Qt::ControlModifier, QPoint(190, 60));
+        QCOMPARE(canvas.selected(), QStringList({first, second}));
+        auto drag = [&](QPoint start, QPoint end) {
+            QTest::mousePress(&canvas, Qt::LeftButton, Qt::NoModifier, start);
+            pointer(canvas, QEvent::MouseMove, end, canvas.mapToGlobal(end), Qt::NoButton, Qt::LeftButton);
+            QTest::mouseRelease(&canvas, Qt::LeftButton, Qt::NoModifier, end);
+        };
+        drag({220, 60}, {400, 60});
+        QCOMPARE(layoutBounds(canvas.state(), first), QRectF(40, 40, 120, 40));
+        QCOMPARE(layoutBounds(canvas.state(), second), QRectF(280, 40, 120, 40));
+        QTest::keyClick(&canvas, Qt::Key_Down);
+        QCOMPARE(canvas.selectionBounds(), QRectF(40, 41, 360, 40));
+        drag({100, 60}, {300, 60});
+        QCOMPARE(layoutBounds(canvas.state(), first), QRectF(120, 41, 120, 40));
+        QCOMPARE(layoutBounds(canvas.state(), second), QRectF(360, 41, 120, 40));
+        QTest::mouseClick(&canvas, Qt::LeftButton, Qt::ControlModifier, QPoint(190, 60));
+        QCOMPARE(canvas.selected(), QStringList({second}));
+        canvas.undo();
+        QCOMPARE(layoutBounds(canvas.state(), first), QRectF(40, 41, 120, 40));
+        QCOMPARE(layoutBounds(canvas.state(), second), QRectF(280, 41, 120, 40));
+    }
+    void refreshedPreviewTracksSourceAndPieceChanges() {
+        auto doc = document();
+        doc.image.fill(Qt::white);
+        auto paintSource = [&](QColor color) {
+            QPainter painter(&doc.image);
+            painter.fillRect(60, 60, 120, 80, color);
+        };
+        paintSource(Qt::red);
+        doc.layout = createLayout(doc.image.size(), doc.candidates);
+        const auto first = firstGroup(*doc.layout);
+        Canvas canvas;
+        canvas.setDocument(&doc);
+        canvas.setAnnotationsVisible(false);
+        canvas.setLayoutPreview(true);
+        canvas.setZoom(.5 * canvas.nativeZoom());
+        QCOMPARE(deviceRendered(canvas).pixelColor(50, 50), QColor(Qt::red));
+        transformLayoutGroup(*doc.layout, first, {400, 280, 120, 80});
+        canvas.refresh();
+        QCOMPARE(deviceRendered(canvas).pixelColor(230, 160), QColor(Qt::red));
+        paintSource(Qt::blue);
+        canvas.refresh();
+        QCOMPARE(deviceRendered(canvas).pixelColor(230, 160), QColor(Qt::blue));
+        canvas.refresh();
+        QCOMPARE(deviceRendered(canvas).pixelColor(230, 160), QColor(Qt::blue));
+        doc.layout.reset();
+        canvas.refresh();
+        QVERIFY(!canvas.layoutPreview());
+        QCOMPARE(deviceRendered(canvas).pixelColor(230, 160), QColor(Qt::white));
     }
     void layoutGuidesStayVisibleForUnselectedComponents() {
         // Selecting a block used to suppress the guide boxes of every other block,

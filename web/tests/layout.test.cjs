@@ -29,6 +29,38 @@ test('initial candidates subdivide without holes or repeated source pixels', () 
   assert.equal(layout.hit(state, 22, 22)[0].label, 'child');
 });
 
+test('the detector and layout allow exactly 60% coverage and never constrain manual cuts', () => {
+  const { detectRegions } = require('../src/detector.js');
+  for (const width of [59, 60, 61, 80]) {
+    const pixels = new Uint8ClampedArray(100 * 100 * 4);
+    for (let y = 0; y < 100; ++y) for (let x = 0; x < 100; ++x)
+      pixels.set(x < width ? [250, 0, 0, 255] : [0, 100, 0, 255], (y * 100 + x) * 4);
+    const regions = detectRegions(pixels, 100, 100);
+    assert.equal(regions.some(c => area(c.bounds) === width * 100), width <= 60);
+    const state = layout.create(100, 100, [{bounds: rect(0, 0, width, 100)}]);
+    assert.equal(state.groups.length, width <= 60 ? 1 : 0);
+    const manual = layout.addRegion(state, rect(0, 0, 100, 100));
+    assert.ok(manual);
+    assert.equal(layout.dismissDetection(state, manual), false);
+  }
+});
+
+test('dismissing an automatic parent preserves child movements, image pieces and other detections', () => {
+  const state = layout.create(100, 100, [{bounds: rect(0, 0, 70, 85)}, {bounds: rect(75, 10, 90, 40)}]);
+  const parent = layout.hit(state, 20, 20)[0].id, other = layout.hit(state, 80, 15)[0].id;
+  const child = layout.addRegion(state, rect(10, 10, 40, 40));
+  layout.transform(state, child, rect(50, 50, 80, 80));
+  const saved = clone(state);
+  assert.ok(layout.dismissDetection(saved, parent));
+  assert.deepEqual(saved.pieces, state.pieces);
+  assert.deepEqual(saved.movements, state.movements);
+  assert.deepEqual(layout.hit(saved, 20, 45), []);
+  assert.equal(layout.hit(saved, 60, 60)[0].id, child);
+  layout.transform(saved, other, rect(75, 40, 90, 70));
+  assert.equal(layout.dismissDetection(saved, other), false);
+  assert.equal(layout.validate(saved), true);
+});
+
 test('repeated translations and scale preserve source geometry and produce the final movement', () => {
   const state = layout.create(100, 100);
   const id = layout.addRegion(state, rect(10, 10, 30, 30));
@@ -78,6 +110,23 @@ test('a region across moved foreground and visible background selects each sourc
   assert.deepEqual(originalMoved.source, rect(20, 20, 30, 30));
   assert.equal(pieces.filter(p => p.source.x1 >= 40).reduce((sum, p) => sum + area(p.to), 0), 300);
   layout.transform(state, region, rect(60, 60, 80, 80));
+  assert.equal(layout.validate(state), true);
+});
+
+test('manual cuts select only the visible layer even when restored backgrounds follow moved pieces', () => {
+  const state = layout.create(100, 100);
+  const left = layout.addRegion(state, rect(0, 0, 20, 20));
+  const right = layout.addRegion(state, rect(20, 0, 40, 20));
+  layout.transform(state, left, rect(30, 30, 50, 50));
+  layout.transform(state, right, rect(40, 30, 60, 50));
+  // Older projects can omit movement history and store backgrounds in any order.
+  delete state.movements;
+  const [background] = state.pieces.splice(0, 1);
+  state.pieces.push(background);
+  assert.equal(layout.validate(state), true);
+  const group = layout.addRegion(state, rect(35, 35, 55, 45));
+  const pieces = selectedPieces(state, group).sort((a,b)=>a.to.x1-b.to.x1);
+  assert.deepEqual(pieces.map(piece => piece.source), [rect(5, 5, 10, 15), rect(20, 5, 35, 15)]);
   assert.equal(layout.validate(state), true);
 });
 

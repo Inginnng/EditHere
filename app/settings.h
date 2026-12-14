@@ -47,6 +47,7 @@ struct AppSettings {
     bool autoSyncSkills = false;
     bool showInstalledSkillsOnly = false;
     QString updateSource = "auto";
+    bool aiAnalysisEnabled = false;
     QString aiProviderId = "openai";
     QMap<QString, AiConnectionSettings> aiProviders;
     // Hand-edited system prompt for AI analysis. Empty means the built-in prompt.

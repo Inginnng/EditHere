@@ -66,6 +66,10 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,[tabindex]:focus
 .stage canvas { display:block; }
 .hover-level { position:absolute;translate:0 -100%;padding:2px 5px;border-radius:4px;background:var(--blue);color:#fff;font-size:10px;white-space:nowrap;pointer-events:none; }
 .pins { pointer-events:none; }
+.stage.cutting .pin,.stage.cutting .movement-line { pointer-events:none!important; }
+#dismiss-detection { position:absolute;display:flex;align-items:center;gap:3px;white-space:nowrap;transform:translateY(-100%);font-size:11px;padding:4px 7px;color:var(--blue);background:var(--panel);border:1px solid var(--line);border-radius:6px;box-shadow:var(--shadow); }
+#dismiss-detection:hover { background:var(--pale); }
+#dismiss-detection .icon { width:13px;height:13px; }
 .pin { position:absolute;pointer-events:auto;min-width:24px;height:24px;padding:0 5px;border-radius:50%;background:#346df1;color:#fff;font:10px var(--mono);box-shadow:0 1px 5px #18295130;transform:translate(-50%,-50%);border:2px solid white; }
 .pin:hover,.pin.selected { background:#2456c7!important; }
 .pin.movement-pin { background:#346df1; }

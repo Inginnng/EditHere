@@ -16,6 +16,8 @@ import tempfile
 import time
 import uuid
 
+from installer_receipt import read_receipt
+
 ROOT = Path(__file__).resolve().parents[1]
 # See installer_transaction_test.py: 8.3 short names and long names are the same
 # directory but different strings, and only some Windows APIs expand them.
@@ -78,18 +80,20 @@ def main():
 
     def last_id():
         result = data / "Results/last.json"
-        return json.loads(result.read_text(encoding="utf-8-sig"))["id"] if result.exists() else ""
+        return read_receipt(result)["id"] if result.exists() else ""
 
     def wait_receipt(old_id, operation, target):
         deadline = time.monotonic() + 180
         result = data / "Results/last.json"
         while time.monotonic() < deadline:
             if result.exists():
-                receipt = json.loads(result.read_text(encoding="utf-8-sig"))
+                receipt = read_receipt(result)
                 if receipt["id"] != old_id:
                     if not worker_finished(receipt):
                         time.sleep(0.1)
                         continue
+                    # The worker may have replaced a preliminary receipt while releasing the lock.
+                    receipt = read_receipt(result)
                     if receipt["status"] != "committed" or receipt["operation"] != operation or Path(receipt["target"]) != target:
                         raise RuntimeError(json.dumps(receipt, ensure_ascii=False))
                     if receipt["cleanupPending"]:
@@ -201,7 +205,7 @@ def main():
             raise RuntimeError("Uninstallation removed the user's installer")
         clear_registry()
 
-        # Keep the real 0.10.3 binaries and dependencies, while using the current
+        # Keep the previous package binaries and dependencies, while using the current
         # maintenance engine to establish an isolated installed baseline.
         old_payload = work / "old-payload"
         shutil.copytree(previous, old_payload)

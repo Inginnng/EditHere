@@ -36,7 +36,7 @@ connector/
 | `edithere_status` | `status` | 查询 EditHere 运行与文档状态，不启动 GUI。响应中附带连接器版本与实际使用的 CLI 路径 |
 | `edithere_windows` | `windows` | 只读枚举桌面可见窗口（排除 EditHere 自身），用于精准指定窗口截屏或消歧 |
 | `edithere_open` | `open <path>` | 打开图片、视频或 `.edithere` 项目（含视频项目，仅请求受理） |
-| `edithere_capture` | `capture` | 无参时默认发起交互截图标注会话。交互模式显式传 `annotate: false` 可仅打开遮罩。屏幕和窗口抓拍默认输出无损 PNG，传 `annotate: true` 可进入标注会话。 |
+| `edithere_capture` | `capture` | 无参时自动截取鼠标所在屏幕并直接打开批注界面。显式传 `annotate: false` 可仅打开手动截图遮罩。屏幕和窗口抓拍默认输出无损 PNG，传 `annotate: true` 可进入标注会话。 |
 | `edithere_annotate_start` | `annotate` / `capture --annotate` | 对已有文件或新截图发起标注会话并**立即返回会话 ID** |
 | `edithere_annotate_poll` | — | 查询会话；用户提交后返回反馈摘要 |
 | `edithere_annotate` | `annotate` / `capture --annotate` | 对已有文件或新截图发起会话并**阻塞等待**用户点击「完成并返回 AI」 |
@@ -44,7 +44,7 @@ connector/
 
 ### 为什么有两种发起方式
 
-用户要求批注任意窗口或屏幕且未提供图片时，优先调用 `edithere_annotate_start({})` 或 `edithere_capture({ source: "interactive", annotate: true })`。用户选取目标后点击「批注」，在编辑器点击「完成并返回 AI」，然后用同一 `sessionId` 调用 `edithere_annotate_poll`。CLI 对应 `edithere-cli capture --annotate --output <new.json>`，裸 `capture` 不创建 AI 会话。
+用户要求批注任意窗口或屏幕且未提供图片时，优先调用 `edithere_annotate_start({})` 或 `edithere_capture({ source: "interactive", annotate: true })`。已知窗口时用 `edithere_annotate_start({ window })` 或 `edithere_annotate_start({ windowId })` 只抓拍该窗口。EditHere 自动截图并打开批注界面。用户点击「完成并返回 AI」后，用同一 `sessionId` 调用 `edithere_annotate_poll`。CLI 对应 `edithere-cli capture --annotate --output <new.json>`，裸 `capture` 不创建 AI 会话。
 
 两个标注入口都可使用 `imagePath` 打开已有文件，或省略它并使用 `source`、`window` 或 `windowId` 指定截图目标。文件路径与截图参数互斥。发起和查询分成两次调用，适合 WorkBuddy 等限制单次调用时间的宿主。`edithere_annotate` 适用于支持长调用的客户端，会等待提交、取消或超时。
 
@@ -148,7 +148,7 @@ node connector/mcp-server.mjs
 - 0.1.1：`EDITHERE_CLI` 失效时明确报错而非静默回退；必填参数前置校验；`edithere_status` 与失败信息回显实际使用的 CLI 路径与来源；`edithere_annotate` 说明并发限制。
 - 0.1.0：首次提供 `status` / `open` / `capture` / `annotate` / `export` 五个工具。
 
-连接器版本独立于 EditHere 程序版本（当前程序 0.14.20）；两者的版本号会同时出现在 `edithere_status` 响应中。
+连接器版本独立于 EditHere 程序版本（当前程序 0.14.22）；两者的版本号会同时出现在 `edithere_status` 响应中。
 
 ## 页面说明与采集上下文
 

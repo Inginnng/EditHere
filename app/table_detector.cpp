@@ -144,7 +144,7 @@ QVector<Candidate> detectTableBlocks(const QImage &original) {
     QSet<QString> seen;
     auto add = [&](QRect rect, const QString &kind, const QString &label, bool cell = false) {
         rect = rect.intersected(original.rect());
-        if (rect.width() < 12 || rect.height() < 10)
+        if (rect.width() < 12 || rect.height() < 10 || isOversizedDetection(rect, original.size()))
             return;
         const QString key =
             QString("%1,%2,%3,%4").arg(rect.x()).arg(rect.y()).arg(rect.width()).arg(rect.height());

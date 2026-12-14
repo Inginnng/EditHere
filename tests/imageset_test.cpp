@@ -60,6 +60,42 @@ class ImageSetTests : public QObject {
         QVERIFY(!value["pageIndex"].toArray()[0].toObject().contains("imageFile"));
         QVERIFY(!value["pageIndex"].toArray()[0].toObject().contains("image"));
     }
+    void fileFeedbackReopensWithItsPageImagesAndRejectsSwappedPixels() {
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        auto set = sample();
+        auto &home = set.pages[0].document;
+        home.image.fill(Qt::red);
+        home.png = encodeOpaquePng(home.image);
+        Note note;
+        note.point = QPoint(8, 10);
+        note.comment = "Edit home";
+        home.notes.append(note);
+        const auto bundle = buildImageSetFeedbackBundle(set);
+        QCOMPARE(bundle.files.size(), 2);
+        const auto path = folder.filePath("feedback.json");
+        saveBytes(path, bundle.json);
+        QVERIFY_EXCEPTION_THROWN(loadImageSet(path), std::runtime_error);
+        for (auto it = bundle.files.cbegin(); it != bundle.files.cend(); ++it)
+            saveBytes(folder.filePath(it.key()), it.value());
+        const auto restored = loadImageSet(path);
+        QCOMPARE(restored.pages.size(), 2);
+        QCOMPARE(restored.pages[0].document.png, home.png);
+        QCOMPARE(restored.pages[0].document.notes.first().comment, note.comment);
+        QCOMPARE(restored.pages[1].document.png, set.pages[1].document.png);
+        auto root = QJsonDocument::fromJson(bundle.json).object();
+        const auto pages = root["pages"].toArray();
+        auto first = pages[0].toObject();
+        for (const auto &wrong : {QString("../outside.png"), pages[1].toObject()["imageFile"].toString()}) {
+            first["imageFile"] = wrong;
+            root["pages"] = QJsonArray{first, pages[1]};
+            saveBytes(path, QJsonDocument(root).toJson());
+            QVERIFY_EXCEPTION_THROWN(loadImageSet(path), std::runtime_error);
+        }
+        saveBytes(path, bundle.json);
+        saveBytes(folder.filePath(pages[0].toObject()["imageFile"].toString()), set.pages[1].document.png);
+        QVERIFY_EXCEPTION_THROWN(loadImageSet(path), std::runtime_error);
+    }
     void projectRoundTripKeepsEveryPageAndGroupNotes() {
         try {
         TestDirectory dir;

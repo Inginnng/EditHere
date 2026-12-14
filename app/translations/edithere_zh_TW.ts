@@ -2066,11 +2066,6 @@
         <translation>影片資訊或標註影格清單格式不正確</translation>
     </message>
     <message>
-        <location filename="../videoproject.cpp" line="282"/>
-        <source>无法创建视频帧读取目录</source>
-        <translation>無法建立影片影格讀取目錄</translation>
-    </message>
-    <message>
         <location filename="../videoproject.cpp" line="295"/>
         <source>标注帧时间不一致或超出视频范围</source>
         <translation>標註影格時間不一致或超出影片範圍</translation>
@@ -3013,6 +3008,10 @@
 <context>
     <name>h2d::B2Window</name>
     <message>
+        <source>请先在设置的实验室中开启 AI 解析。</source>
+        <translation>請先在設定的實驗室中開啟 AI 解析。</translation>
+    </message>
+    <message>
         <location filename="../b2window.cpp" line="175"/>
         <source>EditHere</source>
         <translation>EditHere</translation>
@@ -3094,11 +3093,6 @@
         <location filename="../b2window.cpp" line="863"/>
         <source>127.0.0.1:%1 · 零磁盘复制直传无损 PNG</source>
         <translation>127.0.0.1:%1 · 零磁碟複製直傳無損 PNG</translation>
-    </message>
-    <message>
-        <location filename="../b2window.cpp" line="1155"/>
-        <source>请先截图或导入图片后再贴图。</source>
-        <translation>請先截圖或匯入圖片後再貼圖。</translation>
     </message>
     <message>
         <location filename="../b2window.cpp" line="1264"/>
@@ -3204,8 +3198,8 @@
     </message>
     <message>
         <location filename="../b2window.cpp" line="2017"/>
-        <source>尚未配置「%1」的 API Key，请前往 设置 → 模型服务 填写并保存。</source>
-        <translation>尚未設定「%1」的 API Key，請前往 設定 → 模型服務 填寫並儲存。</translation>
+        <source>尚未配置「%1」的 API Key，请前往 设置 → 实验室 填写并保存。</source>
+        <translation>尚未設定「%1」的 API Key，請前往 設定 → 實驗室 填寫並儲存。</translation>
     </message>
     <message>
         <location filename="../b2window.cpp" line="2021"/>
@@ -3287,8 +3281,8 @@
     </message>
     <message>
         <location filename="../b2window.cpp" line="1801"/>
-        <source>无法保存当前图片上的涂绘或马赛克，请重试。</source>
-        <translation>無法儲存目前圖片上的繪圖或馬賽克，請再試一次。</translation>
+        <source>无法合成当前图片上的涂绘或马赛克，请重试。</source>
+        <translation>無法合成目前圖片上的繪圖或馬賽克，請再試一次。</translation>
     </message>
     <message>
         <location filename="../b2window.cpp" line="396"/>
@@ -5019,6 +5013,14 @@
         <translation>為目前元件新增批註</translation>
     </message>
     <message>
+        <source>取消识别框</source>
+        <translation>取消辨識框</translation>
+    </message>
+    <message>
+        <source>复位组件</source>
+        <translation>重設元件</translation>
+    </message>
+    <message>
         <location filename="../explosion.cpp" line="813"/>
         <source>取消选择</source>
         <translation>取消選擇</translation>
@@ -5768,8 +5770,16 @@
     </message>
     <message>
         <location filename="../settingsdialog.cpp" line="716"/>
-        <source>AI 接口</source>
-        <translation>AI 介面</translation>
+        <source>实验室</source>
+        <translation>實驗室</translation>
+    </message>
+    <message>
+        <source>AI 解析</source>
+        <translation>AI 解析</translation>
+    </message>
+    <message>
+        <source>在批注工作台显示 AI 解析。运行时，画面和批注会发送给你配置的模型服务。关闭后仍可将批注返回给 Agent。</source>
+        <translation>在批註工作區顯示 AI 解析。執行時，畫面和批註會傳送給你設定的模型服務。關閉後仍可將批註傳回給 Agent。</translation>
     </message>
     <message>
         <location filename="../settingsdialog.cpp" line="726"/>

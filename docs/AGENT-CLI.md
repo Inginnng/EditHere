@@ -112,7 +112,7 @@ Windows 提权运行时停用两个 IPC 服务，手动界面仍可使用；Agen
 | `--help` / `--version` | 显示当前版本支持的参数 / 版本 | 否 |
 | `status` | 查询运行与文档状态，不启动 GUI | 否 |
 | `open <image-video-or-project>` | 打开图片、视频或 `.edithere` 项目（含视频项目） | 否，仅请求受理 |
-| `capture --annotate --output <new.json>` | 交互截图后进入可返回 AI 的标注会话 | **是** |
+| `capture --annotate --output <new.json>` | 自动截取鼠标所在屏幕并直接打开批注界面 | **是** |
 | `capture --output <new.png> --screen` | 后台抓拍无损 PNG，也可改用 `--window <title>` 或 `--window-id <id>` | 否 |
 | `capture` | 唤起普通截图 | 否，仅请求受理 |
 | `export <image-video-project-or-feedback> --output <new.json>` | 将已保存项目（含视频项目）、图片或有效反馈 JSON 转为反馈 JSON | 否 |
@@ -126,7 +126,7 @@ Windows 提权运行时停用两个 IPC 服务，手动界面仍可使用；Agen
 
 ## 让用户标注，再继续实现
 
-用户要求批注任意窗口或屏幕且没有提供现成图片时，优先运行 `edithere-cli capture --annotate --output <new.json>`。用户选取窗口或区域，点击「批注」，然后在编辑器点击「完成并返回 AI」。需要直接抓拍已知目标时可附加 `--screen`、`--window <title>` 或 `--window-id <id>`，三个参数互斥。裸 `capture` 不创建 AI 会话，也不会启用「完成并返回 AI」。使用 MCP 时可调用 `edithere_annotate_start({})` 或 `edithere_capture({ source: "interactive", annotate: true })`，再用同一 `sessionId` 查询反馈。
+用户要求批注任意窗口或屏幕且没有提供现成图片时，优先运行 `edithere-cli capture --annotate --output <new.json>`。已知目标窗口时，附加 `--window <title>` 或 `--window-id <id>` 只截取该窗口。未指定目标时，EditHere 自动截取鼠标所在屏幕并直接打开批注界面。用户批注后点击「完成并返回 AI」才会提交反馈。`--screen` 与两种窗口参数互斥。裸 `capture` 仍打开手动选区界面，不创建 AI 会话。使用 MCP 时可调用 `edithere_annotate_start({})` 或 `edithere_capture({ source: "interactive", annotate: true })`，再用同一 `sessionId` 查询反馈。
 
 下面示例在当前工作目录创建 `.edithere` 文件夹，并为这一次反馈生成唯一文件名。将输入路径替换成需要用户标注的真实图片或项目的绝对路径。
 

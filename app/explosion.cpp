@@ -1,4 +1,5 @@
 #include "explosion.h"
+#include "canvas.h"
 #include "i18n.h"
 #include "ui.h"
 #include "fonts.h"
@@ -22,55 +23,6 @@
 #include <cmath>
 #include <exception>
 namespace h2d {
-namespace {
-bool backgroundBounds(QRectF bounds, QSize canvas) {
-    const double fraction = bounds.width() * bounds.height() /
-                            std::max(1.0, double(canvas.width()) * canvas.height());
-    return fraction >= .94 || (fraction >= .65 &&
-           (bounds.width() >= canvas.width() * .95 || bounds.height() >= canvas.height() * .95));
-}
-double segmentDistance(QPointF point, QPointF start, QPointF finish) {
-    const auto vector = finish - start;
-    const double lengthSquared = QPointF::dotProduct(vector, vector);
-    const double t = lengthSquared > .0001
-        ? std::clamp(QPointF::dotProduct(point - start, vector) / lengthSquared, 0.0, 1.0) : 0;
-    return QLineF(point, start + vector * t).length();
-}
-void paintMovement(QPainter &p, const MovementMarker &movement,
-                   double zoom, bool hovered, double phase) {
-    const auto trajectory = movementMarkerLine(movement);
-    const auto start = trajectory.p1() * zoom;
-    const auto finish = trajectory.p2() * zoom;
-    const auto line = QLineF(start, finish);
-    if (line.length() < .5)
-        return;
-    const auto unit = (finish - start) / line.length();
-    const QPointF normal(-unit.y(), unit.x());
-    const double pulse = .5 + .5 * std::sin(phase);
-    if (hovered) {
-        p.setPen(QPen(QColor(0, 122, 255, 18 + qRound(pulse * 16)), 3,
-                      Qt::SolidLine, Qt::RoundCap));
-        p.drawLine(line);
-        p.setPen(QPen(QColor(0, 122, 255, 65 + qRound(pulse * 20)), .8, Qt::DashLine));
-        p.setBrush(Qt::NoBrush);
-        for (const auto &r : {movement.source, movement.destination})
-            p.drawRect(QRectF(r.topLeft() * zoom, r.size() * zoom));
-    }
-    p.setPen(QPen(QColor(255, 255, 255, hovered ? 155 : 65), hovered ? 2.7 : 2.2,
-                  Qt::SolidLine, Qt::RoundCap));
-    p.drawLine(line);
-    auto color = accent();
-    color.setAlpha(hovered ? 220 : 95);
-    p.setPen(QPen(color, hovered ? 1.35 : 1.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    p.drawLine(line);
-    const double head = std::min(7.5, std::max(3.5, line.length() * .35));
-    p.drawPolyline(QPolygonF{finish - unit * head + normal * head * .5,
-                            finish, finish - unit * head - normal * head * .5});
-    p.setBrush(QColor(255, 255, 255, hovered ? 220 : 95));
-    p.drawEllipse(start, hovered ? 2.5 : 2.2, hovered ? 2.5 : 2.2);
-}
-} // namespace
-
 namespace {
 QVector<QPointF> controlPoints(QRectF r) {
     return {r.topLeft(),     {r.center().x(), r.top()},    r.topRight(),   {r.right(), r.center().y()},
@@ -134,15 +86,7 @@ void LayoutCanvas::rebuildMovements() {
     hoveredMovement_ = -1;
 }
 int LayoutCanvas::hitMovement(QPointF screen) const {
-    if (annotationsVisible_)
-        for (int i = movements_.size() - 1; i >= 0; --i) {
-            const auto trajectory = movementMarkerLine(movements_[i]);
-            if (segmentDistance(screen, trajectory.p1() * zoom_, trajectory.p2() * zoom_) < 8 ||
-                (movements_[i].noteIndex >= 0 &&
-                 QLineF(screen, movementMarkerAnchor(movements_[i], zoom_, size())).length() < 17))
-                return i;
-        }
-    return -1;
+    return annotationsVisible_ ? movementAt(movements_, screen, zoom_, size()) : -1;
 }
 void LayoutCanvas::updateAnnotationHover(QPointF screen) {
     QString nextNote;
@@ -232,17 +176,10 @@ void LayoutCanvas::select(QStringList ids) {
                          : tr("拖动移动 · 边缘调整宽高 · 角点等比缩放 · 滚轮缩放 · Ctrl 多选 · Esc 返回选块"));
 }
 void LayoutCanvas::toggleSelect(QString id) {
-    if (selected_.contains(id))
-        selected_.removeAll(id);
-    else
-        selected_.append(id);
-    hover_.clear();
-    dragging_ = drawing_ = false;
-    emit selectionChanged();
-    update();
-    emit hintChanged(selected_.isEmpty()
-                         ? tr("悬停滚轮切换所有区域 · 单击确认 · 拖动可手动分块 · Ctrl 多选")
-                         : tr("拖动移动 · 边缘调整宽高 · 角点等比缩放 · 滚轮缩放 · Ctrl 多选 · Esc 返回选块"));
+    auto ids = selected_;
+    if (!ids.removeOne(id))
+        ids.append(id);
+    select(std::move(ids));
 }
 void LayoutCanvas::clearSelection() {
     if (dragging_) {
@@ -255,16 +192,29 @@ void LayoutCanvas::clearSelection() {
     hoverAnchor_ = {-1000, -1000};
     select({});
 }
+void LayoutCanvas::dismissDetectedSelection() {
+    if (dragging_ || drawing_ || selected_.size() != 1)
+        return;
+    const auto before = state_;
+    if (!dismissDetectedLayoutGroup(state_, selected_.first()))
+        return;
+    clearSelection();
+    commit(before);
+}
 void LayoutCanvas::setDrawing(bool enabled) {
     drawingMode_ = enabled;
     stopMiddlePan();
     clearSelection();
+    hoveredNote_.clear();
+    hoveredMovement_ = -1;
+    hoverTimer_->stop();
     setCursor(enabled ? Qt::CrossCursor : Qt::ArrowCursor);
     emit hintChanged(enabled ? tr("拖动画框创建一个可调整的区域") : tr("悬停滚轮切换所有区域 · 单击确认"));
 }
 void LayoutCanvas::updateHover(QPointF point) {
     auto previous = hover_;
-    auto next = layoutChoices(state_, point);
+    // The synthetic whole-image group tracks pixels but must not intercept a new cut.
+    auto next = layoutChoices(state_, point, false);
     const bool nearby = QLineF(hoverAnchor_, point).length() * zoom_ <= 8;
     choices_ = std::move(next);
     level_ = 0;
@@ -318,9 +268,10 @@ void LayoutCanvas::paintEvent(QPaintEvent *event) {
     if (guides_) {
         p.setPen(QPen(QColor(0, 122, 255, 65), .7));
         p.setBrush(Qt::NoBrush);
-        for (const auto &group : state_.groups)
-            if (!selected_.contains(group.id))
-                p.drawRect(screenRect(layoutBounds(state_, group.id)));
+        const auto bounds = layoutGroupBounds(state_);
+        for (qsizetype i = 0; i < bounds.size(); ++i)
+            if (!bounds[i].isEmpty() && !selected_.contains(state_.groups.at(i).id))
+                p.drawRect(screenRect(bounds[i]));
     }
     // Draw selection outline for each selected group.
     if (!selected_.isEmpty()) {
@@ -339,14 +290,11 @@ void LayoutCanvas::paintEvent(QPaintEvent *event) {
         p.setBrush(QColor(0, 122, 255, 12));
         p.drawRect(r);
     }
-    if (!selected_.isEmpty()) {
-        auto r = screenRect(selectionBounds());
-        // Draw union control points for multi-select resize
-        if (selected_.size() > 1) {
-            p.setBrush(Qt::white);
-            for (auto point : controlPoints(r))
-                p.drawRect(QRectF(point - QPointF(4, 4), QSizeF(8, 8)));
-        }
+    if (selected_.size() > 1) {
+        const auto r = screenRect(selectionBounds());
+        p.setBrush(Qt::white);
+        for (auto point : controlPoints(r))
+            p.drawRect(QRectF(point - QPointF(4, 4), QSizeF(8, 8)));
     }
     if (drawing_) {
         p.setPen(QPen(accent(), 1.5, Qt::DashLine));
@@ -434,6 +382,12 @@ void LayoutCanvas::mousePressEvent(QMouseEvent *event) {
     if (event->button() != Qt::LeftButton)
         return;
     setFocus();
+    press_ = end_ = pixel(event->position());
+    handle_ = -1;
+    if (drawingMode_) {
+        drawing_ = true;
+        return;
+    }
     const auto notes = displayedAnnotations();
     for (auto it = notes.crbegin(); it != notes.crend(); ++it) {
         if (annotationsVisible_ && !it->isGlobal && QLineF(event->position(), noteAnchor(*it)).length() < 17) {
@@ -451,14 +405,8 @@ void LayoutCanvas::mousePressEvent(QMouseEvent *event) {
         emit movementAnnotationRequested(movements_[movement].source, movements_[movement].destination);
         return;
     }
-    press_ = end_ = pixel(event->position());
-    handle_ = -1;
-    if (drawingMode_) {
-        drawing_ = true;
-        return;
-    }
-    if (!selected_.isEmpty()) {
-        auto bounds = selectionBounds();
+    if (!selected_.isEmpty() && !(event->modifiers() & Qt::ControlModifier)) {
+        const auto bounds = selectionBounds();
         auto points = controlPoints(bounds);
         for (int i = 0; i < points.size(); ++i)
             if (QLineF(event->position(), points[i] * zoom_).length() < 9) {
@@ -481,7 +429,7 @@ void LayoutCanvas::mousePressEvent(QMouseEvent *event) {
             select({chosen});
         before_ = state_;
         initial_ = selectionBounds();
-        dragging_ = true;
+        dragging_ = !selected_.isEmpty();
     } else {
         select({});
         drawing_ = true;
@@ -508,22 +456,9 @@ void LayoutCanvas::mouseMoveEvent(QMouseEvent *event) {
         auto destination = handle_ < 0
                                ? constrainLayoutRect(initial_.translated(end_ - press_), state_.canvas)
                                : resizeLayoutRect(initial_, end_ - press_, handle_, state_.canvas);
-        // Transform each selected group. For move (handle_ < 0), compute per-group
-        // destination by applying the same delta. For resize, transform the union
-        // and apply proportionally to each group.
-        if (handle_ < 0 && selected_.size() > 1) {
-            const auto delta = end_ - press_;
-            for (const auto &id : selected_) {
-                auto groupBounds = layoutBounds(before_, id);
-                auto groupDest = constrainLayoutRect(groupBounds.translated(delta), state_.canvas);
-                transformLayoutGroup(state_, id, groupDest);
-            }
-        } else {
-            for (const auto &id : selected_)
-                transformLayoutGroup(state_, id, destination);
-        }
+        applySelectionTransform(before_, initial_, destination);
         emit selectionChanged();
-    } else if (!drawing_) {
+    } else if (!drawing_ && !drawingMode_) {
         updateAnnotationHover(event->position());
         updateHover(end_);
         int handle = -1;
@@ -535,7 +470,7 @@ void LayoutCanvas::mouseMoveEvent(QMouseEvent *event) {
                     break;
                 }
         }
-        Qt::CursorShape shape = drawingMode_ ? Qt::CrossCursor : Qt::ArrowCursor;
+        Qt::CursorShape shape = Qt::ArrowCursor;
         if (handle == 0 || handle == 4)
             shape = Qt::SizeFDiagCursor;
         else if (handle == 2 || handle == 6)
@@ -596,20 +531,22 @@ void LayoutCanvas::mouseReleaseEvent(QMouseEvent *event) {
     }
     update();
 }
+void LayoutCanvas::applySelectionTransform(const LayoutState &before, QRectF from, QRectF to) {
+    if (selected_.size() == 1) {
+        transformLayoutGroup(state_, selected_.first(), to);
+        return;
+    }
+    // Constrain the union once. Independent clamping would collapse the gaps
+    // between components when the selection reaches a canvas edge.
+    to = constrainLayoutRect(to, state_.canvas);
+    for (const auto &id : selected_)
+        transformLayoutGroup(state_, id, transformedRectangle(layoutBounds(before, id), from, to));
+}
 void LayoutCanvas::transformSelection(QRectF destination) {
     if (selected_.isEmpty())
         return;
-    auto before = state_;
-    if (selected_.size() > 1) {
-        const auto oldBounds = layoutBounds(before_, selected_.first());
-        for (const auto &id : selected_) {
-            auto groupBounds = layoutBounds(before, id);
-            auto groupDest = transformedRectangle(groupBounds, oldBounds, destination);
-            transformLayoutGroup(state_, id, constrainLayoutRect(groupDest, state_.canvas));
-        }
-    } else {
-        transformLayoutGroup(state_, selected_.first(), destination);
-    }
+    const auto before = state_;
+    applySelectionTransform(before, selectionBounds(), destination);
     commit(before);
 }
 void LayoutCanvas::wheelEvent(QWheelEvent *event) {
@@ -622,7 +559,7 @@ void LayoutCanvas::wheelEvent(QWheelEvent *event) {
         return;
     const double zoomFactor = wheelZoomFactor(*event);
     const QPointF point = pixel(event->position());
-    if (event->modifiers() & (Qt::ControlModifier | Qt::MetaModifier)) {
+    if (drawingMode_ || (event->modifiers() & (Qt::ControlModifier | Qt::MetaModifier))) {
         if (zoomFactor != 1.0)
             emit zoomRequested(zoom_ * zoomFactor, event->position());
     } else if (!selected_.isEmpty() && inside(selectionBounds(), point)) {
@@ -630,11 +567,7 @@ void LayoutCanvas::wheelEvent(QWheelEvent *event) {
     } else {
         updateHover(point);
         const bool specific = std::any_of(choices_.cbegin(), choices_.cend(), [&](const LayoutChoice &choice) {
-            for (const auto &group : state_.groups)
-                if (group.id == choice.id)
-                    return group.origin != "canvas" &&
-                           !(group.label == "色块区域" && backgroundBounds(choice.bounds, state_.canvas));
-            return false;
+            return !(choice.label == "色块区域" && backgroundBounds(choice.bounds, state_.canvas));
         });
         if (specific) {
             level_ = std::clamp(level_ + (delta > 0 ? 1 : -1), 0, int(choices_.size()) - 1);
@@ -749,7 +682,15 @@ LayoutInspector::LayoutInspector(LayoutCanvas *canvas, QWidget *parent) : QWidge
     side->addLayout(headingRow);
     selection_ = mutedLabel({}, this);
     selection_->setStyleSheet("font-size:11px;");
-    side->addWidget(selection_);
+    auto selectionRow = new QHBoxLayout;
+    selectionRow->addWidget(selection_, 1);
+    dismiss_ = textButton({}, false, this);
+    dismiss_->setObjectName("dismissDetectedRegion");
+    selectionRow->addWidget(dismiss_);
+    reset_ = textButton({}, false, this);
+    reset_->setObjectName("resetDetectedRegion");
+    selectionRow->addWidget(reset_);
+    side->addLayout(selectionRow);
     fieldsPanel_ = new QWidget(this);
     auto grid = new QGridLayout(fieldsPanel_);
     grid->setContentsMargins(0, 0, 0, 0);
@@ -791,6 +732,11 @@ LayoutInspector::LayoutInspector(LayoutCanvas *canvas, QWidget *parent) : QWidge
     side->addWidget(fieldsPanel_);
     connect(guides, &QCheckBox::toggled, canvas_, &LayoutCanvas::setGuides);
     connect(clear_, &QPushButton::clicked, canvas_, &LayoutCanvas::clearSelection);
+    connect(dismiss_, &QPushButton::clicked, canvas_, &LayoutCanvas::dismissDetectedSelection);
+    connect(reset_, &QPushButton::clicked, this, [this] {
+        if (!resetBounds_.isEmpty())
+            canvas_->transformSelection(resetBounds_);
+    });
     connect(annotate_, &QPushButton::clicked, canvas_, &LayoutCanvas::annotateSelection);
     connect(canvas_, &LayoutCanvas::changed, this, &LayoutInspector::refresh);
     connect(canvas_, &LayoutCanvas::selectionChanged, this, &LayoutInspector::refresh);
@@ -798,6 +744,8 @@ LayoutInspector::LayoutInspector(LayoutCanvas *canvas, QWidget *parent) : QWidge
     retranslate();
 }
 void LayoutInspector::retranslate() {
+    dismiss_->setText(tr("取消识别框"));
+    reset_->setText(tr("复位组件"));
     if (auto heading = findChild<QLabel *>("layoutInspectorHeading"))
         heading->setText(tr("组件调整"));
     if (auto guides = findChild<QCheckBox *>("layoutGuides")) {
@@ -843,11 +791,18 @@ void LayoutInspector::refresh() {
     clear_->setVisible(!id.isEmpty());
     annotate_->setVisible(!id.isEmpty());
     selection_->setText(tr("单击选择一个区域"));
+    bool detected = false;
+    resetBounds_ = {};
     for (const auto &group : canvas_->state().groups)
         if (group.id == id) {
             selection_->setText(localizedLabel(group.label));
+            detected = ids.size() == 1 && group.origin == "detected";
+            if (detected)
+                resetBounds_ = detectedLayoutResetBounds(canvas_->state(), group);
             break;
         }
+    dismiss_->setVisible(detected && resetBounds_.isEmpty());
+    reset_->setVisible(!resetBounds_.isEmpty());
     if (!id.isEmpty()) {
         fields_[0]->setValue(r.x());
         fields_[1]->setValue(r.y());

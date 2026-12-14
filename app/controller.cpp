@@ -2,6 +2,7 @@
 #include "agentprotocol.h"
 #include "b2window.h"
 #include "capturetoolbar.h"
+#include "detector.h"
 #include "diagnostics.h"
 #include "i18n.h"
 #include "ocrdialog.h"
@@ -849,10 +850,10 @@ void Controller::beginCapture(bool fromTray, bool append, bool forAgent) {
     editor_.hide();
     const quint64 generation = ++captureGeneration_;
     QPointer<Controller> self(this);
-    captureIo_.prepare(this, [self, generation] {
+    captureIo_.prepare(this, [self, generation, cursor = QCursor::pos()] {
         if (!self || !self->capturing_ || generation != self->captureGeneration_)
             return;
-        self->captureIo_.grab([self, generation](QVector<ScreenFrame> frames, QString error) {
+        self->captureIo_.grab([self, generation, cursor](QVector<ScreenFrame> frames, QString error) {
             if (!self || !self->capturing_ || generation != self->captureGeneration_)
                 return;
             auto owner = self.data();
@@ -868,14 +869,25 @@ void Controller::beginCapture(bool fromTray, bool append, bool forAgent) {
                 QMessageBox::warning(&owner->editor_, tr("截图未完成"), error);
                 return;
             }
+            // An untargeted AI request opens the display under the pointer directly.
+            // A portal may have already returned an authorized image without an origin.
+            const bool portalSelection = frames.size() == 1 && frames.first().selectionComplete;
+            if (owner->agentCapturePending_ || portalSelection) {
+                const auto target = std::find_if(frames.cbegin(), frames.cend(), [cursor](const ScreenFrame &frame) {
+                    return frame.logicalGeometry.contains(cursor);
+                });
+                if (!portalSelection && target == frames.cend() && !error.isEmpty()) {
+                    // Never silently substitute another display when the requested one failed.
+                    owner->cancelAgentSession(owner->agentSessionId_, "capture_failed", error);
+                    return;
+                }
+                const auto &frame = target == frames.cend() ? frames.constFirst() : *target;
+                owner->completeCapture(frame, frame.image.rect(), {}, frame.image);
+                return;
+            }
             if (!error.isEmpty()) {
                 diagnostics::write(diagnostics::Level::Warning, "capture.screens", error);
                 owner->tray_.showMessage(tr("部分屏幕无法截图"), error);
-            }
-            if (frames.size() == 1 && frames.first().selectionComplete) {
-                const auto &frame = frames.first();
-                owner->completeCapture(frame, frame.image.rect(), {});
-                return;
             }
             for (auto &frame : frames) {
                 auto overlay = new Overlay(std::move(frame));
@@ -2010,7 +2022,7 @@ void Controller::completeCapture(const ScreenFrame &frame, QRect area, QVector<C
             doc.screenBounds = area.translated(frame.nativeGeometry.topLeft());
         for (auto c : candidates) {
             QRect intersection = c.bounds.intersected(area);
-            if (intersection.isEmpty() || intersection == area)
+            if (intersection.isEmpty() || isOversizedDetection(intersection, area.size()))
                 continue;
             c.target["clipped"] = c.target["clipped"].toBool() || intersection != c.bounds;
             c.bounds = intersection.translated(-area.topLeft());
@@ -2350,7 +2362,7 @@ QJsonObject Controller::handleAgentRequest(const QJsonObject &request) {
             return {{"ok", true}, {"pending", true}, {"session", id}};
         }
 
-        // Interactive screen capture -> annotate session
+        // Hide our windows before capturing the current display for this session.
         guidePending_ = false;
         agentSessionId_ = uniqueId();
         agentOutput_ = output;
@@ -2359,7 +2371,7 @@ QJsonObject Controller::handleAgentRequest(const QJsonObject &request) {
         agentHasPageContext_ = hasPageContext;
         agentPageContext_ = pageContext;
         const auto id = agentSessionId_;
-        diagnostics::write(diagnostics::Level::Info, "agent.session_start", "Interactive capture+annotate session started",
+        diagnostics::write(diagnostics::Level::Info, "agent.session_start", "Current display capture+annotate session started",
                            {{"session", id}, {"timeoutSeconds", timeout}, {"b2", useB2Ui_}});
         QTimer::singleShot(timeout * 1000, this, [this, id] {
             cancelAgentSession(id, "timeout", "Annotation timed out. Your edits remain in EditHere.");

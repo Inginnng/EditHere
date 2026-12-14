@@ -85,14 +85,14 @@ SettingsDialog::SettingsDialog(const AppSettings &settings, QWidget *parent, AiC
     auto contentLayout = new QVBoxLayout(content);
     contentLayout->setContentsMargins(0, 0, 0, 0);
     contentLayout->setSpacing(0);
-    pageHeader_ = new QWidget(content);
-    pageHeader_->setObjectName("settingsPageHeader");
-    auto headerLayout = new QVBoxLayout(pageHeader_);
+    auto *pageHeader = new QWidget(content);
+    pageHeader->setObjectName("settingsPageHeader");
+    auto headerLayout = new QVBoxLayout(pageHeader);
     headerLayout->setContentsMargins(32, 28, 32, 16);
-    pageTitle_ = new QLabel(pageHeader_);
+    pageTitle_ = new QLabel(pageHeader);
     pageTitle_->setObjectName("settingsPageTitle");
     headerLayout->addWidget(pageTitle_);
-    contentLayout->addWidget(pageHeader_);
+    contentLayout->addWidget(pageHeader);
     auto tabs = tabs_ = new QTabWidget(this);
     tabs->setObjectName("settingsTabs");
     tabs->tabBar()->hide();
@@ -462,14 +462,30 @@ SettingsDialog::SettingsDialog(const AppSettings &settings, QWidget *parent, AiC
     if (auto pageLayout = diagnosticPage->layout()) pageLayout->setContentsMargins(32, 0, 32, 28);
     if (auto duplicateTitle = diagnosticPage->findChild<QLabel *>("settingsSection")) duplicateTitle->hide();
     tabs->addTab(scrollPage(diagnosticPage), {});
-    auto *aiScroll = new QScrollArea(tabs);
-    aiScroll->setObjectName("settingsAiPage");
-    aiScroll->setWidgetResizable(true);
-    aiScroll->setFrameShape(QFrame::NoFrame);
-    aiScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    aiPage_ = new AiSettingsPage(aiScroll, credentials);
-    aiScroll->setWidget(aiPage_);
-    tabs->addTab(aiScroll, {});
+    auto *labs = new QWidget;
+    labs->setObjectName("settingsAiPage");
+    auto *labsLayout = new QVBoxLayout(labs);
+    labsLayout->setContentsMargins(0, 0, 0, 0);
+    labsLayout->setSpacing(0);
+    auto *toggleLayout = new QVBoxLayout;
+    toggleLayout->setContentsMargins(32, 0, 32, 0);
+    toggleLayout->setSpacing(6);
+    aiAnalysisEnabled_ = new QCheckBox(labs);
+    aiAnalysisEnabled_->setObjectName("aiAnalysisEnabled");
+    toggleLayout->addWidget(aiAnalysisEnabled_);
+    auto *hint = mutedLabel({}, labs);
+    hint->setObjectName("aiAnalysisHint");
+    hint->setWordWrap(true);
+    toggleLayout->addWidget(hint);
+    labsLayout->addLayout(toggleLayout);
+    aiPage_ = new AiSettingsPage(labs, credentials);
+    labsLayout->addWidget(aiPage_);
+    labsLayout->addStretch();
+    connect(aiAnalysisEnabled_, &QCheckBox::toggled, aiPage_, &QWidget::setVisible);
+    connect(aiAnalysisEnabled_, &QCheckBox::toggled, toolbarActions_.value("generateInstructions"), &QWidget::setVisible);
+    aiPage_->hide();
+    toolbarActions_.value("generateInstructions")->hide();
+    tabs->addTab(scrollPage(labs), {});
     auto navigationLayout = new QVBoxLayout(navigation_);
     navigationLayout->setContentsMargins(0, 0, 0, 0);
     navigationLayout->setSpacing(4);
@@ -705,7 +721,7 @@ void SettingsDialog::retranslate() {
             field->setPlaceholderText(tr("点击录制快捷键"));
     }
     const QStringList tabTitles{tr("快捷键"), tr("外观"), tr("默认行为"), tr("长截图"),
-                                tr("工具栏"), tr("关于与更新"), tr("诊断日志"), tr("AI 接口")};
+                                tr("工具栏"), tr("关于与更新"), tr("诊断日志"), tr("实验室")};
     for (int i = 0; i < tabs_->count() && i < tabTitles.size(); ++i) {
         tabs_->setTabText(i, tabTitles[i]);
         if (i < navigationButtons_.size()) {
@@ -713,6 +729,9 @@ void SettingsDialog::retranslate() {
             navigationButtons_[i]->setToolTip(tabTitles[i]);
         }
     }
+    aiAnalysisEnabled_->setText(tr("AI 解析"));
+    findChild<QLabel *>("aiAnalysisHint")->setText(
+        tr("在批注工作台显示 AI 解析。运行时，画面和批注会发送给你配置的模型服务。关闭后仍可将批注返回给 Agent。"));
     if (aiPage_) aiPage_->retranslate();
     if (appearanceTitle_)
         appearanceTitle_->setText(tr("外观模式"));
@@ -919,6 +938,7 @@ void SettingsDialog::setDraft(const AppSettings &settings) {
         activeUpdateSource_ = settings.updateSource;
         updater_->setSourcePreference(settings.updateSource);
     }
+    aiAnalysisEnabled_->setChecked(settings.aiAnalysisEnabled);
     aiPage_->setSettings(settings);
     captureStyle_ = settings.captureStyle;
     for (auto it = keys_.cbegin(); it != keys_.cend(); ++it)
@@ -950,6 +970,7 @@ void SettingsDialog::setDraft(const AppSettings &settings) {
 }
 AppSettings SettingsDialog::settings() const {
     AppSettings result;
+    result.aiAnalysisEnabled = aiAnalysisEnabled_->isChecked();
     aiPage_->applyTo(result);
     result.captureStyle = captureStyle_;
     result.captureOnStartup = captureOnStartup_->isChecked();
@@ -1024,8 +1045,6 @@ void SettingsDialog::updateNavigation() {
         button->setIcon(glyph(navIcons[i], selected ? accent() : QColor()));
     }
     pageTitle_->setText(tabs_->tabText(tabs_->currentIndex()));
-    // AI has a title and introductory line of its own inside its scroll area.
-    pageHeader_->setVisible(tabs_->currentIndex() != 7);
 }
 void SettingsDialog::updateAppearance() {
     if (updatingAppearance_ || !sidebar_) return;

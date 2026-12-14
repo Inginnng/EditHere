@@ -173,17 +173,21 @@ QString ImageReadError::code() const {
     Q_UNREACHABLE();
 }
 
-Document fromImage(const QImage &image, const QString &source, const QString &title, bool opaque) {
+static Document documentForImage(const QImage &image, const QString &source, const QString &title) {
     checkImage(image);
     Document doc;
     doc.image = image.convertToFormat(QImage::Format_ARGB32);
     doc.image.setDevicePixelRatio(1);
-    doc.png = opaque ? encodeOpaquePng(doc.image) : encodePng(doc.image);
     doc.source = source;
     doc.title = title;
     doc.capture = {{"source", source}, {"capturedAt", doc.createdAt}};
     if (source == "file" && !title.isEmpty() && !title.contains('/') && !title.contains('\\')) doc.capture.insert("fileName", title.left(1024));
     doc.imageFile = "capture-" + doc.id.left(8) + ".png";
+    return doc;
+}
+Document fromImage(const QImage &image, const QString &source, const QString &title, bool opaque) {
+    auto doc = documentForImage(image, source, title);
+    doc.png = opaque ? encodeOpaquePng(doc.image) : encodePng(doc.image);
     return doc;
 }
 void validateRecognizedText(const QJsonObject &value, bool allowCleared) {
@@ -900,6 +904,9 @@ void normalizeNoteParents(Document &document) {
 }
 
 void requireConfirmedNoteParents(const Document &document) {
+    if (std::none_of(document.notes.cbegin(), document.notes.cend(), [](const Note &note) {
+            return note.parent && note.parent->state == ParentState::Unknown;
+        })) return;
     auto normalized = document;
     normalizeParentLinks(normalized);
     QVector<ValidationIssue> issues;
@@ -947,7 +954,7 @@ static QJsonObject typedFeedbackObject(QJsonObject object) {
     }
     return object;
 }
-QJsonObject exportFeedback(const Document &input, const FeedbackExportOptions &options) {
+static QJsonArray feedbackObjects(const Document &input, bool includeRecognizedText) {
     auto doc = input;
     synchronizeEmbeddedImageNotes(doc);
     normalizeNoteParents(doc);
@@ -1068,7 +1075,7 @@ QJsonObject exportFeedback(const Document &input, const FeedbackExportOptions &o
     QHash<QString, int> byId;
     QSet<QString> reservedIds;
     for (const auto &entry : entries) {
-        const bool hasRecognizedText = options.includeRecognizedText &&
+        const bool hasRecognizedText = includeRecognizedText &&
             !entry.recognizedText["text"].toString().trimmed().isEmpty();
         if (!entry.destination && entry.embeddedImage.isEmpty() && entry.texts.isEmpty() && !hasRecognizedText)
             continue;
@@ -1097,6 +1104,7 @@ QJsonObject exportFeedback(const Document &input, const FeedbackExportOptions &o
     // back to the top level so readers never need recursive traversal.
     QVector<QJsonObject> built;
     built.reserve(grouped.size());
+    QHash<QString, int> parentBySource;
     int nextId = 1;
     for (const auto &e : grouped) {
         QString id = e.id;
@@ -1112,30 +1120,40 @@ QJsonObject exportFeedback(const Document &input, const FeedbackExportOptions &o
         if (e.destination) obj.insert("movement", movementResult(obj.value("source").toObject(), floatingRectJson(*e.destination)));
         if (!e.embeddedImage.isEmpty()) obj.insert("embeddedImage", e.embeddedImage);
         obj.insert("annotations", e.texts);
-        if (options.includeRecognizedText && !e.recognizedText["text"].toString().trimmed().isEmpty())
+        if (includeRecognizedText && !e.recognizedText["text"].toString().trimmed().isEmpty())
             obj.insert("ocrtext", e.recognizedText["text"]);
+        if (e.destination && !e.movementKey.isEmpty() && !parentBySource.contains(e.movementKey))
+            parentBySource.insert(e.movementKey, built.size());
         built.append(typedFeedbackObject(obj));
     }
-    QVector<int> parentOf(built.size(), -1);
+    QHash<int, QJsonArray> children;
     for (int index = 0; index < grouped.size(); ++index) {
         const auto &child = grouped[index];
         if (!child.parent || child.parent->state != ParentState::Child || child.isGlobal || child.destination) continue;
-        const QString key = noteSourceKey(child.parent->source);
-        for (int candidate = 0; candidate < grouped.size(); ++candidate) {
-            if (candidate == index || !grouped[candidate].destination || grouped[candidate].movementKey != key) continue;
-            parentOf[index] = candidate;
-            break;
-        }
+        const int parent = parentBySource.value(noteSourceKey(child.parent->source), -1);
+        if (parent < 0) continue;
+        children[parent].append(built[index]);
+        built[index] = {};
     }
-    for (int index = 0; index < built.size(); ++index) {
-        if (parentOf[index] < 0) continue;
-        auto children = built[parentOf[index]]["children"].toArray();
-        children.append(built[index]);
-        built[parentOf[index]].insert("children", children);
-    }
+    for (auto it = children.cbegin(); it != children.cend(); ++it)
+        built[it.key()].insert("children", it.value());
     QJsonArray objects;
-    for (int index = 0; index < built.size(); ++index)
-        if (parentOf[index] < 0) objects.append(built[index]);
+    for (const auto &object : built)
+        if (!object.isEmpty()) objects.append(object);
+    return objects;
+}
+
+bool hasPageFeedback(const Document &doc, bool includeRecognizedText) {
+    if (!doc.embeddedImages.isEmpty()) return true;
+    for (const auto &note : doc.notes)
+        if (!note.movementSource || !note.comment.trimmed().isEmpty()) return true;
+    if (doc.notes.isEmpty() && !doc.layout) return false;
+    // A reset movement or an OCR-only card may disappear from the exported projection.
+    return !feedbackObjects(doc, includeRecognizedText).isEmpty();
+}
+
+QJsonObject exportFeedback(const Document &doc, const FeedbackExportOptions &options) {
+    const auto objects = feedbackObjects(doc, options.includeRecognizedText);
     QJsonObject result{{"schemaVersion", FeedbackSchemaVersion},
                        {"tool", QJsonObject{{"name", "EditHere"}, {"version", EDITHERE_VERSION}}},
                        {"annotationSpace", "result"}, {"objects", objects}};
@@ -1169,10 +1187,11 @@ QJsonObject exportFeedback(const Document &doc, bool embed, bool /*compress*/, b
     options.includeRecognizedText = includeRecognizedText;
     return exportFeedback(doc, options);
 }
-static QByteArray feedbackJsonValue(const QJsonValue &value, bool indented, int depth) {
+static void appendFeedbackJson(QByteArray &json, const QJsonValue &value, bool indented, int depth) {
     if (!value.isObject() && !value.isArray()) {
         const auto encoded = QJsonDocument(QJsonArray{value}).toJson(QJsonDocument::Compact);
-        return encoded.mid(1, encoded.size() - 2);
+        json.append(encoded.constData() + 1, encoded.size() - 2);
+        return;
     }
     const bool object = value.isObject();
     const auto fields = value.toObject();
@@ -1189,22 +1208,24 @@ static QByteArray feedbackJsonValue(const QJsonValue &value, bool indented, int 
     }
     const auto array = value.toArray();
     const qsizetype count = object ? keys.size() : array.size();
-    QByteArray json = object ? "{" : "[";
+    json += object ? '{' : '[';
     for (qsizetype index = 0; index < count; ++index) {
         if (index) json += ',';
         if (indented) json += '\n' + QByteArray((depth + 1) * 4, ' ');
         if (object) {
-            json += feedbackJsonValue(keys[index], false, 0);
+            appendFeedbackJson(json, keys[index], false, 0);
             json += indented ? ": " : ":";
         }
-        json += feedbackJsonValue(object ? fields.value(keys[index]) : array[index], indented, depth + 1);
+        appendFeedbackJson(json, object ? fields.value(keys[index]) : array[index], indented, depth + 1);
     }
     if (indented && count) json += '\n' + QByteArray(depth * 4, ' ');
     json += object ? '}' : ']';
-    return json;
 }
 QByteArray formatFeedbackJson(const QJsonObject &feedback, bool indented) {
-    return feedbackJsonValue(feedback, indented, 0) + '\n';
+    QByteArray json;
+    appendFeedbackJson(json, feedback, indented, 0);
+    json += '\n';
+    return json;
 }
 QByteArray serializeFeedback(const Document &doc, const FeedbackExportOptions &options) {
     requireConfirmedNoteParents(doc);
@@ -1218,15 +1239,14 @@ QByteArray serializeFeedback(const Document &doc, bool embed, bool /*compress*/,
     options.includeRecognizedText = includeRecognizedText;
     return serializeFeedback(doc, options);
 }
-FeedbackBundle buildFeedbackBundle(const Document &doc, const FeedbackExportOptions &requested) {
+static QJsonObject prepareFeedback(const Document &doc, const FeedbackExportOptions &requested,
+                                   FeedbackBundle &bundle, bool omitEmptyPage) {
     requireConfirmedNoteParents(doc);
     auto options = requested;
     const bool includeResult = !requested.preview && !doc.embeddedImages.isEmpty() && options.mode != ImageExportMode::None;
     options.preview |= includeResult;
-    FeedbackBundle bundle;
     const auto feedback = exportFeedback(doc, options);
-    bundle.json = formatFeedbackJson(feedback);
-    validateProjectStorageSize(bundle.json.size());
+    if (omitEmptyPage && feedback["objects"].toArray().isEmpty()) return {};
     const auto image = feedback["image"].toObject();
     if (options.mode == ImageExportMode::File) {
         bundle.imageFile = image["file"].toString();
@@ -1239,7 +1259,24 @@ FeedbackBundle buildFeedbackBundle(const Document &doc, const FeedbackExportOpti
         bundle.previewFile = image["preview"].toString();
         bundle.files.insert(bundle.previewFile, png);
     }
+    return feedback;
+}
+FeedbackBundle buildFeedbackBundle(const Document &doc, const FeedbackExportOptions &requested) {
+    FeedbackBundle bundle;
+    bundle.json = formatFeedbackJson(prepareFeedback(doc, requested, bundle, false));
+    validateProjectStorageSize(bundle.json.size());
     return bundle;
+}
+QJsonObject appendFeedbackPage(const Document &doc, const FeedbackExportOptions &options, FeedbackBundle &output) {
+    FeedbackBundle page;
+    const auto feedback = prepareFeedback(doc, options, page, true);
+    if (feedback.isEmpty()) return {};
+    // The enclosing project writes its own JSON. Preserve the per-page byte limit
+    // (including the standalone newline) without reparsing the image data.
+    validateProjectStorageSize(QJsonDocument(feedback).toJson(QJsonDocument::Compact).size() + 1);
+    for (auto it = page.files.cbegin(); it != page.files.cend(); ++it)
+        output.files.insert(it.key(), it.value());
+    return feedback;
 }
 static QJsonObject documentObject(const Document &input, bool embed, bool current) {
     auto d = input;
@@ -1336,13 +1373,21 @@ void validateProjectStorageSize(qint64 jsonBytes, qint64 externalImageBytes) {
     if (externalImageBytes < 0 || externalImageBytes > MaxImageFileBytes)
         fail(tr("配套原图不能超过 48 MiB，请缩小图片后重试"));
 }
-QByteArray serializeDocument(const Document &doc, bool embed) {
+static QJsonDocument projectDocument(const Document &doc, bool embed) {
     // Reject an oversized embedded image before allocating its Base64 representation.
     qint64 imageBytes = 0;
     for (const auto &layer : doc.embeddedImages) imageBytes += ((qint64(layer.bytes.size()) + 2) / 3) * 4;
     if (embed) imageBytes += ((qint64(doc.png.size()) + 2) / 3) * 4;
     validateProjectStorageSize(imageBytes, embed ? 0 : doc.png.size());
-    auto bytes = QJsonDocument(documentObject(doc, embed, true)).toJson(QJsonDocument::Indented);
+    return QJsonDocument(documentObject(doc, embed, true));
+}
+QJsonObject embeddedProjectObject(const Document &doc) {
+    const auto project = projectDocument(doc, true);
+    validateProjectStorageSize(project.toJson(QJsonDocument::Indented).size());
+    return project.object();
+}
+QByteArray serializeDocument(const Document &doc, bool embed) {
+    auto bytes = projectDocument(doc, embed).toJson(QJsonDocument::Indented);
     validateProjectStorageSize(bytes.size());
     return bytes;
 }
@@ -1879,32 +1924,34 @@ Document loadFeedback(const QJsonObject &input, const QImage &original, const QB
     const auto feedback = feedbackForImport(input);
     feedbackFields(feedback);
     QImage image = original;
-    QByteArray embedded;
+    QByteArray png;
     if (feedback.contains("image")) {
         const auto value = feedback["image"];
         if (value.isString()) {
-            embedded = feedbackPng(value);
-            image = readFeedbackPng(embedded);
+            png = feedbackPng(value);
+            image = readFeedbackPng(png);
         } else {
             const auto info = feedbackImageInfo(value);
             if (info["mode"] == "embedded") {
                 const QByteArray encoded = embeddedFeedbackBytes(info["dataUrl"].toString(), info["mimeType"].toString());
                 image = decodeFeedbackBytes(encoded);
                 verifyFeedbackImage(info, encoded, image);
-                embedded = info["mimeType"] == "image/png" ? encoded : encodePng(image);
+                png = info["mimeType"] == "image/png" ? encoded : encodePng(image);
             } else {
                 if (image.isNull()) fail(tr("此反馈未内嵌原图，请同时提供对应原图"));
-                verifyFeedbackImage(info, originalBytes.isEmpty() ? encodePng(image) : originalBytes, image);
+                if (originalBytes.isEmpty()) png = encodePng(image);
+                verifyFeedbackImage(info, originalBytes.isEmpty() ? png : originalBytes, image);
             }
         }
-        if (!original.isNull() && image.convertToFormat(QImage::Format_ARGB32) != original.convertToFormat(QImage::Format_ARGB32))
+        if (!original.isNull() && image.cacheKey() != original.cacheKey() &&
+            image.convertToFormat(QImage::Format_ARGB32) != original.convertToFormat(QImage::Format_ARGB32))
             fail(tr("内嵌原图与提供的图片不一致"));
     }
-    auto doc = fromImage(image, "file", tr("设计反馈"));
+    auto doc = documentForImage(image, "file", tr("设计反馈"));
     doc.capture = feedback.contains("capture") ? feedback["capture"].toObject() : QJsonObject{};
     if (!doc.capture.isEmpty()) { doc.source = doc.capture["source"].toString(); doc.createdAt = doc.capture["capturedAt"].toString(); }
-    if (!embedded.isEmpty()) doc.png = embedded;
-    else if (!originalBytes.isEmpty() && originalBytes.startsWith(QByteArray::fromHex("89504e470d0a1a0a"))) doc.png = originalBytes;
+    if (png.isEmpty() && originalBytes.startsWith(QByteArray::fromHex("89504e470d0a1a0a"))) png = originalBytes;
+    doc.png = png.isEmpty() ? encodePng(originalBytes.isEmpty() ? doc.image : image) : std::move(png);
     if (feedback.contains("objects")) {
         // Object-oriented format. Each entry describes a source region (or a null
         // source for global feedback) together with its movements and text notes.
@@ -2206,9 +2253,7 @@ Document loadFeedbackFile(const QJsonObject &feedback, const QString &jsonPath, 
     if (!file.open(QIODevice::ReadOnly) || file.size() <= 0 || file.size() > MaxImageFileBytes) fail(tr("无法读取反馈原图，图片最多 48 MiB"));
     const QByteArray original = file.readAll();
     const QImage image = decodeFeedbackBytes(original);
-    const QByteArray normalized = feedbackImageMime(original) == "image/png" ? original : encodePng(image);
     auto document = loadFeedback(feedback, image, original);
-    document.png = normalized;
     document.imageFile = QFileInfo(filename).completeBaseName() + ".png";
     return document;
 }
@@ -2474,7 +2519,7 @@ Document loadDocumentObject(QJsonObject root, const QString &path) {
     QImage image = pngReader.read();
     if (image.size() != QSize(w, h))
         fail(tr("原图尺寸与项目不一致"));
-    Document d = fromImage(image, c["source"].toString(), c["title"].toString());
+    Document d = documentForImage(image, c["source"].toString(), c["title"].toString());
     if (withEmbeddedImages) d.embeddedImages = readEmbeddedImages(root.value("embeddedImages"), image.size());
     d.favorite = current && root["favorite"].toBool();
     d.png = png;

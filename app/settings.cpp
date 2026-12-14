@@ -356,6 +356,7 @@ AppSettings loadSettings(const QString &filePath) {
     const auto updateSource = source.value("updates/source", "auto").toString();
     if (QStringList{"auto", "atomgit", "github", "gitee"}.contains(updateSource))
         result.updateSource = updateSource;
+    result.aiAnalysisEnabled = boolean("labs/aiAnalysis", false);
     const auto selectedProvider = source.value("ai/provider", "openai").toString();
     if (validAiProviderId(selectedProvider)) result.aiProviderId = selectedProvider;
     const auto customPrompt = source.value("ai/systemPrompt").toString();
@@ -493,6 +494,7 @@ bool saveSettings(const AppSettings &settings, QString *error, const QString &fi
     target.setValue("skills/autoSync", settings.autoSyncSkills);
     target.setValue("skills/showInstalledOnly", settings.showInstalledSkillsOnly);
     target.setValue("updates/source", settings.updateSource);
+    target.setValue("labs/aiAnalysis", settings.aiAnalysisEnabled);
     target.setValue("ai/provider", settings.aiProviderId);
     target.setValue("ai/systemPrompt", settings.aiSystemPrompt);
     target.remove("ai/providers");

@@ -86,6 +86,7 @@ async function agentFlow() {
     await page.locator('#gx').fill(String(before.gx+30));await page.locator('#gy').fill(String(before.gy+10));await page.locator('#apply-geometry').click();
     const empty=await page.locator('.note-card.movement-empty').getAttribute('data-note');assert(empty);
     await page.locator(`[data-edit="${empty}"]`).click();await note(page,'链路测试：位移箭头文字与原生 movement 一起返回');
+    await page.locator('#explode').click(); // Ordinary child note on the moved result.
     await page.locator('[data-mode="rect"]').click();
     const childStart=await at(page,before.gx+30+before.gw*.2,before.gy+10+before.gh*.2),childEnd=await at(page,before.gx+30+before.gw*.6,before.gy+10+before.gh*.6);
     await page.mouse.move(childStart.x,childStart.y);await page.mouse.down();await page.mouse.move(childEnd.x,childEnd.y,{steps:8});await page.mouse.up();await note(page,'链路测试：移动组件内的子批注返回 AI');

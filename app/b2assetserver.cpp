@@ -242,8 +242,9 @@ void B2AssetServer::sendResponse(QTcpSocket *socket, int status, const QByteArra
     resp.append(QByteArray::number(body.size()));
     resp.append("\r\nCache-Control: no-store");
     resp.append("\r\nConnection: close\r\n\r\n");
-    if (!headOnly && !body.isEmpty()) resp.append(body);
+    // Keep large PNGs out of the temporary HTTP header buffer.
     socket->write(resp);
+    if (!headOnly && !body.isEmpty()) socket->write(body);
     socket->flush();
     socket->disconnectFromHost();
 }
