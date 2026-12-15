@@ -12,7 +12,9 @@ export function hasBlockTransform(source: PixelRect, dest: PixelRect): boolean {
 export const isBlockTransformed = (block: ExplodeBlock) => hasBlockTransform(block.source, block.dest);
 
 export function resolveAnnotationRect(note: AnnotationItem, blocks: ExplodeBlock[], preview?: PixelRect) {
-  return preview ?? blocks.find((block) => block.id === note.blockId)?.dest ?? note.movement?.rect ?? note.rect;
+  if (preview) return preview;
+  if (!note.blockId) return note.movement?.rect ?? note.rect;
+  return blocks.find((block) => block.id === note.blockId)?.dest ?? note.movement?.rect ?? note.rect;
 }
 
 export function rectArea(rect: PixelRect) {
@@ -25,14 +27,30 @@ export function mapRectBetween(rect: PixelRect, from: PixelRect, to: PixelRect):
   return { x1: x(rect.x1), y1: y(rect.y1), x2: x(rect.x2), y2: y(rect.y2) };
 }
 
+export function containsRect(outer: PixelRect, inner: PixelRect) {
+  return inner.x1 >= outer.x1 && inner.y1 >= outer.y1 && inner.x2 <= outer.x2 && inner.y2 <= outer.y2;
+}
+
+// A fresh cut is drawn in result coordinates. Resolve its original pixels only
+// when it starts moving, so drawing a guide alone never exports a movement.
+export function sliceSource(block: ExplodeBlock, blocks: ExplodeBlock[]) {
+  if (!block.manual || isBlockTransformed(block)) return block.source;
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const parent = blocks[i];
+    if (isBlockTransformed(parent) && containsRect(parent.dest, block.dest)) {
+      return mapRectBetween(block.dest, parent.dest, parent.source);
+    }
+  }
+  return block.source;
+}
+
 export function smartSelectionBlocks(blocks: ExplodeBlock[]) {
   const moved = blocks.filter(isBlockTransformed).sort((a, b) => rectArea(a.source) - rectArea(b.source));
   if (moved.length === 0) return blocks;
   return blocks.map((block) => {
     if (isBlockTransformed(block)) return block;
     const rect = block.source;
-    const owner = moved.find(({ source }) => rect.x1 >= source.x1 && rect.y1 >= source.y1 &&
-      rect.x2 <= source.x2 && rect.y2 <= source.y2);
+    const owner = moved.find(({ source }) => containsRect(source, rect));
     return owner ? { ...block, dest: mapRectBetween(rect, owner.source, owner.dest) } : block;
   });
 }

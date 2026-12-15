@@ -1,6 +1,7 @@
-import { isBlockTransformed, resolveAnnotationRect } from './workspaceGeometry';
+import { containsRect, isBlockTransformed, mapRectBetween, rectArea, resolveAnnotationRect } from './workspaceGeometry';
 import embeddedImages from '../../../shared/embedded-images.mjs';
-import type { BrushStroke, ExplodeBlock, GalleryPage, GroupNote, MosaicRegion, PixelPoint, PixelRect } from '../bridge/types';
+import type { Translate } from '../i18n';
+import type { BrushStroke, ExplodeBlock, GalleryPage, GroupNote, MosaicRegion, PixelRect } from '../bridge/types';
 
 type Bitmap = HTMLImageElement | HTMLCanvasElement;
 
@@ -20,10 +21,7 @@ export async function loadBitmapForPage(
   page: GalleryPage,
   mediaContainer?: HTMLElement | null
 ): Promise<HTMLImageElement | null> {
-  if (page.imageUrl) {
-    const img = await loadImageElement(page.imageUrl);
-    if (img) return img;
-  }
+  if (page.imageUrl) return loadImageElement(page.imageUrl);
 
   const svg = mediaContainer?.querySelector('svg.artboard-svg') as SVGSVGElement | null;
   if (!svg) return null;
@@ -141,12 +139,11 @@ export function cropPageBitmap(
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
-  if (ctx) {
-    ctx.drawImage(sourceImg, sx, sy, sw, sh, 0, 0, width, height);
-  }
+  if (!ctx) return { dataUrl: '', pngBase64: '', width, height };
+  ctx.drawImage(sourceImg, sx, sy, sw, sh, 0, 0, width, height);
   const dataUrl = canvas.toDataURL('image/png');
   const pngBase64 = dataUrl.split(',')[1] ?? '';
-  return { dataUrl, pngBase64, width, height };
+  return { dataUrl: pngBase64 ? dataUrl : '', pngBase64, width, height };
 }
 
 function drawBadgeCircle(
@@ -198,12 +195,32 @@ function clipToRects(ctx: CanvasRenderingContext2D, rects?: PixelRect[]) {
 export function createRedactedSource(
   bitmap: Bitmap, width: number, height: number, mosaics: MosaicRegion[], strokes: BrushStroke[],
 ) {
-  const canvas = makeCanvas(width, height);
+  return paintRedactedSource(makeCanvas(width, height), bitmap, mosaics, strokes);
+}
+
+export function paintRedactedSource(
+  canvas: HTMLCanvasElement, bitmap: Bitmap, mosaics: MosaicRegion[], strokes: BrushStroke[],
+) {
+  const { width, height } = canvas;
   const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, width, height);
   ctx.drawImage(bitmap, 0, 0, width, height);
   drawMosaicsOnContext(ctx, bitmap, mosaics, width, height);
   drawBrushStrokesOnContext(ctx, strokes, width, height);
   return canvas;
+}
+
+// A detached child owns its pixels. Do not paint a second copy in the parent
+// or bake edits from the exposed background into that child's source.
+function clipDetachedSlices(ctx: CanvasRenderingContext2D, parent: ExplodeBlock, blocks: ExplodeBlock[]) {
+  for (const child of blocks) {
+    if (child === parent || !containsRect(parent.source, child.source) ||
+        rectArea(child.source) >= rectArea(parent.source)) continue;
+    ctx.beginPath();
+    traceRect(ctx, parent.dest);
+    traceRect(ctx, mapRectBetween(child.source, parent.source, parent.dest));
+    ctx.clip('evenodd');
+  }
 }
 
 let cavityTile: HTMLCanvasElement | undefined;
@@ -244,10 +261,14 @@ export function paintExplodedComposite(
     ctx.strokeRect(x + 0.5, y + 0.5, cw - 1, ch - 1);
     ctx.restore();
   }
-  for (const { source: src, dest } of blocks) {
+  for (const block of blocks) {
+    const { source: src, dest } = block;
     if (!affected(dest)) continue;
+    ctx.save();
+    clipDetachedSlices(ctx, block, blocks);
     ctx.drawImage(source, src.x1, src.y1, src.x2 - src.x1, src.y2 - src.y1,
       dest.x1, dest.y1, dest.x2 - dest.x1, dest.y2 - dest.y1);
+    ctx.restore();
   }
   ctx.restore();
 }
@@ -291,9 +312,11 @@ export async function composePageToPng(
   const bitmaps = await Promise.all(images.map(embeddedImages.bitmap));
   const { width: w, height: h } = page;
   const { composite, blocks: transformedBlocks, postMosaics, postStrokes } = composePageLayers(page, sourceImg);
-  const canvas = makeCanvas(w, h);
+  // Only a post-move mosaic needs a separate canvas to sample unmodified pixels.
+  const canvas = postMosaics.length ? makeCanvas(w, h) : composite;
   const ctx = canvas.getContext('2d')!;
-  paintResult(canvas, composite, postMosaics, postStrokes);
+  if (postMosaics.length) paintResult(canvas, composite, postMosaics, postStrokes);
+  else drawBrushStrokesOnContext(ctx, postStrokes, w, h);
   images.forEach((image, index) => embeddedImages.draw(ctx, image, bitmaps[index]));
 
   if (includeAnnotations) {
@@ -333,9 +356,6 @@ export async function composePageToPng(
       ctx.stroke();
       ctx.restore();
     }
-  }
-
-  if (includeAnnotations) {
     for (const note of page.annotations) {
       const image = images.find((layer) => layer.id === note.embeddedImageId);
       if (image) {
@@ -371,22 +391,6 @@ export async function composePageToPng(
   const dataUrl = canvas.toDataURL('image/png');
   const pngBase64 = dataUrl.split(',')[1] ?? '';
   return { dataUrl, pngBase64 };
-}
-
-export function strokeToSvgPath(points: PixelPoint[]): string {
-  if (points.length === 0) return '';
-  if (points.length === 1) {
-    return `M ${points[0].x} ${points[0].y} L ${points[0].x + 0.1} ${points[0].y + 0.1}`;
-  }
-  let d = `M ${points[0].x} ${points[0].y}`;
-  for (let i = 1; i < points.length - 1; i++) {
-    const midX = (points[i].x + points[i + 1].x) / 2;
-    const midY = (points[i].y + points[i + 1].y) / 2;
-    d += ` Q ${points[i].x} ${points[i].y} ${midX} ${midY}`;
-  }
-  const last = points[points.length - 1];
-  d += ` L ${last.x} ${last.y}`;
-  return d;
 }
 
 export function drawBrushStrokesOnContext(
@@ -462,7 +466,8 @@ function composeSourceForProject(page: GalleryPage, bitmap: Bitmap): string {
       ctx.scale((src.x2 - src.x1) / (dest.x2 - dest.x1), (src.y2 - src.y1) / (dest.y2 - dest.y1));
       ctx.translate(-dest.x1, -dest.y1);
       clipToRects(ctx, [dest]);
-      for (const above of topFirst.slice(0, index)) clipOutside(above.dest);
+      clipDetachedSlices(ctx, topFirst[index], blocks);
+      for (let i = 0; i < index; i++) clipOutside(topFirst[i].dest);
       ctx.drawImage(overlay, 0, 0);
       ctx.restore();
     }
@@ -471,24 +476,28 @@ function composeSourceForProject(page: GalleryPage, bitmap: Bitmap): string {
 }
 
 export async function attachRedactedPagesToPayload(
-  pages: GalleryPage[],
-  groupNotes: GroupNote[],
-  mediaContainer?: HTMLElement | null
-): Promise<{
-  pages: Array<GalleryPage & { redactedPngBase64?: string }>;
-  groupNotes: GroupNote[];
-}> {
-  const serializedPages = await Promise.all(
-    pages.map(async (page) => {
-      const hasEdits =
-        (page.mosaics?.length ?? 0) > 0 || (page.brushStrokes?.length ?? 0) > 0;
-      if (!hasEdits) return page;
-      const bmp = await loadBitmapForPage(page, mediaContainer);
-      if (!bmp) return page;
-      const pngBase64 = composeSourceForProject(page, bmp);
-      return pngBase64 ? { ...page, redactedPngBase64: pngBase64 } : page;
-    })
-  );
+  pages: GalleryPage[], groupNotes: GroupNote[], t: Translate, mediaContainer?: HTMLElement | null,
+) {
+  const serializedPages: Array<GalleryPage & { redactedPngBase64?: string }> = [];
+  // Process one bitmap at a time. A gallery can contain 128 million pixels.
+  for (const page of pages) {
+    const edited = page.mosaics?.length || page.brushStrokes?.length;
+    // The host already has the source. Never echo a cropped data URL or unused detection guides.
+    const snapshot = { ...page, blocks: page.blocks.filter(isBlockTransformed),
+      imageUrl: !edited && !page.imageUrl?.startsWith('data:') ? page.imageUrl : undefined };
+    if (!edited) {
+      serializedPages.push(snapshot);
+      continue;
+    }
+    try {
+      const bitmap = await loadBitmapForPage(page, mediaContainer);
+      const redactedPngBase64 = bitmap && composeSourceForProject(page, bitmap);
+      if (!redactedPngBase64) throw new Error('Empty image');
+      serializedPages.push({ ...snapshot, redactedPngBase64 });
+    } catch (cause) {
+      throw new Error(t('workspace.couldNotApplyImageEdits', { page: page.name }), { cause });
+    }
+  }
   return { pages: serializedPages, groupNotes };
 }
 

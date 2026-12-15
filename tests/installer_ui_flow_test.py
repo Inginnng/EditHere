@@ -19,6 +19,8 @@ import time
 import unittest
 import uuid
 
+from installer_receipt import read_receipt
+
 if sys.platform == "win32":
     import winreg
 
@@ -251,7 +253,7 @@ class InstallerUIFlowTests(unittest.TestCase):
                     self.desktop.message(child["handle"], 0x00F1, 0)  # BM_SETCHECK / BST_UNCHECKED
         self.next(snapshot)
         self.assertEqual(self.desktop.kernel.WaitForSingleObject(self.desktop.process, 10000), 0)
-        receipt = json.loads(self.receipt_file.read_text(encoding="utf-8-sig"))
+        receipt = read_receipt(self.receipt_file)
         self.assertEqual(receipt["status"], "committed")
         return receipt
 
@@ -336,7 +338,7 @@ class InstallerUIFlowTests(unittest.TestCase):
         else:
             self.fail("Automatic update never displayed its real progress page")
         self.assertEqual(self.desktop.kernel.WaitForSingleObject(self.desktop.process, 45000), 0)
-        receipt = json.loads(self.receipt_file.read_text(encoding="utf-8-sig"))
+        receipt = read_receipt(self.receipt_file)
         self.assertEqual(receipt["status"], "committed")
         self.assertEqual(Path(receipt["target"]), target)
         self.assertEqual(receipt["version"], "0.9.9")

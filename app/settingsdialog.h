@@ -73,7 +73,7 @@ class SettingsDialog final : public QDialog {
     bool regionOcrEnabled_ = true;
     QLineEdit *feedbackDir_;
     QTabWidget *tabs_ = nullptr;
-    QWidget *sidebar_ = nullptr, *navigation_ = nullptr, *footer_ = nullptr, *pageHeader_ = nullptr;
+    QWidget *sidebar_ = nullptr, *navigation_ = nullptr, *footer_ = nullptr;
     QLabel *sidebarBrand_ = nullptr, *sidebarTitle_ = nullptr, *sidebarVersion_ = nullptr, *pageTitle_ = nullptr;
     QVector<QPushButton *> navigationButtons_;
     bool compactNavigation_ = false, saving_ = false, updatingAppearance_ = false;
@@ -92,6 +92,7 @@ class SettingsDialog final : public QDialog {
     QMap<QString, QCheckBox *> toolbarActions_;
     std::function<QString(const AppSettings &)> apply_;
     CaptureStyle captureStyle_;
+    QCheckBox *aiAnalysisEnabled_ = nullptr;
     class AiSettingsPage *aiPage_ = nullptr;
 };
 } // namespace h2d

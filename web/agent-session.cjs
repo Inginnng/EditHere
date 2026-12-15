@@ -189,7 +189,7 @@ function validateDraft(value, session) {
   if (layout !== null) {
     allowedKeys(layout, ['width','height','pieces','groups','movements'], 'draft layout');
     for (const piece of layout.pieces || []) allowedKeys(piece, ['id','source','to'], 'draft piece');
-    for (const group of layout.groups || []) allowedKeys(group, ['id','label','pieces','originalBounds'], 'draft group');
+    for (const group of layout.groups || []) allowedKeys(group, ['id','label','pieces','originalBounds','automatic'], 'draft group');
     for (const movement of layout.movements || []) allowedKeys(movement, ['groupId','source','destination','sources'], 'draft movement');
     try { layoutFormat.validate(layout, width, height); } catch (error) { fail('Invalid draft layout: ' + error.message); }
   }

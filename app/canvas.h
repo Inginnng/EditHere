@@ -6,6 +6,10 @@ class QLabel;
 class QTimer;
 class QPainter;
 namespace h2d {
+// Shared by the annotation canvas and the component editor.
+bool backgroundBounds(QRectF bounds, QSize canvas);
+void paintMovement(QPainter &p, const MovementMarker &movement, double zoom, bool hovered, double phase);
+int movementAt(const QVector<MovementMarker> &movements, QPointF screen, double zoom, QSize viewport);
 class Canvas final : public QWidget {
     Q_OBJECT
   public:
@@ -92,9 +96,12 @@ class Canvas final : public QWidget {
     std::optional<Candidate> pending_;
     bool layoutPreview_ = false;
     QImage layoutImage_;
+    QVector<LayoutPiece> renderedPieces_;
+    qint64 layoutSourceKey_ = 0;
     QImage displayImage_;
     qint64 displaySourceKey_ = 0;
     QVector<Candidate> displayCandidates_;
+    QVector<QRect> manualOutlines_;
     QVector<MovementMarker> movements_;
     bool annotationsVisible_ = true;
     QString hoveredNote_;

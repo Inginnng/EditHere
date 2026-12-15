@@ -1,6 +1,6 @@
 export type BridgeMode = 'desktop-webview' | 'web-agent' | 'mcp-app' | 'preview-shell';
 export type ViewId = 'workspace' | 'analysis' | 'settings';
-export type SettingsTabId = 'general' | 'shortcuts' | 'capture' | 'providers' | 'diagnostics';
+export type SettingsTabId = 'general' | 'shortcuts' | 'capture' | 'labs' | 'diagnostics';
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type LanguageCode = 'system' | 'zh_CN' | 'zh_TW' | 'en';
 export type OcrLanguageCode = 'system' | 'zh_CN' | 'en';
@@ -103,6 +103,8 @@ export interface GalleryPage {
   isVideo?: boolean;
   favorite?: boolean;
   blocks: ExplodeBlock[];
+  // An empty list is authoritative after detection or dismissing the last suggestion.
+  blocksDetected?: boolean;
   annotations: AnnotationItem[];
   mosaics?: MosaicRegion[];
   brushStrokes?: BrushStroke[];
@@ -162,6 +164,7 @@ export interface GeneralPreferences {
   launchAtLoginNotice: string;
   fitImageOnOpen: boolean;
   confirmBeforeDiscard: boolean;
+  aiAnalysisEnabled: boolean;
   defaultTool: number;
   traySingleClick: string;
   trayDoubleClick: string;

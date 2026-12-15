@@ -301,9 +301,24 @@ class SettingsTests : public QObject {
     }
     void aiSettingsEntryKeepsDefaultsAndCredentialsRejectUnsafeIdentifiers() {
         auto defaults = defaultSettings();
-        SettingsDialog dialog(defaults);
+        FakeAiCredentials store;
+        SettingsDialog dialog(defaults, nullptr, &store);
         QVERIFY(dialog.settings() == defaults);
         dialog.showAi();
+        dialog.show();
+        auto *toggle = dialog.findChild<QCheckBox *>("aiAnalysisEnabled");
+        auto *providers = dialog.findChild<AiSettingsPage *>();
+        auto *toolbar = dialog.findChild<QCheckBox *>("toolbar_generateInstructions");
+        QVERIFY(toggle && providers && toolbar);
+        QVERIFY(!toggle->isChecked() && providers->isHidden() && toolbar->isHidden());
+        QCOMPARE(store.loads, 0);
+        toggle->click();
+        QVERIFY(dialog.settings().aiAnalysisEnabled);
+        QVERIFY(providers->isVisible() && !toolbar->isHidden());
+        QTRY_COMPARE(store.loads, 1);
+        toggle->click();
+        QVERIFY(dialog.settings() == defaults);
+        QVERIFY(providers->isHidden() && toolbar->isHidden());
         auto *tabs = dialog.findChild<QTabWidget *>("settingsTabs");
         QVERIFY(tabs);
         QCOMPARE(tabs->currentWidget()->objectName(), QString("settingsAiPage"));
@@ -323,7 +338,9 @@ class SettingsTests : public QObject {
 #endif
         FakeAiCredentials credentials;
         credentials.keys["openai"] = "old-openai-key";
-        SettingsDialog dialog(defaultSettings(), nullptr, &credentials);
+        auto settings = defaultSettings();
+        settings.aiAnalysisEnabled = true;
+        SettingsDialog dialog(settings, nullptr, &credentials);
         dialog.showAi(); dialog.show();
         auto *provider = dialog.findChild<QComboBox *>("aiProvider");
         auto *key = dialog.findChild<QLineEdit *>("aiApiKey");
@@ -362,7 +379,9 @@ class SettingsTests : public QObject {
     }
     void failedUnifiedCredentialSaveKeepsWindowOpenAndCanRetry() {
         FakeAiCredentials credentials;
-        SettingsDialog dialog(defaultSettings(), nullptr, &credentials);
+        auto settings = defaultSettings();
+        settings.aiAnalysisEnabled = true;
+        SettingsDialog dialog(settings, nullptr, &credentials);
         dialog.showAi(); dialog.show();
         auto *key = dialog.findChild<QLineEdit *>("aiApiKey");
         auto *save = dialog.findChild<QPushButton *>("settingsSave");
@@ -473,6 +492,7 @@ class SettingsTests : public QObject {
         QVERIFY(installLanguage(LanguageMode::SimplifiedChinese));
         auto settings = defaultSettings();
         settings.language = LanguageMode::SimplifiedChinese;
+        settings.aiAnalysisEnabled = true;
         FakeAiCredentials credentials;
         credentials.keys["openai"] = "saved-key-for-test";
         const auto noVerticalOverlap = [](const QList<QWidget *> &widgets) {

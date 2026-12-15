@@ -86,6 +86,8 @@ Your notes are never drawn into the image: markers can be hidden at any time, so
 
 One drag beats a paragraph. **Explode** splits the picture into rectangular parts you can move and resize on their own — **drag them, scale them proportionally, or type exact coordinates**, and `Ctrl`-click to move a group together.
 
+With Explode on, choose **Box Annotation** (R) and draw anywhere, including inside a detected box. Release to select the slice, then drag to move it. Automatic detection skips boxes larger than 60% of the image. Select an unwanted suggestion and click **Dismiss detected box** or press Delete to remove the outline and keep the pixels. Reset a moved component first.
+
 Every move or resize becomes a note recording the region **before and after**; the old spot is left empty (shown as a transparency checkerboard), and your AI decides whether to fill the background or reflow the layout. A hundred times more precise than “move it left a bit”.
 
 <p align="center"><img src="assets/readme/explode-en.gif" width="860" alt="Explode: split the picture into parts, move the Export button and enlarge a card"></p>
@@ -104,7 +106,7 @@ EditHere provides structured feedback, with an optional API feature that turns a
 
 - **Manually:** copy JSON text, JSON and its companion image, or an annotated image and paste it into any AI.
 - **Automatically:** with the [`edithere` skill](skills/edithere/SKILL.md) and `edithere-cli` from this repository, the AI runs `edithere-cli annotate`, EditHere opens the picture, and the moment you click **“Finish and return to AI”** the AI receives your feedback and carries on. Cancelling or timing out never turns unsubmitted edits into change requests.
-- **Plain text (0.13.0):** choose a provider and save your own key under **Settings → AI API**, then use **AI interpretation** in the editor toolbar. A separate API request interprets the screenshots and annotations; review the result and copy only text to the target agent, reducing image context in that conversation. See [Generate instructions](docs/AI-INSTRUCTIONS.en.md).
+- **Plain text (0.13.0):** enable **AI Analysis** in **Settings → Labs**, choose a provider and save your own key. AI Analysis is off by default. A separate API request interprets the screenshots and annotations; review the result and copy only text to the target agent, reducing image context in that conversation. See [Generate instructions](docs/AI-INSTRUCTIONS.en.md).
 
 File handoff defaults to JSON with a companion original; **Embed original image in JSON** enables one-file handoff. **Copy JSON content** omits image bytes by default and the vertical **⋯** menu inside the button remembers a separate choice. New readers accept older feedback and projects; older apps are not guaranteed to read v4.
 

@@ -125,6 +125,7 @@ void retainImageFailure(std::exception_ptr &failure, std::exception_ptr candidat
 Document fromImage(const QImage &image, const QString &source, const QString &title, bool opaque = false);
 Document loadDocument(const QString &path);
 Document loadDocumentObject(QJsonObject root, const QString &path);
+bool hasPageFeedback(const Document &doc, bool includeRecognizedText);
 QJsonObject exportFeedback(const Document &doc, const FeedbackExportOptions &options = {});
 // The legacy compress argument is ignored; originals always remain lossless.
 QJsonObject exportFeedback(const Document &doc, bool embed, bool compress = false, bool includeRecognizedText = true);
@@ -147,6 +148,7 @@ QByteArray formatFeedbackJson(const QJsonObject &feedback, bool indented = false
 QByteArray serializeFeedback(const Document &doc, const FeedbackExportOptions &options = {});
 QByteArray serializeFeedback(const Document &doc, bool embed, bool compress = false, bool includeRecognizedText = true);
 FeedbackBundle buildFeedbackBundle(const Document &doc, const FeedbackExportOptions &options = {});
+QJsonObject appendFeedbackPage(const Document &doc, const FeedbackExportOptions &options, FeedbackBundle &output);
 int movementAnnotationIndex(const Note &note, const LayoutState &layout);
 QVector<MovementMarker> movementMarkers(const LayoutState &layout, const QVector<Note> &notes);
 QLineF movementMarkerLine(const MovementMarker &marker);
@@ -158,6 +160,7 @@ Document loadFeedback(const QJsonObject &feedback, const QImage &original, const
 Document loadFeedbackFile(const QJsonObject &feedback, const QString &jsonPath, const QString &legacyImageName = {});
 QJsonObject exportDocument(const Document &doc, bool embed = false);
 void validateProjectStorageSize(qint64 jsonBytes, qint64 externalImageBytes = 0);
+QJsonObject embeddedProjectObject(const Document &doc);
 QByteArray serializeDocument(const Document &doc, bool embed = false);
 struct ValidationIssue {
     QString scope, reason, field, expected;

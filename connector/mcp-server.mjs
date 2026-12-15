@@ -1157,11 +1157,10 @@ function startAnnotationContent(p, capture) {
     return { content: [{ type: 'text', text: started.error }], isError: true };
   }
   const s = started.session;
-  const action = capture?.source === 'interactive' ? '先框选区域或窗口并选择「批注」，再完成批注或调整' : '完成批注或调整';
   return {
     content: [{
       type: 'text',
-      text: `${capture ? '截屏标注会话' : '标注会话'}已发起。\n会话 ID: ${s.id}\n请让用户在 EditHere 中${action}，点击顶部"完成并返回 AI"，然后用 edithere_annotate_poll 带上 sessionId="${s.id}" 查询结果。等待期间可以处理其他独立任务，不要重复发起标注。\n反馈文件: ${s.outputPath}\n等待上限: ${s.timeoutSeconds} 秒`,
+      text: `${capture ? '截屏标注会话' : '标注会话'}已发起。\n会话 ID: ${s.id}\n请让用户在 EditHere 中完成批注或调整，点击顶部"完成并返回 AI"，然后用 edithere_annotate_poll 带上 sessionId="${s.id}" 查询结果。等待期间可以处理其他独立任务，不要重复发起标注。\n反馈文件: ${s.outputPath}\n等待上限: ${s.timeoutSeconds} 秒`,
     }],
     isError: false,
   };
@@ -1258,7 +1257,7 @@ function feedbackImageCliArgs(p) {
 }
 
 const CAPTURE_TARGET_PROPERTIES = {
-  source: { type: 'string', enum: ['interactive', 'screen', 'window'], description: '交互框选、整屏抓拍或窗口抓拍；有 window 或 windowId 时默认 window，否则默认 interactive' },
+  source: { type: 'string', enum: ['interactive', 'screen', 'window'], description: '有 window 或 windowId 时默认抓拍指定窗口，否则默认以 interactive 自动截取鼠标所在屏幕并打开批注界面' },
   window: { type: 'string', description: '按标题或进程名不区分大小写匹配目标窗口' },
   windowId: { type: 'string', description: '指定窗口句柄/ID（与 window 互斥）' },
 };
@@ -1272,7 +1271,7 @@ const TOOLS = [
   },
   {
     name: 'edithere_open',
-    description: '让 EditHere 打开图片、视频或 .edithere 项目（含视频项目）。仅用于打开查看，不提供「完成并返回 AI」。需要收取批注时优先用 edithere_annotate_start；无现成图片时可省略 imagePath，直接交互截图并开启 AI 会话。',
+    description: '让 EditHere 打开图片、视频或 .edithere 项目（含视频项目）。仅用于打开查看，不提供「完成并返回 AI」。需要收取批注时优先用 edithere_annotate_start；无现成图片时可省略 imagePath，自动截取鼠标所在屏幕并打开批注界面。',
     inputSchema: {
       type: 'object',
       required: ['imagePath'],
@@ -1285,12 +1284,12 @@ const TOOLS = [
   },
   {
     name: 'edithere_capture',
-    description: '无参数或 source="interactive" 时，默认让用户框选窗口或区域并进入带「完成并返回 AI」的标注会话，立即返回 sessionId 供 edithere_annotate_poll 查询。交互截图仅在显式传 annotate=false 时不创建会话。source="screen" 或 "window" 默认后台保存无损 PNG，传 annotate=true 可直接开启标注会话。',
+    description: '无参数或 source="interactive" 时，自动截取鼠标所在屏幕，直接打开批注界面并返回 sessionId 供 edithere_annotate_poll 查询。此时显式传 annotate=false 可打开普通手动截图遮罩。source="screen" 或 "window" 默认后台保存无损 PNG，传 annotate=true 可直接开启标注会话。',
     inputSchema: {
       type: 'object',
       properties: {
         ...CAPTURE_TARGET_PROPERTIES,
-        annotate: { type: 'boolean', description: '交互框选默认 true，后台抓拍默认 false。开启后返回 sessionId，使用 edithere_annotate_poll 查询反馈' },
+        annotate: { type: 'boolean', description: 'interactive 默认 true，screen 和 window 默认 false。开启后返回 sessionId，使用 edithere_annotate_poll 查询反馈' },
         timeoutSeconds: { type: 'number', description: 'annotate=true 时等待用户提交的最长秒数，1–86400，默认 1800' },
         pageContext: PAGE_CONTEXT_PROPERTY,
         ...FEEDBACK_IMAGE_PROPERTIES,
@@ -1307,7 +1306,7 @@ const TOOLS = [
   },
   {
     name: 'edithere_annotate',
-    description: `发起 EditHere 标注会话，等待用户点击「完成并返回 AI」后返回结构化反馈（批注文字、坐标、布局变化，视频还包括帧时间戳）。提供 imagePath 可打开已有媒体或项目；省略时默认交互截图，也可指定屏幕或窗口。此调用会阻塞直到提交、取消或超时（默认 1800 秒）。优先用非阻塞的 edithere_annotate_start。已有会话时会返回 busy（退出码 4）。取消或超时不算收到反馈，不要重试覆盖。${FEEDBACK_NOTE}`,
+    description: `发起 EditHere 标注会话，等待用户点击「完成并返回 AI」后返回结构化反馈（批注文字、坐标、布局变化，视频还包括帧时间戳）。提供 imagePath 可打开已有媒体或项目；省略时默认自动截取鼠标所在屏幕，也可指定屏幕或窗口。此调用会阻塞直到提交、取消或超时（默认 1800 秒）。优先用非阻塞的 edithere_annotate_start。已有会话时会返回 busy（退出码 4）。取消或超时不算收到反馈，不要重试覆盖。${FEEDBACK_NOTE}`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -1324,7 +1323,7 @@ const TOOLS = [
   },
   {
     name: 'edithere_annotate_start',
-    description: `需要收取批注时优先使用。无参数时让用户交互选取任意窗口或屏幕区域并进入带「完成并返回 AI」的会话；也可指定截图目标，或用 imagePath 打开已有图片、视频或 .edithere 项目。立即返回会话 ID，用户提交后用 edithere_annotate_poll 带同一 sessionId 查询结果。视频先暂停到目标画面再批注。同一时刻只支持一个标注会话。取消或超时不算收到反馈，不要重试覆盖。${FEEDBACK_NOTE}`,
+    description: `需要收取批注时优先使用。无参数时自动截取鼠标所在屏幕，直接进入带「完成并返回 AI」的会话。也可指定截图目标，或用 imagePath 打开已有图片、视频或 .edithere 项目。立即返回会话 ID，用户提交后用 edithere_annotate_poll 带同一 sessionId 查询结果。视频先暂停到目标画面再批注。同一时刻只支持一个标注会话。取消或超时不算收到反馈，不要重试覆盖。${FEEDBACK_NOTE}`,
     inputSchema: {
       type: 'object',
       properties: {

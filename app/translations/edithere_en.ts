@@ -2066,11 +2066,6 @@
         <translation>The video metadata or annotated frame list format is invalid</translation>
     </message>
     <message>
-        <location filename="../videoproject.cpp" line="282"/>
-        <source>无法创建视频帧读取目录</source>
-        <translation>Cannot create a directory for reading video frames</translation>
-    </message>
-    <message>
         <location filename="../videoproject.cpp" line="295"/>
         <source>标注帧时间不一致或超出视频范围</source>
         <translation>Annotated frame timestamps are inconsistent or outside the video duration</translation>
@@ -3013,6 +3008,10 @@
 <context>
     <name>h2d::B2Window</name>
     <message>
+        <source>请先在设置的实验室中开启 AI 解析。</source>
+        <translation>Enable AI Analysis in Settings → Labs first.</translation>
+    </message>
+    <message>
         <location filename="../b2window.cpp" line="175"/>
         <source>EditHere</source>
         <translation>EditHere</translation>
@@ -3094,11 +3093,6 @@ Cancel this session and return?</translation>
         <location filename="../b2window.cpp" line="863"/>
         <source>127.0.0.1:%1 · 零磁盘复制直传无损 PNG</source>
         <translation>127.0.0.1:%1 · Zero-copy lossless PNG delivery</translation>
-    </message>
-    <message>
-        <location filename="../b2window.cpp" line="1155"/>
-        <source>请先截图或导入图片后再贴图。</source>
-        <translation>Capture or import an image before pinning.</translation>
     </message>
     <message>
         <location filename="../b2window.cpp" line="1264"/>
@@ -3204,8 +3198,8 @@ Cancel this session and return?</translation>
     </message>
     <message>
         <location filename="../b2window.cpp" line="2017"/>
-        <source>尚未配置「%1」的 API Key，请前往 设置 → 模型服务 填写并保存。</source>
-        <translation>API Key for &quot;%1&quot; is not configured. Open Settings -&gt; Model Providers to add and save one.</translation>
+        <source>尚未配置「%1」的 API Key，请前往 设置 → 实验室 填写并保存。</source>
+        <translation>API Key for &quot;%1&quot; is not configured. Open Settings → Labs to add and save one.</translation>
     </message>
     <message>
         <location filename="../b2window.cpp" line="2021"/>
@@ -3287,8 +3281,8 @@ Cancel this session and return?</translation>
     </message>
     <message>
         <location filename="../b2window.cpp" line="1801"/>
-        <source>无法保存当前图片上的涂绘或马赛克，请重试。</source>
-        <translation>Could not save the drawings or pixelation on this image. Try again.</translation>
+        <source>无法合成当前图片上的涂绘或马赛克，请重试。</source>
+        <translation>Could not apply brush or mosaic edits to this image. Please try again.</translation>
     </message>
     <message>
         <location filename="../b2window.cpp" line="396"/>
@@ -5019,6 +5013,14 @@ Scroll back a little; stitching continues once it lines up.</translation>
         <translation>Add an annotation for this component</translation>
     </message>
     <message>
+        <source>取消识别框</source>
+        <translation>Dismiss detected box</translation>
+    </message>
+    <message>
+        <source>复位组件</source>
+        <translation>Reset component</translation>
+    </message>
+    <message>
         <location filename="../explosion.cpp" line="813"/>
         <source>取消选择</source>
         <translation>Deselect</translation>
@@ -5774,8 +5776,16 @@ If EditHere helps you, a star on GitHub matters a lot to me. Or just tell me abo
     </message>
     <message>
         <location filename="../settingsdialog.cpp" line="716"/>
-        <source>AI 接口</source>
-        <translation>AI API</translation>
+        <source>实验室</source>
+        <translation>Labs</translation>
+    </message>
+    <message>
+        <source>AI 解析</source>
+        <translation>AI Analysis</translation>
+    </message>
+    <message>
+        <source>在批注工作台显示 AI 解析。运行时，画面和批注会发送给你配置的模型服务。关闭后仍可将批注返回给 Agent。</source>
+        <translation>Show AI Analysis in the workspace. Running it sends the image and annotations to your configured model provider. You can still return feedback to your agent when this is off.</translation>
     </message>
     <message>
         <location filename="../settingsdialog.cpp" line="726"/>

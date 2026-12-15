@@ -19,10 +19,12 @@ import {
 import { providerPresets } from '../bridge/mockBridge';
 import type { ProviderConfig } from '../bridge/types';
 
+export type SaveProviders = (defaultId: string, profiles?: ProviderConfig[]) => Promise<boolean>;
+
 interface ProvidersViewProps {
   providers: ProviderConfig[];
   defaultProviderId: string;
-  onSaveProviders: (next: ProviderConfig[], nextDefaultId: string) => Promise<void> | void;
+  onSaveProviders: SaveProviders;
   onTestProvider: (cfg: ProviderConfig) => Promise<{ ok: boolean; message: string }>;
   onToast: (message: string) => void;
   embedded?: boolean;
@@ -56,6 +58,20 @@ export default function ProvidersView({
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [error, setError] = useState('');
   const [testing, setTesting] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const save = async (message: string, defaultId: string, profiles?: ProviderConfig[]) => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      if (await onSaveProviders(defaultId, profiles)) {
+        setDraft(null);
+        onToast(message);
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const openEditor = (config?: ProviderConfig) => {
     setCreating(!config);
@@ -114,9 +130,8 @@ export default function ProvidersView({
       ? [...providers, saved]
       : providers.map((item) => (item.id === saved.id ? saved : item));
 
-    await onSaveProviders(nextList, defaultProviderId);
-    setDraft(null);
-    onToast(t("providers.saved", { name: saved.name }));
+    setError('');
+    await save(t("providers.saved", { name: saved.name }), defaultProviderId, nextList);
   };
 
   const runTestConnection = async () => {
@@ -145,7 +160,7 @@ export default function ProvidersView({
         : 'sk-...';
 
     return (
-      <div>
+      <div inert={saving}>
         <div className="page-heading" style={embedded ? { marginBottom: 16 } : undefined}>
           <div>
             <h2 style={embedded ? { margin: '0 0 4px', fontSize: 17, fontWeight: 600 } : undefined}>
@@ -322,7 +337,7 @@ export default function ProvidersView({
   );
 
   return (
-    <div>
+    <div inert={saving}>
       {!embedded && (
         <div className="page-heading">
           <div>
@@ -393,10 +408,7 @@ export default function ProvidersView({
                 {!isDefault && (
                   <button
                     className="button secondary sm"
-                    onClick={() => {
-                      void onSaveProviders(providers, cfg.id);
-                      onToast(t("providers.isNowTheDefaultAnalysisModel", { name: cfg.name }));
-                    }}
+                    onClick={() => void save(t("providers.isNowTheDefaultAnalysisModel", { name: cfg.name }), cfg.id)}
                   >
                     <StarIcon size={14} />{t("providers.setAsDefault")}</button>
                 )}
@@ -428,8 +440,7 @@ export default function ProvidersView({
                               ? { ...x, model: p.model, endpoint: p.endpoint, protocol: p.protocol }
                               : x
                           );
-                          void onSaveProviders(next, defaultProviderId);
-                          onToast(t("providers.defaultEndpointAndModelRestored"));
+                          void save(t("providers.defaultEndpointAndModelRestored"), defaultProviderId, next);
                         }}
                       >
                         <ResetIcon size={14} />{t("providers.restoreDefaultParameters")}</DropdownMenu.Item>

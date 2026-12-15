@@ -1,6 +1,6 @@
 import { createTranslator, I18nProvider, LANGUAGE_LABEL_KEYS, resolveLocale } from './i18n';
 import { canHandleShortcut, createShortcutMatcher, TEXT_INPUT_SELECTOR } from './utils/shortcuts';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   CaptureIcon,
   CloseIcon,
@@ -54,7 +54,7 @@ import {
   type ValidationErrorHandler, type ValidationIssue, type ValidationTarget,
 } from './utils/annotationValidation';
 import { detectImageRegions } from './utils/regionDetector';
-import WorkspaceView, { type EmbeddedDropTarget } from './views/WorkspaceView';
+import WorkspaceView, { type CanvasHistory, type EmbeddedDropTarget } from './views/WorkspaceView';
 import embeddedImages from '../../shared/embedded-images.mjs';
 import '../../shared/embedded-images.css';
 import AnalysisView from './views/AnalysisView';
@@ -96,7 +96,7 @@ export default function App() {
   const localizeRef = useRef(localize);
   localizeRef.current = localize;
   const previewDefaults = useMemo(() => initialPreferences(t), [t]);
-  const [view, setView] = useState<ViewId>('workspace');
+  const [requestedView, setView] = useState<ViewId>('workspace');
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('general');
   const [agentSessionActive, setAgentSessionActive] = useState(() => !isDesktop);
   const activeAgentSession = useRef(agentSessionActive);
@@ -121,8 +121,21 @@ export default function App() {
     groupNotes: isDesktopWebView() ? [] : initialGroupNotes(t),
   }));
   const { pages, groupNotes } = workspaceState;
+  const canAnalyze = preferences.aiAnalysisEnabled && pages.length > 0;
+  const view = requestedView === 'analysis' && !canAnalyze ? 'workspace' : requestedView;
   const [activePageId, setActivePageId] = useState(() => isDesktopWebView() ? '' : 'home');
   const workspaceGeneration = useRef(-1);
+  // View changes unmount the editor. Keep its undo history for this workspace only.
+  const history = useRef<CanvasHistory>({ undo: [], redo: [] });
+  const retainPageHistory = (remaining: GalleryPage[]) => {
+    const ids = new Set(remaining.map((page) => page.id));
+    for (const stack of [history.current.undo, history.current.redo]) {
+      for (let i = stack.length - 1; i >= 0; i--) {
+        stack[i] = stack[i].filter((page) => ids.has(page.id));
+        if (!stack[i].length) stack.splice(i, 1);
+      }
+    }
+  };
   const workspaceDirty = useRef(false);
   const pendingFavorites = useRef(new Map<string, { favorite: boolean; committed: boolean }>());
   const workspace = useRef(workspaceState);
@@ -132,11 +145,6 @@ export default function App() {
   };
   const setPages = (update: (current: GalleryPage[]) => GalleryPage[]) =>
     updateWorkspace((current) => ({ ...current, pages: update(current.pages) }));
-  const hydratePageBlocks = (pageId: string, blocks: ExplodeBlock[]) => {
-    setPages((prev) =>
-      prev.map((page) => (page.id === pageId && page.blocks.length === 0 ? { ...page, blocks } : page))
-    );
-  };
   const setGroupNotes = (update: (current: GroupNote[]) => GroupNote[]) =>
     updateWorkspace((current) => ({ ...current, groupNotes: update(current.groupNotes) }));
 
@@ -151,7 +159,7 @@ export default function App() {
     const generation = workspaceGeneration.current;
     const snapshot = workspace.current;
     workspaceDirty.current = false;
-    const payload = await attachRedactedPagesToPayload(snapshot.pages, snapshot.groupNotes, media);
+    const payload = await attachRedactedPagesToPayload(snapshot.pages, snapshot.groupNotes, localizeRef.current.t, media);
     return { ...payload, generation, changedSinceSnapshot: workspaceDirty.current };
   };
 
@@ -251,6 +259,8 @@ export default function App() {
       fitImageOnOpen: typeof p.fitImageOnOpen === 'boolean' ? p.fitImageOnOpen : prev.fitImageOnOpen,
       confirmBeforeDiscard:
         typeof p.confirmBeforeDiscard === 'boolean' ? p.confirmBeforeDiscard : prev.confirmBeforeDiscard,
+      aiAnalysisEnabled:
+        typeof p.aiAnalysisEnabled === 'boolean' ? p.aiAnalysisEnabled : prev.aiAnalysisEnabled,
       defaultTool: typeof p.defaultTool === 'number' ? p.defaultTool : prev.defaultTool,
       traySingleClick: typeof p.traySingleClick === 'string' ? p.traySingleClick : prev.traySingleClick,
       trayDoubleClick: typeof p.trayDoubleClick === 'string' ? p.trayDoubleClick : prev.trayDoubleClick,
@@ -307,23 +317,39 @@ export default function App() {
     }));
   };
 
+  const applyAiState = useCallback((ai: Record<string, unknown>) => {
+    if (typeof ai.defaultProviderId === 'string' && ai.defaultProviderId) {
+      setDefaultProviderId(ai.defaultProviderId);
+    }
+    if (Array.isArray(ai.providers) && ai.providers.length > 0) {
+      setProviders(ai.providers as ProviderConfig[]);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!canAnalyze) {
+      setBackToAnalysis(false);
+      setView((current) => current === 'analysis' ? 'workspace' : current);
+    }
+  }, [canAnalyze]);
+
+  useEffect(() => {
+    if (!preferences.aiAnalysisEnabled || !desktopConnected) return;
+    let active = true;
+    void desktopRpc<Record<string, unknown>>('ai.getState')
+      .then((ai) => { if (active) applyAiState(ai); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [preferences.aiAnalysisEnabled, desktopConnected, applyAiState]);
+
   useEffect(() => {
     if (!isDesktopWebView()) return;
-
-    const applyAiState = (ai: Record<string, unknown>) => {
-      if (typeof ai.defaultProviderId === 'string' && ai.defaultProviderId) {
-        setDefaultProviderId(ai.defaultProviderId);
-      }
-      if (Array.isArray(ai.providers) && ai.providers.length > 0) {
-        setProviders(ai.providers as ProviderConfig[]);
-      }
-    };
 
     const navigateFromDesktop = (v: unknown) => {
       if (v === 'workspace' || v === 'analysis' || v === 'settings') {
         setView(v);
-      } else if (v === 'providers' || v === 'diagnostics' || v === 'about' || v === 'shortcuts') {
-        setSettingsTab(v === 'about' ? 'diagnostics' : v);
+      } else if (v === 'labs' || v === 'providers' || v === 'diagnostics' || v === 'about' || v === 'shortcuts') {
+        setSettingsTab(v === 'about' ? 'diagnostics' : v === 'providers' ? 'labs' : v);
         setView('settings');
       }
     };
@@ -367,6 +393,7 @@ export default function App() {
         workspaceGeneration.current = state.workspaceGeneration;
         if (reset) {
           workspaceDirty.current = false;
+          history.current = { undo: [], redo: [] };
           pendingFavorites.current.clear();
           setPendingFocusTarget(null);
           setValidation(null);
@@ -380,11 +407,13 @@ export default function App() {
         const requestedActive = typeof state.activePageId === 'string' ? state.activePageId : '';
         setPages((current) => {
           if (reset) return nextPages;
+          retainPageHistory(nextPages);
           const previous = new Map(current.map((page) => [page.id, page]));
           return nextPages.map((page) => {
             const edited = previous.get(page.id);
             return edited ? { ...page, ...edited, name: page.name, routeHint: page.routeHint, favorite: page.favorite,
-              blocks: edited.blocks.length > 0 ? edited.blocks : page.blocks } : page;
+              blocksDetected: edited.blocksDetected || page.blocksDetected,
+              blocks: edited.blocksDetected || edited.blocks.length ? edited.blocks : page.blocks } : page;
           });
         });
         setActivePageId(requestedActive || nextPages[0]?.id || '');
@@ -414,8 +443,11 @@ export default function App() {
       } else if (eventName === 'page.blocksUpdated') {
         const targetId = typeof data.pageId === 'string' ? data.pageId : '';
         const nextBlocks = Array.isArray(data.blocks) ? (data.blocks as ExplodeBlock[]) : [];
-        if (targetId && nextBlocks.length > 0) {
-          hydratePageBlocks(targetId, nextBlocks);
+        if (targetId && data.generation === workspaceGeneration.current) {
+          setPages((current) => current.map((page) =>
+            page.id === targetId && !page.blocksDetected
+              ? { ...page, blocksDetected: true, blocks: page.blocks.length ? page.blocks : nextBlocks }
+              : page));
         }
       } else if (eventName === 'ai.state') {
         applyAiState(data);
@@ -434,9 +466,16 @@ export default function App() {
         if (data.generation === workspaceGeneration.current) workspaceDirty.current = false;
       } else if (eventName === 'workspace.requestSnapshot') {
         if (typeof data.request !== 'string') return;
+        // The host waits for a reply even if the edited image cannot be encoded.
+        // An empty reply cancels the save. Never retry an already dispatched snapshot.
+        const request = data.request;
         void prepareWorkspaceSnapshot()
-          .then((payload) => desktopRpc('workspace.snapshot', { request: data.request, payload }))
-          .catch(() => desktopRpc('workspace.snapshot', { request: data.request }).catch(() => {}));
+          .catch((error) => {
+            notify(error instanceof Error ? error.message : localizeRef.current.t("workspace.couldNotSaveTheProject"));
+            return undefined;
+          })
+          .then((payload) => desktopRpc('workspace.snapshot', { request, payload }))
+          .catch((error) => notify(error instanceof Error ? error.message : localizeRef.current.t("workspace.couldNotSaveTheProject")));
       } else if (eventName === 'updates.result') {
         setUpdateStatus(data as unknown as UpdateCheckResult);
         if (typeof data.message === 'string') notify(data.message);
@@ -454,7 +493,6 @@ export default function App() {
         if (!active) return;
         applyDesktopState(res);
         setDesktopConnected(true);
-        return desktopRpc<Record<string, unknown>>('ai.getState').then(applyAiState).catch(() => {});
       })
       .catch((err) => {
         console.warn('[EditHere Bridge] handshake failed:', err);
@@ -464,7 +502,7 @@ export default function App() {
       active = false;
       unsub();
     };
-  }, []);
+  }, [applyAiState]);
 
   const previewImportSequence = useRef(0);
   const handleImportImage = (file: File, title?: string) => {
@@ -579,14 +617,16 @@ export default function App() {
     }
   };
 
-  const handleSaveProviders = async (nextProviders: ProviderConfig[], nextDefaultId: string) => {
-    setProviders(nextProviders);
-    setDefaultProviderId(nextDefaultId);
-    if (!isDesktopWebView()) return;
+  const handleSaveProviders = async (nextDefaultId: string, nextProviders?: ProviderConfig[]) => {
+    if (!isDesktop) {
+      if (nextProviders) setProviders(nextProviders);
+      setDefaultProviderId(nextDefaultId);
+      return true;
+    }
     try {
-      const res = await desktopRpc<Record<string, unknown>>('ai.saveProviders', {
+      const saved = await desktopRpc<Record<string, unknown>>('ai.saveProviders', {
         defaultProviderId: nextDefaultId,
-        providers: nextProviders.map((p) => ({
+        providers: nextProviders?.map((p) => ({
           id: p.id,
           name: p.name,
           model: p.model,
@@ -598,11 +638,12 @@ export default function App() {
           keyEdited: Boolean(p.keyEdited),
         })),
       });
-      if (Array.isArray(res?.providers)) {
-        setProviders(res.providers as ProviderConfig[]);
-      }
+      // The host returns sanitized profiles. A failed write must never promote a draft or its API key.
+      applyAiState(saved);
+      return true;
     } catch (err) {
       notify(err instanceof Error ? err.message : t("app.couldNotSaveProviderSettings"));
+      return false;
     }
   };
 
@@ -663,34 +704,35 @@ export default function App() {
   const [pendingFocusTarget, setPendingFocusTarget] = useState<ValidationTarget | null>(null);
   const [validationCursor, setValidationCursor] = useState(0);
   const [savingDraft, setSavingDraft] = useState(false);
-  const liveIssues = useMemo(() => collectPreviewIssues(pages, groupNotes), [pages, groupNotes]);
-  const validationIssues = validation?.generation === workspaceGeneration.current
-    ? validation.issues.flatMap((issue) => {
-        if (validationSnapshotMatches(validation.snapshot, workspaceState)) return [issue];
-        const original = resolveValidationTarget(issue, validation.snapshot.pages, validation.snapshot.groupNotes);
-        if (!original) return [];
-        // Re-resolve only stable identities after edits. Ambiguous indices belong to the submitted snapshot.
-        const originalPage = validation.snapshot.pages.find(({ id }) => id === original.pageId);
-        const currentPage = pages.find(({ id }) => id === original.pageId);
-        const before = originalPage ? originalPage.annotations[original.index] : validation.snapshot.groupNotes[original.index];
-        const current = currentPage?.annotations ?? (original.pageId ? [] : groupNotes);
-        let index = current.findIndex((item) => item === before);
-        if (index < 0 && before?.id && current.filter(({ id }) => id === before.id).length === 1 &&
-            (originalPage?.annotations ?? validation.snapshot.groupNotes).filter(({ id }) => id === before.id).length === 1) {
-          index = current.findIndex(({ id }) => id === before.id);
-        }
-        if (index < 0) return [];
-        const live = liveIssues.find((live) =>
-          live.reason === issue.reason && live.pageId === original.pageId &&
-          (live.noteIndex ?? live.groupNoteIndex) === index + 1);
-        if (live) return [{ ...issue, ...live }];
-        if (issue.reason === 'invalid_geometry' && currentPage && originalPage &&
-            current[index] === before && currentPage.width === originalPage.width && currentPage.height === originalPage.height) {
-          return [{ ...issue, pageIndex: pages.indexOf(currentPage) + 1, noteIndex: index + 1 }];
-        }
-        return [];
-      })
-    : [];
+  const validationIssues = useMemo(() => {
+    if (!validation || validation.generation !== workspaceGeneration.current) return [];
+    if (validationSnapshotMatches(validation.snapshot, workspaceState)) return validation.issues;
+    const liveIssues = collectPreviewIssues(pages, groupNotes);
+    return validation.issues.flatMap((issue) => {
+      const original = resolveValidationTarget(issue, validation.snapshot.pages, validation.snapshot.groupNotes);
+      if (!original) return [];
+      // Re-resolve only stable identities after edits. Ambiguous indices belong to the submitted snapshot.
+      const originalPage = validation.snapshot.pages.find(({ id }) => id === original.pageId);
+      const currentPage = pages.find(({ id }) => id === original.pageId);
+      const before = originalPage ? originalPage.annotations[original.index] : validation.snapshot.groupNotes[original.index];
+      const current = currentPage?.annotations ?? (original.pageId ? [] : groupNotes);
+      let index = current.findIndex((item) => item === before);
+      if (index < 0 && before?.id && current.filter(({ id }) => id === before.id).length === 1 &&
+          (originalPage?.annotations ?? validation.snapshot.groupNotes).filter(({ id }) => id === before.id).length === 1) {
+        index = current.findIndex(({ id }) => id === before.id);
+      }
+      if (index < 0) return [];
+      const live = liveIssues.find((live) =>
+        live.reason === issue.reason && live.pageId === original.pageId &&
+        (live.noteIndex ?? live.groupNoteIndex) === index + 1);
+      if (live) return [{ ...issue, ...live }];
+      if (issue.reason === 'invalid_geometry' && currentPage && originalPage &&
+          current[index] === before && currentPage.width === originalPage.width && currentPage.height === originalPage.height) {
+        return [{ ...issue, pageIndex: pages.indexOf(currentPage) + 1, noteIndex: index + 1 }];
+      }
+      return [];
+    });
+  }, [validation, workspaceState]);
 
   const focusValidationIssue = (issue: ValidationIssue) => {
     const latest = workspace.current;
@@ -780,6 +822,7 @@ export default function App() {
     const index = current.findIndex((page) => page.id === pageId);
     if (index === -1) return true;
     const next = current.filter((page) => page.id !== pageId);
+    retainPageHistory(next);
     updateWorkspace((state) => ({ pages: next, groupNotes: next.length ? state.groupNotes : [] }));
     setActivePageId((active) => active === pageId ? (next[index] ?? next[index - 1])?.id ?? '' : active);
     const removedUrl = current[index].imageUrl;
@@ -1090,7 +1133,7 @@ export default function App() {
 
   const handleViewShortcut = (event: KeyboardEvent) => {
     if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
-    const nextView = event.key === '1' ? 'workspace' : event.key === '2' ? 'analysis'
+    const nextView = event.key === '1' ? 'workspace' : event.key === '2' && canAnalyze ? 'analysis'
       : event.key === '3' || event.key === ',' ? 'settings' : undefined;
     if (!nextView) return;
     event.preventDefault();
@@ -1117,7 +1160,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [preferences.shortcuts, workspaceIsEmpty, workspaceIsOpen]);
+  }, [preferences.shortcuts, canAnalyze, workspaceIsEmpty, workspaceIsOpen]);
 
   const handleCompleteAgent = async () => {
     if (!agentSessionActive || submittingAgent || agentSubmission.current) return;
@@ -1128,7 +1171,7 @@ export default function App() {
     setSubmittingAgent(true);
     try {
       if (isDesktop) {
-        const redactedPayload = await attachRedactedPagesToPayload(pages, groupNotes);
+        const redactedPayload = await attachRedactedPagesToPayload(pages, groupNotes, t);
         if (agentSubmission.current !== submission) return;
         const res = await desktopRpc<{ annotations?: number }>(
           'agent.complete',
@@ -1423,6 +1466,7 @@ export default function App() {
           {view === 'workspace' && pages.length > 0 && (
             <WorkspaceView
               key={workspaceGeneration.current}
+              history={history.current}
               getWorkspaceGeneration={() => workspaceGeneration.current}
               prepareWorkspaceSnapshot={prepareWorkspaceSnapshot}
               embeddedDropRef={embeddedDropRef}
@@ -1447,7 +1491,6 @@ export default function App() {
               onFavoritePage={favoritePage}
               onChangePage={changePage}
               onReorderPage={reorderPage}
-              onHydratePageBlocks={hydratePageBlocks}
               onUpdatePages={(update) => setPages((prev) => {
                 const next = update(prev);
                 if (next !== prev) reportWorkspaceChange();
@@ -1460,28 +1503,27 @@ export default function App() {
               onOpenFiles={openFiles}
               onPasteImage={() => void pasteImage(true)}
               onViewShortcut={handleViewShortcut}
-              onAnalyze={() => setView('analysis')}
+              onAnalyze={canAnalyze ? () => setView('analysis') : undefined}
               onToast={notify}
             />
           )}
           {view !== 'workspace' && (
             <div className="page-sheet">
-              {(view === 'analysis' || backToAnalysis) && (
+              {canAnalyze && (view === 'analysis' || backToAnalysis) && (
                 <div hidden={view !== 'analysis'}>
                   <AnalysisView
+                    key={workspaceGeneration.current}
                     pages={pages}
                     groupNotes={groupNotes}
                     provider={analysisProvider}
                     providers={analysisProviders}
-                    onChangeProvider={(id) => void desktopRpc('ai.saveProviders', { defaultProviderId: id })
-                      .then(() => setDefaultProviderId(id))
-                      .catch((err) => notify(err instanceof Error ? err.message : t("app.couldNotSaveProviderSettings")))}
+                    onChangeProvider={(id) => void handleSaveProviders(id)}
                     hasDesktopPages={hasDesktopPages}
                     captureValidationContext={captureValidationContext}
                     checkPreviewValidation={checkPreviewValidation}
                     onOpenProviders={() => {
                       setBackToAnalysis(true);
-                      setSettingsTab('providers');
+                      setSettingsTab('labs');
                       setView('settings');
                     }}
                     onBack={() => {

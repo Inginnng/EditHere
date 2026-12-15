@@ -787,6 +787,22 @@ class CoreTests : public QObject {
             saveBytes(QDir(folder).filePath(bundle.previewFile), bundle.files.value(bundle.previewFile));
         }
     }
+    void importedPngKeepsItsEncodedBytesAcrossProjectAndFeedback() {
+        QImage image(80, 60, QImage::Format_ARGB32);
+        image.fill(QColor("#123456"));
+        auto doc = fromImage(image, "video", "Frame", true);
+        QVERIFY(doc.png != encodePng(doc.image));
+        const auto project = QJsonDocument::fromJson(serializeDocument(doc, true)).object();
+        const auto restored = loadDocumentObject(project, {});
+        QCOMPARE(restored.png, doc.png);
+        QCOMPARE(restored.image, doc.image);
+        const auto feedback = exportFeedback(restored, true);
+        const auto imported = loadFeedback(feedback, {});
+        QCOMPARE(imported.png, doc.png);
+        QCOMPARE(imported.image, doc.image);
+        image.fill(Qt::black);
+        QVERIFY_EXCEPTION_THROWN(loadFeedback(feedback, image), std::runtime_error);
+    }
     void imageBundleRejectsMetadataTamperingAndUnsafeNames() {
         const auto doc = fromImage(exampleImage(), "file", "Image metadata");
         auto root = exportFeedback(doc, true);
@@ -1939,15 +1955,23 @@ class CoreTests : public QObject {
         for (auto format : {"png", "jpeg", "bmp", "webp"})
             QVERIFY(formats.contains(format));
     }
+    void denseDetectionRetainsOuterContainer_data() {
+        QTest::addColumn<int>("side");
+        QTest::addColumn<bool>("keepOuter");
+        QTest::newRow("within-area-limit") << 850 << true;
+        QTest::newRow("oversized-background") << 860 << false;
+    }
     void denseDetectionRetainsOuterContainer() {
+        QFETCH(int, side);
+        QFETCH(bool, keepOuter);
         QImage image(1100, 1100, QImage::Format_RGB32);
         image.fill(Qt::white);
         QPainter painter(&image);
-        const QRect outer(2, 2, 1096, 1096);
+        const QRect outer(2, 2, side, side);
         painter.fillRect(outer, QColor("#e5e5e5"));
         for (int row = 0; row < 18; ++row)
             for (int column = 0; column < 18; ++column)
-                painter.fillRect(QRect(20 + column * 58, 20 + row * 58, 32, 26), QColor("#456b51"));
+                painter.fillRect(QRect(20 + column * 46, 20 + row * 46, 32, 26), QColor("#456b51"));
         painter.end();
         const auto candidates = detectBlocks(image);
         QVERIFY(candidates.size() <= 220);
@@ -1957,7 +1981,7 @@ class CoreTests : public QObject {
             foundOuter |= candidate.bounds == outer;
             foundCell |= candidate.bounds.size() == QSize(32, 26);
         }
-        QVERIFY2(foundOuter, "A dense grid must not evict its large enclosing container.");
+        QCOMPARE(foundOuter, keepOuter);
         QVERIFY(foundCell);
     }
     void detection() {

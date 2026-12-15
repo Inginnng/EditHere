@@ -1,5 +1,5 @@
 import { useI18n } from '../i18n';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   AiSparkleIcon,
@@ -37,6 +37,36 @@ interface AnalysisViewProps {
   onOpenProviders: () => void;
   onBack: () => void;
   onToast: (message: string) => void;
+}
+
+function AnalysisPreview({ page }: { page: GalleryPage }) {
+  const t = useI18n();
+  const needsComposition = Boolean(page.mosaics?.length || page.brushStrokes?.length || page.embeddedImages?.length ||
+    page.blocks.some(isBlockTransformed));
+  const [preview, setPreview] = useState<{ page: GalleryPage; url?: string; error?: string } | null>(null);
+
+  useEffect(() => {
+    if (!needsComposition) return;
+    let cancelled = false;
+    const render = async () => {
+      const img = await loadBitmapForPage(page);
+      if (cancelled) return;
+      if (!img) throw new Error(t("workspace.thisCanvasImageCouldnTBeEncoded"));
+      const rendered = await composePageToPng(page, img, false);
+      if (!rendered.pngBase64) throw new Error(t("workspace.thisCanvasImageCouldnTBeEncoded"));
+      if (!cancelled) setPreview({ page, url: rendered.dataUrl });
+    };
+    void render().catch((error) => {
+      if (!cancelled) setPreview({ page, error: error instanceof Error ? error.message : t("workspace.thisCanvasImageCouldnTBeEncoded") });
+    });
+    return () => { cancelled = true; };
+  }, [needsComposition, page, t]);
+
+  if (!needsComposition) return <SceneArtwork sceneId={page.sceneId} imageUrl={page.imageUrl} />;
+  // While rendering edits, never expose the source or a preview of the previous page.
+  if (preview?.page !== page) return <SpinnerIcon size={17} className="spin" />;
+  if (preview.error !== undefined) return <span role="alert">{preview.error || t("workspace.thisCanvasImageCouldnTBeEncoded")}</span>;
+  return <img src={preview.url} alt={page.name} />;
 }
 
 export default function AnalysisView({
@@ -87,93 +117,64 @@ export default function AnalysisView({
     }
   };
   const [sourceTab, setSourceTab] = useState<'image' | 'notes'>('image');
-  const [redactedPreviewUrl, setRedactedPreviewUrl] = useState<string | null>(null);
-
   const selectedPage = pages.find((p) => p.id === selectedPageId) ?? pages[0];
   const totalNotes = pages.reduce((sum, p) => sum + p.annotations.length, 0) + groupNotes.length;
-  const mosaicCount = selectedPage?.mosaics?.length ?? 0;
-  const brushCount = selectedPage?.brushStrokes?.length ?? 0;
+  const activeRun = useRef<{ sent: boolean } | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    if (!selectedPage || (mosaicCount === 0 && brushCount === 0 && !selectedPage.embeddedImages?.length &&
-        !selectedPage.blocks.some(isBlockTransformed))) {
-      setRedactedPreviewUrl(null);
-      return;
-    }
-    loadBitmapForPage(selectedPage).then(async (img) => {
-      if (cancelled || !img) return;
-      const rendered = await composePageToPng(selectedPage, img, false);
-      if (!cancelled && rendered.dataUrl) {
-        setRedactedPreviewUrl(rendered.dataUrl);
-      }
-    }).catch(() => { if (!cancelled) setRedactedPreviewUrl(null); });
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedPage?.id, selectedPage?.imageUrl, selectedPage?.blocks, selectedPage?.mosaics, selectedPage?.brushStrokes,
-      selectedPage?.embeddedImages, mosaicCount, brushCount]);
+  const stopAnalysis = () => {
+    const run = activeRun.current;
+    activeRun.current = null;
+    if (run?.sent) void desktopRpc('ai.cancel').catch(() => {});
+  };
+  useEffect(() => stopAnalysis, []);
 
   const handleAnalyze = async () => {
-    if (busy) {
-      if (isDesktopWebView()) {
-        await desktopRpc('ai.cancel').catch(() => {});
-      }
+    if (activeRun.current) {
+      stopAnalysis();
       setBusy(false);
       return;
     }
 
     if (checkPreviewValidation()) return;
-    const handleValidation = captureValidationContext();
-    if (usesApi) {
-      if (!provider) {
-        onOpenProviders();
-        return;
-      }
-      setBusy(true);
-      try {
-        const redactedPayload = await attachRedactedPagesToPayload(pages, groupNotes);
-        const res = await desktopRpc<{
-          ok?: boolean;
-          text?: string;
-          inputTokens?: number;
-          outputTokens?: number;
-        }>(
-          'ai.analyze',
-          {
-            providerId: provider.id,
-            extraInstructions,
-            payload: redactedPayload,
-          },
-          180000
-        );
-        if (res?.text) {
-          setOutput(res.text);
-        }
-        const tokHint =
-          res?.inputTokens || res?.outputTokens
-            ? t("analysis.tokenCounts", { input: res.inputTokens ?? 0, output: res.outputTokens ?? 0 })
-            : '';
-        onToast(t("analysis.complete", { provider: providerName, tokens: tokHint }));
-      } catch (err) {
-        if (!handleValidation(err))
-          onToast(err instanceof Error ? err.message : t("analysis.aiAnalysisFailedCheckTheModelSettings"));
-      } finally {
-        setBusy(false);
-      }
+    if (!usesApi) {
+      setOutput(generateAnalysisText(pages, groupNotes, t));
+      onToast(isDesktopWebView()
+        ? t("analysis.generatedAChecklistFromLocalAnnotationsFor")
+        : t("analysis.revisionChecklistGeneratedFromWorkspaceAnnotations"));
+      return;
+    }
+    if (!provider) {
+      onOpenProviders();
       return;
     }
 
+    const handleValidation = captureValidationContext();
+    const run = { sent: false };
+    activeRun.current = run;
     setBusy(true);
-    setTimeout(() => {
-      setOutput(generateAnalysisText(pages, groupNotes, t));
-      setBusy(false);
-      onToast(
-        isDesktopWebView()
-          ? t("analysis.generatedAChecklistFromLocalAnnotationsFor")
-          : t("analysis.revisionChecklistGeneratedFromWorkspaceAnnotations")
+    try {
+      const payload = await attachRedactedPagesToPayload(pages, groupNotes, t);
+      // Stopping while rendering a large page must also prevent the request from being sent.
+      if (activeRun.current !== run) return;
+      run.sent = true;
+      const res = await desktopRpc<{ text?: string; inputTokens?: number; outputTokens?: number }>(
+        'ai.analyze', { providerId: provider.id, extraInstructions, payload }, 180000
       );
-    }, 550);
+      if (activeRun.current !== run) return;
+      if (res?.text) setOutput(res.text);
+      const tokHint = res?.inputTokens || res?.outputTokens
+        ? t("analysis.tokenCounts", { input: res.inputTokens ?? 0, output: res.outputTokens ?? 0 })
+        : '';
+      onToast(t("analysis.complete", { provider: providerName, tokens: tokHint }));
+    } catch (err) {
+      if (activeRun.current === run && !handleValidation(err))
+        onToast(err instanceof Error ? err.message : t("analysis.aiAnalysisFailedCheckTheModelSettings"));
+    } finally {
+      if (activeRun.current === run) {
+        activeRun.current = null;
+        setBusy(false);
+      }
+    }
   };
 
   const copyText = async () => {
@@ -254,11 +255,7 @@ export default function AnalysisView({
 
           {sourceTab === 'image' ? (
             <div className="analysis-preview-box">
-              {redactedPreviewUrl ? (
-                <img src={redactedPreviewUrl} alt={selectedPage.name} />
-              ) : (
-                <SceneArtwork sceneId={selectedPage.sceneId} imageUrl={selectedPage.imageUrl} />
-              )}
+              <AnalysisPreview page={selectedPage} />
             </div>
           ) : (
             <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10, minHeight: 185 }}>

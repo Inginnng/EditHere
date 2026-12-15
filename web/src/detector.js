@@ -7,7 +7,7 @@ function detectRegions(rgba, w, h, originalWidth = w, originalHeight = h) {
   const count = w * h, colors = new Int32Array(count), edges = new Int32Array(count), result = [];
   const add = (r, method, label) => {
     const b = { x1: Math.max(0, Math.floor(r.x1 * originalWidth / w)), y1: Math.max(0, Math.floor(r.y1 * originalHeight / h)), x2: Math.min(originalWidth, Math.ceil(r.x2 * originalWidth / w)), y2: Math.min(originalHeight, Math.ceil(r.y2 * originalHeight / h)) };
-    if (b.x2 - b.x1 < 12 || b.y2 - b.y1 < 10 || area(b) > originalWidth * originalHeight * .9) return;
+    if (b.x2 - b.x1 < 12 || b.y2 - b.y1 < 10 || area(b) * 5 > originalWidth * originalHeight * 3) return;
     result.push({ bounds: b, target: { source: 'vision', label, controlType: null, automationId: null, method, originalScreenBounds: null, clipped: false } });
   };
   for (let i = 0; i < count; i++) colors[i] = ((rgba[i*4] >> 4) << 8) | ((rgba[i*4+1] >> 4) << 4) | (rgba[i*4+2] >> 4);

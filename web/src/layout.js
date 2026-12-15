@@ -69,13 +69,16 @@
   }
   function orderedPieces(state) {
     // Match feedback reconstruction: original components are always background.
-    return state.pieces.filter(p => same(p.source, p.to)).concat(state.pieces.filter(p => !same(p.source, p.to)));
+    const background = [], foreground = [];
+    for (const p of state.pieces) (same(p.source, p.to) ? background : foreground).push(p);
+    return background.concat(foreground);
   }
-  function visiblePart(piece, region, covers) {
+  function visiblePart(piece, region, covers, start) {
     const intersection = intersect(piece.to, region);
     if (!intersection) return [];
     let parts = [intersection];
-    for (const cover of covers) {
+    for (let i = start; i < covers.length; ++i) {
+      const cover = covers[i];
       const next = [];
       for (const part of parts) {
         const overlap = intersect(part, cover.to);
@@ -89,14 +92,14 @@
     return parts;
   }
   function cut(state, region) {
-    const drawOrder = orderedPieces(state);
-    const visible = new Map();
-    for (let i = 0; i < drawOrder.length; ++i) {
-      visible.set(drawOrder[i].id, visiblePart(drawOrder[i], region, drawOrder.slice(i + 1)));
-    }
+    // Original pieces partition the image. Only moved pieces can cover them,
+    // and each moved piece can only be covered by later ones in the same order.
+    const foreground = state.pieces.filter(p => !same(p.source, p.to));
     const next = [], replacements = new Map(), selected = [];
+    let moved = 0;
     for (const piece of state.pieces) {
-      const regions = visible.get(piece.id);
+      const start = piece === foreground[moved] ? ++moved : 0;
+      const regions = visiblePart(piece, region, foreground, start);
       if (!regions.length) {
         next.push(piece);
         continue;
@@ -154,13 +157,15 @@
       try { r = intersect(readRect(candidate.bounds, true), canvas); }
       catch (_) { continue; }
       // Detector background boxes must not become a selectable whole-image group.
-      if (!r || area(r) >= w * h * 0.85 || seen.some(other => same(other, r))) continue;
+      if (!r || area(r) * 5 > w * h * 3 || seen.some(other => same(other, r))) continue;
       let id;
       try { id = addRegion(state, r); }
       catch (_) { continue; }
       if (id) {
         const label = candidate.label || (candidate.target && candidate.target.label) || '检测区域 ' + state.groups.length;
-        state.groups[state.groups.length - 1].label = String(label).slice(0, 1000);
+        const group = state.groups[state.groups.length - 1];
+        group.label = String(label).slice(0, 1000);
+        group.automatic = true;
         seen.push(r);
       }
     }
@@ -184,6 +189,21 @@
     state.pieces = result.pieces;
     state.groups = result.groups;
     return id;
+  }
+  function canDismissDetection(state, groupId) {
+    const group = state.groups.find(g => g.id === groupId);
+    // Older Web projects stored only the two detector labels, without an origin flag.
+    if (!group || !(group.automatic ?? ['色块区域', '内容区域'].includes(group.label))) return false;
+    if (state.movements?.some(m => m.groupId === groupId && !same(m.source, m.destination))) return false;
+    const members = new Set(group.pieces);
+    return !state.pieces.some(p => members.has(p.id) && !same(p.source, p.to));
+  }
+  function dismissDetection(state, groupId) {
+    if (!canDismissDetection(state, groupId)) return false;
+    // Other groups share these pieces. Only discard the detector's selection.
+    state.groups = state.groups.filter(group => group.id !== groupId);
+    if (state.movements) state.movements = state.movements.filter(m => m.groupId !== groupId);
+    return true;
   }
   function bounds(state, groupId) {
     const group = state.groups.find(g => g.id === groupId);
@@ -407,6 +427,7 @@
     const groupIds = new Set();
     for (const group of state.groups) {
       require(typeof group.id === 'string' && group.id.length > 0 && !groupIds.has(group.id) && typeof group.label === 'string' && group.label.length <= 1000 && Array.isArray(group.pieces) && group.pieces.length > 0 && group.pieces.length <= MAX_PIECES, '布局区域格式不正确');
+      require(group.automatic === undefined || typeof group.automatic === 'boolean', '布局区域来源不正确');
       groupIds.add(group.id);
       if (group.originalBounds !== undefined && group.originalBounds !== null) {
         require(fits(readRect(group.originalBounds, false), w, h), '布局原始区域不正确');
@@ -431,5 +452,5 @@
     }
     return true;
   }
-  return { create, addRegion, bounds, originalBounds, trackedMovements, transform, paint, movements, hit, validate, remapNotes };
+  return { create, addRegion, canDismissDetection, dismissDetection, bounds, originalBounds, trackedMovements, transform, paint, movements, hit, validate, remapNotes };
 });

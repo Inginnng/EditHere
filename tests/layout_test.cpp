@@ -308,6 +308,50 @@ class LayoutTests : public QObject {
         QCOMPARE(empty.groups.size(), 1);
         QCOMPARE(renderLayout(original, empty).convertToFormat(QImage::Format_ARGB32), original);
     }
+    void detectionLimitAndDismissalPreserveManualEdits() {
+        const auto image = sourceImage();
+        auto state = createLayout(image.size(), {candidate({0, 0, 96, 120}, "60%"),
+                                                 candidate({0, 0, 97, 120}, "over")});
+        const auto detected = groupId(state, "60%");
+        QVERIFY(!detected.isEmpty());
+        QVERIFY(groupId(state, "over").isEmpty());
+        const auto full = addLayoutRegion(state, image.rect());
+        QVERIFY(!full.isEmpty());
+        QVERIFY(!dismissDetectedLayoutGroup(state, full));
+
+        const auto child = addLayoutRegion(state, {10, 10, 30, 20});
+        transformLayoutGroup(state, child, {100, 70, 30, 20});
+        const auto moved = renderLayout(image, state);
+        const auto changes = exportLayoutChanges(state);
+        QVERIFY(dismissDetectedLayoutGroup(state, detected));
+        QVERIFY(layoutBounds(state, detected).isEmpty());
+        QCOMPARE(layoutBounds(state, child), QRectF(100, 70, 30, 20));
+        QCOMPARE(renderLayout(image, state), moved);
+        QCOMPARE(exportLayoutChanges(state), changes);
+        QCOMPARE(importLayout(exportLayout(state), image.size()), state);
+    }
+    void nestedCutsKeepDetectorMembershipAndHitTesting() {
+        auto state = createLayout({160, 120}, tableRegions());
+        const auto child = addLayoutRegion(state, {14, 12, 10, 10});
+        transformLayoutGroup(state, child, {87, 65, 20, 20});
+        // A second cut exactly on an existing piece must not rewrite other groups.
+        const auto before = state;
+        const auto duplicate = addLayoutRegion(state, {40, 30, 30, 20});
+        QVERIFY(!duplicate.isEmpty());
+        QCOMPARE(before.pieces, state.pieces);
+        QCOMPARE(before.groups, state.groups.first(before.groups.size()));
+        validateLayout(state, state.canvas);
+        const auto bounds = layoutGroupBounds(state);
+        for (qsizetype i = 0; i < state.groups.size(); ++i) {
+            const auto &group = state.groups.at(i);
+            if (group.origin == "canvas")
+                QVERIFY(bounds[i].isEmpty());
+            else
+                QCOMPARE(bounds[i], layoutBounds(state, group.id));
+        }
+        QCOMPARE(layoutChoices(state, {90, 70}, false).size(), 1);
+        QCOMPARE(layoutChoices(state, {50, 40}, false).size(), 3);
+    }
     void movingARegionLeavesAnEmptyHole() {
         const auto original = sourceImage();
         auto state = createLayout(original.size(), tableRegions());

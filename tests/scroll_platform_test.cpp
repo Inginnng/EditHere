@@ -11,8 +11,7 @@
 #include <QWidget>
 #include <cstdio>
 #ifdef Q_OS_WIN
-#define NOMINMAX
-#include <windows.h>
+#include <QtCore/qt_windows.h>
 #include <windowsx.h>
 #include <dwmapi.h>
 #endif

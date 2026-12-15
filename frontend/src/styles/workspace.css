@@ -278,6 +278,12 @@
   cursor: pointer !important;
 }
 
+/* In Explode, a cut can start right on top of an existing annotation. */
+.artboard.drawing-slice .annotation-badge-anchor,
+.artboard.drawing-slice .annotation-badge-anchor :is(.corner-badge, .point-pin) {
+  pointer-events: none;
+}
+
 .artboard-media {
   position: relative;
   width: 100%;
@@ -1468,6 +1474,14 @@
   grid-template-columns: 1fr 1fr;
   align-items: center;
   gap: 8px;
+}
+
+.inspector-footer .workspace-export:only-child {
+  grid-column: 1 / -1;
+}
+
+.inspector-footer .workspace-export:only-child > .button:first-child {
+  flex: 1;
 }
 
 /* On narrow/short viewports: canvas NEVER shrinks vertically; inspector slides over as right drawer */

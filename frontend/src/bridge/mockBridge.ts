@@ -239,6 +239,7 @@ export const initialPreferences = (t: Translate): GeneralPreferences => ({
   launchAtLoginNotice: '',
   fitImageOnOpen: true,
   confirmBeforeDiscard: true,
+  aiAnalysisEnabled: false,
   defaultTool: 0,
   traySingleClick: 'capture',
   trayDoubleClick: 'annotate',

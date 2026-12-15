@@ -80,9 +80,10 @@ import {
   rectsIntersect,
   loadBitmapForPage,
   sampleLoupeGrid,
-  strokeToSvgPath,
+  paintRedactedSource,
+  drawBrushStrokesOnContext,
 } from '../utils/canvasCompose';
-import { blocksAtPoint, hasBlockTransform, isBlockTransformed, mapRectBetween, rectArea, resolveAnnotationRect, smartSelectionBlocks } from '../utils/workspaceGeometry';
+import { blocksAtPoint, hasBlockTransform, isBlockTransformed, mapRectBetween, rectArea, resolveAnnotationRect, sliceSource, smartSelectionBlocks } from '../utils/workspaceGeometry';
 import { detectImageRegions } from '../utils/regionDetector';
 
 type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
@@ -174,7 +175,7 @@ interface CanvasPointer {
 }
 
 interface DrawSession extends CanvasPointer {
-  mode: 'box' | 'mosaic' | 'smart';
+  mode: 'box' | 'mosaic' | 'smart' | 'cut';
   startPt: PixelPoint;
   startClientX: number;
   startClientY: number;
@@ -234,7 +235,13 @@ import {
   type ValidationErrorHandler, type ValidationIssue, type ValidationTarget,
 } from '../utils/annotationValidation';
 
+export interface CanvasHistory {
+  undo: GalleryPage[][];
+  redo: GalleryPage[][];
+}
+
 interface WorkspaceViewProps {
+  history: CanvasHistory;
   captureValidationContext: () => ValidationErrorHandler;
   checkPreviewValidation: (confirmParents?: boolean) => boolean;
   validationIssues: ValidationIssue[];
@@ -262,17 +269,31 @@ interface WorkspaceViewProps {
   getWorkspaceGeneration: () => number;
   embeddedDropRef: MutableRefObject<EmbeddedDropTarget | null>;
   onUpdatePages: (updater: (prev: GalleryPage[]) => GalleryPage[]) => void;
-  onHydratePageBlocks?: (pageId: string, blocks: ExplodeBlock[]) => void;
   onUpdateGroupNotes: (updater: (prev: GroupNote[]) => GroupNote[]) => void;
   onOpenFiles: () => void;
   onPasteImage: () => void;
   onViewShortcut: (event: KeyboardEvent) => void;
-  onAnalyze: () => void;
+  onAnalyze?: () => void;
   onToast: (message: string) => void;
 }
 
 function sameRect(a: PixelRect, b: PixelRect) {
   return a.x1 === b.x1 && a.y1 === b.y1 && a.x2 === b.x2 && a.y2 === b.y2;
+}
+
+function movedDestinations(before: ExplodeBlock[], after: ExplodeBlock[]): PixelRect[] | undefined {
+  if (before.length !== after.length) return;
+  const dirty: PixelRect[] = [];
+  for (let i = 0; i < before.length; i++) {
+    const prev = before[i], next = after[i];
+    if (prev === next) continue;
+    if (prev.id !== next.id || !sameRect(prev.source, next.source)) return;
+    for (const rect of [prev.dest, next.dest]) {
+      dirty.push({ x1: Math.floor(rect.x1) - 1, y1: Math.floor(rect.y1) - 1,
+        x2: Math.ceil(rect.x2) + 1, y2: Math.ceil(rect.y2) + 1 });
+    }
+  }
+  return dirty;
 }
 
 function reindexNotes(notes: AnnotationItem[]) {
@@ -302,17 +323,18 @@ function moveBlock(page: GalleryPage, block: ExplodeBlock, dest: PixelRect, orig
   const scaleY = (dest.y2 - dest.y1) / (source.y2 - source.y1);
   const movement = hasBlockTransform(source, dest) ? { source, rect: dest, dx, dy, scaleX, scaleY } : undefined;
   const moveNoteId = 'move-' + block.id;
+  const originalById = new Map(originalNotes.map((note) => [note.id, note]));
   const originalLinked = originalNotes.filter((note) => note.blockId === block.id);
   const touched = new Set<string>();
   const updateLinked = (note: AnnotationItem): AnnotationItem[] => {
     touched.add(note.id);
     if (!movement && !note.text.trim()) return [];
-    return [{ ...note, rect: dest, movement, blockId: movement ? block.id : undefined }];
+    return [{ ...note, rect: dest, movement, blockId: movement || block.manual ? block.id : undefined }];
   };
   const annotations = page.annotations.flatMap((note): AnnotationItem[] => {
-    if (note.blockId === block.id || originalLinked.some((link) => link.id === note.id)) return updateLinked(note);
+    if (note.blockId === block.id || originalById.get(note.id)?.blockId === block.id) return updateLinked(note);
     if (note.parent?.confirmed && sameRect(note.parent.source, source)) {
-      const rect = originalNotes.find((original) => original.id === note.id)?.rect;
+      const rect = originalById.get(note.id)?.rect;
       if (rect) return [{ ...note, rect: mapRectBetween(rect, from, dest) }];
     }
     return [note];
@@ -326,17 +348,17 @@ function moveBlock(page: GalleryPage, block: ExplodeBlock, dest: PixelRect, orig
         kind: 'region', text: '', blockId: block.id, rect: dest, movement });
     }
   }
-  return { ...page, blocks: page.blocks.map((item) => item.id === block.id ? { ...item, dest } : item),
+  return { ...page, blocks: page.blocks.map((item) => item.id === block.id ? { ...item, source, dest } : item),
     annotations: page.embeddedImages?.length ? reindexNotes(annotations) : annotations };
 }
 
-function restoreCanvasStates(current: GalleryPage[], snapshot: GalleryPage[]) {
-  const byId = new Map(snapshot.map((page) => [page.id, page]));
+function restoreCanvasStates(current: GalleryPage[], byId: Map<string, GalleryPage>) {
   return current.map((page) => {
     const saved = byId.get(page.id);
     if (!saved) return page;
     const { width, height, imageUrl, imageBytes, sceneId, blocks, annotations, mosaics, brushStrokes, embeddedImages } = saved;
-    return { ...page, width, height, imageUrl, imageBytes, sceneId, blocks, annotations, mosaics, brushStrokes, embeddedImages };
+    return { ...page, width, height, imageUrl, imageBytes, sceneId, blocks, blocksDetected: saved.blocksDetected,
+      annotations, mosaics, brushStrokes, embeddedImages };
   });
 }
 
@@ -388,6 +410,7 @@ export default function WorkspaceView({
   exportAction,
   onChangeExportAction,
   pages,
+  history,
   captureValidationContext,
   checkPreviewValidation,
   validationIssues,
@@ -410,7 +433,6 @@ export default function WorkspaceView({
   getWorkspaceGeneration,
   embeddedDropRef,
   onUpdatePages,
-  onHydratePageBlocks,
   onUpdateGroupNotes,
   onOpenFiles,
   onPasteImage,
@@ -524,6 +546,7 @@ export default function WorkspaceView({
   const toolRef = useRef(tool);
   const toolBeforeExplodeRef = useRef<ToolMode>('box');
   const explodeInteractive = explodeActive && tool === 'explode';
+  const drawingSlice = explodeActive && tool === 'box';
   const activePageIdRef = useRef(activePage?.id);
   activePageIdRef.current = activePage?.id;
   const mountedRef = useRef(false);
@@ -585,8 +608,11 @@ export default function WorkspaceView({
   const [brushMode, setBrushMode] = useState<'pen' | 'highlighter'>('pen');
   const [brushColor, setBrushColor] = useState('#FF453A');
   const [brushWidth, setBrushWidth] = useState(4);
-  const [activeStroke, setActiveStroke] = useState<BrushStroke | null>(null);
-  const brushSessionRef = useRef<(CanvasPointer & { stroke: BrushStroke }) | null>(null);
+  const [activeStroke, setActiveStroke] = useState<{
+    color: string; width: number; opacity?: number; initialPath: string;
+  } | null>(null);
+  const previewPathRef = useRef<SVGPathElement>(null);
+  const brushSessionRef = useRef<(CanvasPointer & { stroke: BrushStroke; path: string }) | null>(null);
 
   // Interactive crop state
   const [cropRect, setCropRect] = useState<PixelRect | null>(null);
@@ -606,13 +632,8 @@ export default function WorkspaceView({
 
   // Draft box / mosaic draw / manual Explode cut-draw state
   const [draftBox, setDraftBox] = useState<PixelRect | null>(null);
-  const [manualCutBox, setManualCutBox] = useState<PixelRect | null>(null);
   const drawSessionRef = useRef<DrawSession | null>(null);
-  const manualCutStartRef = useRef<(CanvasPointer & PixelPoint) | null>(null);
 
-  // Undo / Redo stacks
-  const undoStackRef = useRef<GalleryPage[][]>([]);
-  const redoStackRef = useRef<GalleryPage[][]>([]);
   const [, setHistoryTick] = useState(0);
 
   // Window-tracked drag sessions
@@ -624,9 +645,6 @@ export default function WorkspaceView({
   }) | null>(null);
   const updatePagesRef = useRef(onUpdatePages);
   updatePagesRef.current = onUpdatePages;
-  const hydratePageBlocksRef = useRef(onHydratePageBlocks);
-  hydratePageBlocksRef.current = onHydratePageBlocks;
-  const requestedDetectKeysRef = useRef<Set<string>>(new Set());
 
   // Video timeline preview shell
   const [videoMode, setVideoMode] = useState(false);
@@ -665,44 +683,6 @@ export default function WorkspaceView({
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, []);
-
-  const activePageIdForDetect = activePage?.id ?? '';
-  const activePageUrlForDetect = activePage?.imageUrl ?? '';
-  const activePageBlockCount = activePage?.blocks.length ?? 0;
-  const activePageIsVideo = Boolean(activePage?.isVideo);
-
-  useEffect(() => {
-    if (
-      !explodeActive ||
-      !isDesktopWebView() ||
-      !activePageIdForDetect ||
-      activePageIsVideo ||
-      activePageBlockCount > 0
-    ) {
-      return;
-    }
-    const detectKey = `${activePageIdForDetect}|${activePageUrlForDetect}`;
-    if (requestedDetectKeysRef.current.has(detectKey)) return;
-    requestedDetectKeysRef.current.add(detectKey);
-
-    desktopRpc<{ blocks?: ExplodeBlock[] }>('detect.regions', { pageId: activePageIdForDetect })
-      .then((res) => {
-        const blocks = Array.isArray(res?.blocks) ? res.blocks : [];
-        if (blocks.length === 0) return;
-        if (hydratePageBlocksRef.current) {
-          hydratePageBlocksRef.current(activePageIdForDetect, blocks);
-          return;
-        }
-        updatePagesRef.current((prev) =>
-          prev.map((p) =>
-            p.id === activePageIdForDetect && p.blocks.length === 0 ? { ...p, blocks } : p
-          )
-        );
-      })
-      .catch(() => {
-        requestedDetectKeysRef.current.delete(detectKey);
-      });
-  }, [explodeActive, activePageIdForDetect, activePageUrlForDetect, activePageBlockCount, activePageIsVideo]);
 
   useEffect(
     () => () => {
@@ -790,8 +770,9 @@ export default function WorkspaceView({
   };
 
   const pushUndoSnapshot = (snapshot: GalleryPage[]) => {
-    undoStackRef.current = [...undoStackRef.current.slice(-39), snapshot];
-    redoStackRef.current = [];
+    history.undo.push(snapshot);
+    if (history.undo.length > 40) history.undo.shift();
+    history.redo.length = 0;
     setHistoryTick((t) => t + 1);
   };
 
@@ -820,22 +801,13 @@ export default function WorkspaceView({
           current.has(note.id) ? [current.get(note.id)!] : []);
         return {
           ...page,
-          blocks: page.blocks.map((block) => block.id === drag.blockId ? { ...block, dest: drag.origDest } : block),
+          blocks: drag.snapshot.blocks,
           annotations: [...restored, ...page.annotations.filter((note) => !originalIds.has(note.id) && note.id !== createdMoveId)],
         };
       }));
     }
     setSelectedNoteId(drag.origSelectedNoteId);
     releasePointer(drag);
-    return true;
-  };
-
-  const cancelManualCut = (pointerId?: number) => {
-    const cut = manualCutStartRef.current;
-    if (!cut || (pointerId !== undefined && cut.pointerId !== pointerId)) return false;
-    manualCutStartRef.current = null;
-    setManualCutBox(null);
-    releasePointer(cut);
     return true;
   };
 
@@ -880,7 +852,6 @@ export default function WorkspaceView({
     if (previous === next) return;
     if (previous === 'explode') {
       finishExplodeDrag();
-      cancelManualCut();
       setSelectedBlockId(null);
     }
     if (previous === 'crop') {
@@ -904,7 +875,7 @@ export default function WorkspaceView({
   const commitPages = (updater: (prev: GalleryPage[]) => GalleryPage[]) => {
     updatePagesRef.current((prev) => {
       const next = updater(prev);
-      const snapshot = prev.filter((page) => next.find((candidate) => candidate.id === page.id) !== page);
+      const snapshot = prev.filter((page, index) => next[index] !== page);
       if (!snapshot.length) return prev;
       pushUndoSnapshot(snapshot);
       return next;
@@ -1019,11 +990,11 @@ export default function WorkspaceView({
     return () => { embeddedDropRef.current = null; };
   });
 
-  const syncDesktopPageAfterUndoRedo = (restoredPages: GalleryPage[], currentPages: GalleryPage[]) => {
+  const syncDesktopPageAfterUndoRedo = (snapshot: Map<string, GalleryPage>, affected: GalleryPage[]) => {
     if (!isDesktopWebView()) return;
-    for (const restored of restoredPages) {
-      const current = currentPages.find((page) => page.id === restored.id);
-      if (!current || restored.imageUrl === current.imageUrl || !restored.imageUrl?.startsWith('data:image/png;base64,')) continue;
+    for (const current of affected) {
+      const restored = snapshot.get(current.id)!;
+      if (restored.imageUrl === current.imageUrl || !restored.imageUrl?.startsWith('data:image/png;base64,')) continue;
       const pngBase64 = restored.imageUrl.split(',')[1];
       const { blocks, annotations } = restored;
       void desktopRpc('image.updatePage', { pageId: restored.id, pngBase64, layoutPage: { blocks, annotations } })
@@ -1033,23 +1004,19 @@ export default function WorkspaceView({
 
   const restoreHistory = (undo: boolean) => {
     if (pendingCropRef.current) return;
-    const from = undo ? undoStackRef : redoStackRef;
-    const to = undo ? redoStackRef : undoStackRef;
-    const snapshot = from.current.at(-1);
+    const from = undo ? history.undo : history.redo;
+    const to = undo ? history.redo : history.undo;
+    const snapshot = from.pop();
     if (!snapshot) return;
     cancelAnnotationDrag();
     cancelEmbeddedDrag();
+    const saved = new Map(snapshot.map((page) => [page.id, page]));
     updatePagesRef.current((prev) => {
-      from.current = from.current.slice(0, -1);
-      const affected = prev.filter((page) => snapshot.some(({ id }) => id === page.id));
-      if (!affected.length) {
-        setHistoryTick((tick) => tick + 1);
-        return prev;
-      }
-      to.current = [...to.current.slice(-39), affected];
-      const restored = restoreCanvasStates(prev, snapshot);
-      setHistoryTick((tick) => tick + 1);
-      syncDesktopPageAfterUndoRedo(restored, prev);
+      const affected = prev.filter((page) => saved.has(page.id));
+      if (!affected.length) return prev;
+      to.push(affected);
+      const restored = restoreCanvasStates(prev, saved);
+      syncDesktopPageAfterUndoRedo(saved, affected);
       onToast(undo ? t("workspace.undone") : t("workspace.redone"));
       return restored;
     });
@@ -1072,7 +1039,6 @@ export default function WorkspaceView({
     };
   }, [activePage?.id, activePage?.imageUrl, activePage?.sceneId, activePage?.width, activePage?.height]);
 
-  const prepareExplode = explodeActive;
   useLayoutEffect(() => {
     const canvas = resultCanvasRef.current;
     const bitmap = sourceBitmapRef.current;
@@ -1081,7 +1047,7 @@ export default function WorkspaceView({
     const { width, height, mosaics = [], brushStrokes = [] } = activePage;
     const blocks = activePage.blocks.filter(isBlockTransformed);
     const hasComposition = Boolean(blocks.length || mosaics.length || brushStrokes.length);
-    if (!bitmap || (!prepareExplode && !hasComposition)) {
+    if (!bitmap || !hasComposition) {
       canvas.hidden = true;
       media.style.visibility = '';
       compositionRef.current = null;
@@ -1094,8 +1060,20 @@ export default function WorkspaceView({
     const postStrokes = brushStrokes.filter((edit) => edit.layer === 'post-explode');
     const sameItems = <T,>(a: T[], b: T[]) => a.length === b.length && a.every((item, i) => item === b[i]);
     const cached = compositionRef.current;
-    const reuseSource = cached && cached.bitmap === bitmap && cached.source.width === width &&
-      cached.source.height === height && sameItems(cached.preMosaics, preMosaics) && sameItems(cached.preStrokes, preStrokes);
+    const sameBase = cached && cached.bitmap === bitmap && cached.source.width === width &&
+      cached.source.height === height && sameItems(cached.preMosaics, preMosaics);
+    if (!blocks.length && !postMosaics.length && !postStrokes.length) {
+      // With no moved pieces, the visible canvas is the only layer we need.
+      const appendStroke = sameBase && cached.source === canvas && preStrokes.length === cached.preStrokes.length + 1 &&
+        cached.preStrokes.every((stroke, index) => preStrokes[index] === stroke);
+      if (appendStroke) drawBrushStrokesOnContext(canvas.getContext('2d')!, [preStrokes.at(-1)!], width, height);
+      else paintRedactedSource(canvas, bitmap, preMosaics, preStrokes);
+      compositionRef.current = { bitmap, source: canvas, composite: canvas, blocks, preMosaics, preStrokes, postMosaics, postStrokes };
+      media.style.visibility = 'hidden';
+      canvas.hidden = false;
+      return;
+    }
+    const reuseSource = sameBase && cached.source !== canvas && sameItems(cached.preStrokes, preStrokes);
     const source = reuseSource ? cached.source : createRedactedSource(bitmap, width, height, preMosaics, preStrokes);
     const composite = reuseSource ? cached.composite : document.createElement('canvas');
     if (!reuseSource) {
@@ -1103,17 +1081,12 @@ export default function WorkspaceView({
       composite.height = height;
     }
 
-    // During a drag, only the changed slices and cavities need to be repainted.
-    const oldBlocks = cached?.blocks ?? [];
-    const dirty = reuseSource ? [...oldBlocks.filter((item) => !blocks.includes(item))
-      .flatMap((item) => blocks.some(({ id }) => id === item.id) ? [item.dest] : [item.source, item.dest]),
-      ...blocks.filter((item) => !oldBlocks.includes(item))
-        .flatMap((item) => oldBlocks.some(({ id }) => id === item.id) ? [item.dest] : [item.source, item.dest])]
-      .map((rect) => ({ x1: Math.floor(rect.x1) - 1, y1: Math.floor(rect.y1) - 1,
-        x2: Math.ceil(rect.x2) + 1, y2: Math.ceil(rect.y2) + 1 })) : undefined;
+    // A drag changes the destinations in place. When membership or source geometry
+    // changes, repaint the cavities too (including holes left in a moved parent).
+    const dirty = reuseSource ? movedDestinations(cached.blocks, blocks) : undefined;
     if (!dirty || dirty.length) paintExplodedComposite(composite, source, blocks, dirty);
     const samePostEdits = reuseSource && sameItems(cached.postMosaics, postMosaics) && sameItems(cached.postStrokes, postStrokes);
-    if (!samePostEdits) {
+    if (!samePostEdits || !dirty) {
       paintResult(canvas, composite, postMosaics, postStrokes);
     } else if (dirty?.length) {
       const affected = postMosaics.filter((edit) => dirty.some((area) =>
@@ -1121,9 +1094,9 @@ export default function WorkspaceView({
       paintResult(canvas, composite, postMosaics, postStrokes, [...dirty, ...affected.map((edit) => edit.rect)]);
     }
     compositionRef.current = { bitmap, source, composite, blocks, preMosaics, preStrokes, postMosaics, postStrokes };
-    media.style.visibility = hasComposition ? 'hidden' : '';
-    canvas.hidden = !hasComposition;
-  }, [prepareExplode, activePage?.id, activePage?.imageUrl, activePage?.sceneId, activePage?.blocks, activePage?.mosaics,
+    media.style.visibility = 'hidden';
+    canvas.hidden = false;
+  }, [activePage?.id, activePage?.imageUrl, activePage?.sceneId, activePage?.blocks, activePage?.mosaics,
     activePage?.brushStrokes, activePage?.width, activePage?.height, bitmapReadyTick]);
 
 
@@ -1144,7 +1117,6 @@ export default function WorkspaceView({
     setCanvasView((view) => ({ ...view, panOffset: FIT_VIEW.panOffset }));
     setVideoMode(false);
     finishExplodeDrag();
-    cancelManualCut();
     cancelAnnotationDrag();
     cancelBoxDraw();
     cancelBrushStroke();
@@ -1296,15 +1268,14 @@ export default function WorkspaceView({
       const previousImageUrl = target.imageUrl?.startsWith('data:image/png;base64,') || target.sceneId
         ? target.imageUrl : cropPageBitmap(bmp, target.width, target.height,
           { x1: 0, y1: 0, x2: target.width, y2: target.height }).dataUrl;
+      if (!cropped.pngBase64 || (!previousImageUrl && !target.sceneId))
+        throw new Error(t("workspace.thisCanvasImageCouldnTBeEncoded"));
       let blocks: ExplodeBlock[] = [];
       if (isDesktopWebView() && !target.sceneId) {
-        if (!sameWorkspace() || !sameCropSession()) return;
         const result = await desktopRpc<{ blocks?: ExplodeBlock[] }>(
           'image.updatePage', { pageId: target.id, pngBase64: cropped.pngBase64 });
         if (Array.isArray(result?.blocks)) blocks = result.blocks;
-      }
-      if (!sameWorkspace()) return;
-      if (!blocks.length) {
+      } else {
         const image = new Image();
         image.src = cropped.dataUrl;
         await image.decode();
@@ -1315,7 +1286,6 @@ export default function WorkspaceView({
       const annotationDrag = takeAnnotationDrag(undefined, target.id);
       if (drawSessionRef.current?.pageId === target.id) cancelBoxDraw();
       if (brushSessionRef.current?.pageId === target.id) cancelBrushStroke();
-      if (manualCutStartRef.current?.pageId === target.id) cancelManualCut();
       if (explodeDragRef.current?.pageId === target.id) cancelExplodeDrag();
       if (cropDragRef.current?.sessionId === session.sessionId) endCropDrag();
 
@@ -1367,7 +1337,7 @@ export default function WorkspaceView({
         return prev.map((item) => {
           if (item !== page) return item;
           const next = { ...base, width: cropped.width, height: cropped.height, imageUrl: cropped.dataUrl,
-            sceneId: undefined, blocks, annotations, mosaics, brushStrokes };
+            sceneId: undefined, blocks, blocksDetected: true, annotations, mosaics, brushStrokes };
           return base.embeddedImages?.length
             ? withEmbeddedImages(next, base.embeddedImages.flatMap((image) => embeddedImages.cropImage(image, crop)))
             : next;
@@ -1422,7 +1392,17 @@ export default function WorkspaceView({
   };
 
   const blocks = activePage?.blocks;
-  const smartBlocks = useMemo(() => smartSelectionBlocks(blocks ?? []), [blocks]);
+  const notesByBlock = useMemo(() => {
+    const linked = new Map<string, AnnotationItem>();
+    if (explodeActive) {
+      for (const note of activePage.annotations)
+        if (note.blockId && !linked.has(note.blockId)) linked.set(note.blockId, note);
+    }
+    return linked;
+  }, [activePage.annotations, explodeActive]);
+  const selectedBlock = explodeInteractive ? blocks?.find((block) => block.id === selectedBlockId) : undefined;
+  const canDismissBlock = selectedBlock && !selectedBlock.manual && !isBlockTransformed(selectedBlock);
+  const smartBlocks = useMemo(() => tool === 'smart' && blocks ? smartSelectionBlocks(blocks) : [], [tool, blocks]);
   const explodeStack = useMemo(() => new Map(explodeActive ? [...(blocks ?? [])]
     .sort((a, b) => rectArea(b.dest) - rectArea(a.dest))
     .map(({ id }, index) => [id, index]) : []), [blocks, explodeActive]);
@@ -1589,7 +1569,8 @@ export default function WorkspaceView({
           const y1 = Math.max(0, Math.min(ex.pageH - h, ex.origDest.y1 + Math.round(dyRaw)));
           nextDest = { x1, y1, x2: x1 + w, y2: y1 + h };
         } else {
-          nextDest = computeResizeRect(ex.origDest, ex.handle ?? 'se', dxRaw, dyRaw, ex.pageW, ex.pageH, 18);
+          const minimum = Math.min(18, ex.origDest.x2 - ex.origDest.x1, ex.origDest.y2 - ex.origDest.y1);
+          nextDest = computeResizeRect(ex.origDest, ex.handle ?? 'se', dxRaw, dyRaw, ex.pageW, ex.pageH, minimum);
         }
         if (!hasBlockTransform(ex.origDest, nextDest)) nextDest = ex.origDest;
         if (!hasBlockTransform(ex.source, nextDest) && hasBlockTransform(ex.source, ex.origDest)) nextDest = ex.source;
@@ -1599,8 +1580,9 @@ export default function WorkspaceView({
         const original = ex.snapshot;
         const block = original.blocks.find((candidate) => candidate.id === ex.blockId);
         if (!block) return;
+        const moving = nextDest === ex.origDest ? block : { ...block, source: ex.source };
         updatePagesRef.current((prev) => prev.map((page) =>
-          page.id === ex.pageId ? moveBlock(page, block, nextDest, original.annotations) : page));
+          page.id === ex.pageId ? moveBlock(page, moving, nextDest, original.annotations) : page));
         if (hasBlockTransform(ex.source, nextDest)) {
           setSelectedNoteId(original.annotations.find((note) => note.blockId === ex.blockId)?.id ?? 'move-' + ex.blockId);
         }
@@ -1724,7 +1706,7 @@ export default function WorkspaceView({
       prev.map((page) => {
         if (page.id !== targetPageId) return page;
         const number = nextNoteNumber(page.annotations);
-        const parent = partial.rect ? noteParent(partial.rect, page.blocks) : null;
+        const parent = partial.rect && !partial.blockId ? noteParent(partial.rect, page.blocks) : null;
         const created: AnnotationItem = { id: newId, number, ...partial, parent };
         return { ...page, annotations: [...page.annotations, created] };
       })
@@ -1805,15 +1787,6 @@ export default function WorkspaceView({
       return;
     }
 
-    if (explodeInteractive) {
-      if (manualCutStartRef.current || explodeDragRef.current || isCropLocked(activePage.id)) return;
-      setSelectedBlockId(null);
-      event.currentTarget.setPointerCapture(event.pointerId);
-      manualCutStartRef.current = { ...pointer, ...pt };
-      setManualCutBox({ x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y });
-      return;
-    }
-
     if (tool === 'brush') {
       if (brushSessionRef.current) return;
       event.currentTarget.setPointerCapture(event.pointerId);
@@ -1825,8 +1798,10 @@ export default function WorkspaceView({
         opacity: brushMode === 'highlighter' ? 0.38 : 1,
         layer: hasTransformedBlocks ? 'post-explode' : 'pre-explode',
       };
-      brushSessionRef.current = { ...pointer, stroke };
-      setActiveStroke(stroke);
+      const path = `M ${pt.x} ${pt.y}`;
+      brushSessionRef.current = { ...pointer, stroke, path };
+      setActiveStroke({ color: stroke.color, width: stroke.width, opacity: stroke.opacity,
+        initialPath: `${path} L ${pt.x + 0.1} ${pt.y + 0.1}` });
       return;
     }
 
@@ -1835,13 +1810,21 @@ export default function WorkspaceView({
       return;
     }
 
-    if (tool === 'box' || tool === 'mosaic' || tool === 'smart') {
-      if (drawSessionRef.current) return;
+    if (tool === 'box' || tool === 'mosaic' || tool === 'smart' || tool === 'explode') {
+      if (drawSessionRef.current || explodeDragRef.current) return;
+      const mode = tool === 'explode' || drawingSlice ? 'cut' : tool;
+      if (mode === 'cut') {
+        if (isCropLocked(activePage.id)) return;
+        setSelectedBlockId(null);
+        setSelectedNoteId('');
+        setInlineEditNoteId(null);
+        setHoveredNoteId(null);
+      }
       setSelectedMosaicId(null);
       event.currentTarget.setPointerCapture(event.pointerId);
       const dragging = tool !== 'smart';
       drawSessionRef.current = {
-        ...pointer, mode: tool, startPt: pt, startClientX: event.clientX, startClientY: event.clientY, dragging,
+        ...pointer, mode, startPt: pt, startClientX: event.clientX, startClientY: event.clientY, dragging,
       };
       if (dragging) setDraftBox(rectBetween(pt, pt));
     }
@@ -1897,15 +1880,12 @@ export default function WorkspaceView({
       const points = brush.stroke.points;
       const last = points[points.length - 1];
       if (Math.hypot(pt.x - last.x, pt.y - last.y) >= 2) {
-        brush.stroke = { ...brush.stroke, points: [...points, pt] };
-        setActiveStroke(brush.stroke);
+        // Only the last straight segment is provisional. Earlier curves never change.
+        if (points.length > 1)
+          brush.path += ` Q ${last.x} ${last.y} ${(last.x + pt.x) / 2} ${(last.y + pt.y) / 2}`;
+        points.push(pt);
+        previewPathRef.current?.setAttribute('d', `${brush.path} L ${pt.x} ${pt.y}`);
       }
-      return;
-    }
-
-    const cut = manualCutStartRef.current;
-    if (cut?.pointerId === event.pointerId) {
-      setManualCutBox(rectBetween(cut, pt));
       return;
     }
 
@@ -1948,6 +1928,9 @@ export default function WorkspaceView({
     if (brush?.pointerId === event.pointerId) {
       cancelBrushStroke(event.pointerId);
       if (brush.pageId === activePage?.id) {
+        const end = clientToPixel(event.clientX, event.clientY);
+        const last = brush.stroke.points.at(-1)!;
+        if (Math.hypot(end.x - last.x, end.y - last.y) >= 2) brush.stroke.points.push(end);
         commitPages((prev) => prev.map((page) => page.id !== brush.pageId ? page :
           { ...page, brushStrokes: [...(page.brushStrokes ?? []), brush.stroke] }));
       }
@@ -1955,27 +1938,38 @@ export default function WorkspaceView({
     }
 
     const pt = clientToPixel(event.clientX, event.clientY);
-    const cut = manualCutStartRef.current;
-    if (cut?.pointerId === event.pointerId) {
-      cancelManualCut(event.pointerId);
-      if (cut.pageId !== activePage?.id || isCropLocked(cut.pageId)) return;
-      const rect = rectBetween(cut, pt);
-      if (rect.x2 - rect.x1 >= 18 && rect.y2 - rect.y1 >= 18) {
-        const id = 'manual-' + Date.now();
-        const block: ExplodeBlock = { id, source: rect, dest: { ...rect }, manual: true };
-        commitPages((prev) => prev.map((page) => page.id !== cut.pageId ? page :
-          { ...page, blocks: [...page.blocks, block] }));
-        setSelectedBlockId(id);
-        onToast(t("workspace.regionSplitDragItToMoveIt"));
-      }
-      return;
-    }
-
     const draw = drawSessionRef.current;
     if (!draw || draw.pointerId !== event.pointerId) return;
     cancelBoxDraw(event.pointerId);
     if (draw.pageId !== activePage?.id) return;
     const rect = rectBetween(draw.startPt, pt);
+    if (draw.mode === 'cut') {
+      if (isCropLocked(draw.pageId)) return;
+      if (!exceedsDragThreshold(draw, event)) {
+        // A click can still select a suggestion. Only a drag creates a new slice.
+        const hit = blocksAtPoint(activePage.blocks, draw.startPt)[0];
+        if (hit) {
+          selectTool('explode');
+          setSelectedBlockId(hit.id);
+        }
+        return;
+      }
+      if (rect.x2 - rect.x1 < 2 || rect.y2 - rect.y1 < 2) return;
+      const existing = activePage.blocks.find((item) => sameRect(item.dest, rect) && (item.manual || isBlockTransformed(item)));
+      if (existing) {
+        selectTool('explode');
+        setSelectedBlockId(existing.id);
+        return;
+      }
+      const id = 'manual-' + Date.now();
+      const block: ExplodeBlock = { id, source: rect, dest: { ...rect }, manual: true };
+      commitPages((prev) => prev.map((page) => page.id !== draw.pageId ? page :
+        { ...page, blocks: [...page.blocks, block] }));
+      selectTool('explode');
+      setSelectedBlockId(id);
+      onToast(t("workspace.regionSplitDragItToMoveIt"));
+      return;
+    }
     if (draw.mode === 'smart') {
       if (draw.dragging || exceedsDragThreshold(draw, event)) {
         commitBoxAnnotation(rect, draw, event);
@@ -2012,7 +2006,6 @@ export default function WorkspaceView({
     cancelEmbeddedDrag(event.pointerId);
     cancelBoxDraw(event.pointerId);
     cancelBrushStroke(event.pointerId);
-    cancelManualCut(event.pointerId);
   };
 
   const startExplodeSession = (
@@ -2028,8 +2021,8 @@ export default function WorkspaceView({
     if (!el || !activePage) return;
     const rect = el.getBoundingClientRect();
     setSelectedBlockId(block.id);
-    const linked = activePage.annotations.find((a) => a.blockId === block.id);
-    if (linked) setSelectedNoteId(linked.id);
+    setSelectedMosaicId(null);
+    setSelectedNoteId(notesByBlock.get(block.id)?.id ?? '');
 
     event.currentTarget.setPointerCapture(event.pointerId);
     explodeDragRef.current = {
@@ -2043,7 +2036,7 @@ export default function WorkspaceView({
       startClientY: event.clientY,
       origDest: block.dest,
       dest: block.dest,
-      source: { ...block.source },
+      source: sliceSource(block, activePage.blocks),
       pageW: activePage.width,
       pageH: activePage.height,
       scaleX: activePage.width / rect.width,
@@ -2133,6 +2126,15 @@ export default function WorkspaceView({
     };
   };
 
+  const dismissDetectedBlock = () => {
+    if (!canDismissBlock || isCropLocked(activePage.id) || explodeDragRef.current) return;
+    commitPages((prev) => prev.map((page) => page.id === activePage.id
+      ? { ...page, blocks: page.blocks.filter(({ id }) => id !== selectedBlock.id), blocksDetected: true }
+      : page));
+    setSelectedBlockId(null);
+    setHoverBlockId(null);
+  };
+
   const resetBlockMovement = (blockId: string) => {
     if (isCropLocked(activePage.id)) return;
     commitPages((prev) => prev.map((page) => {
@@ -2175,17 +2177,14 @@ export default function WorkspaceView({
   };
 
   const updateNoteText = (note: AnnotationItem, val: string) => {
-    onUpdatePages((prev) =>
-      prev.map((p) =>
-        p.id !== activePage.id
-          ? p
-          : {
-              ...p,
-              annotations: p.annotations.map((a, index) => (index === activePage.annotations.indexOf(note)
-                ? { ...a, text: val } : a)),
-            }
-      )
-    );
+    const index = activePage.annotations.indexOf(note);
+    if (index < 0) return;
+    onUpdatePages((prev) => prev.map((page) => {
+      if (page.id !== activePage.id || page.annotations[index]?.id !== note.id) return page;
+      const annotations = page.annotations.slice();
+      annotations[index] = { ...annotations[index], text: val };
+      return { ...page, annotations };
+    }));
   };
 
   const closeNoteEditor = (note: AnnotationItem, cancel = false) => {
@@ -2223,7 +2222,7 @@ export default function WorkspaceView({
       return;
     }
     finishExplodeDrag();
-    cancelManualCut();
+    if (drawSessionRef.current?.mode === 'cut') cancelBoxDraw();
     explodeActiveRef.current = false;
     setExplodeActive(false);
     setShowExplosionWave(false);
@@ -2241,10 +2240,7 @@ export default function WorkspaceView({
   const handleCopyAnnotatedImage = async (includeNotesPanel = false) => {
     if (includeNotesPanel && isDesktopWebView()) {
       try {
-        const { pages: [page] } = await attachRedactedPagesToPayload([activePage], [], artboardMediaRef.current);
-        if ((page.mosaics?.length || page.brushStrokes?.length) && !page.redactedPngBase64) {
-          throw new Error(t("workspace.thisCanvasImageCouldnTBeEncoded"));
-        }
+        const { pages: [page] } = await attachRedactedPagesToPayload([activePage], [], t, artboardMediaRef.current);
         await desktopRpc('clipboard.copyImage', { page });
         onToast(t("workspace.annotatedImageCopied"));
       } catch (err) {
@@ -2312,12 +2308,10 @@ export default function WorkspaceView({
       onToast(t("workspace.pinningImagesIsAvailableInTheWindows"));
       return;
     }
-    const rendered = await buildRenderedPngForActivePage();
     try {
-      await desktopRpc('pin.page', {
-        pageId: activePage.id,
-        pngBase64: rendered?.pngBase64 ?? '',
-      });
+      const rendered = await buildRenderedPngForActivePage();
+      if (!rendered?.pngBase64) throw new Error(t("workspace.thisCanvasImageCouldnTBeEncoded"));
+      await desktopRpc('pin.page', { pageId: activePage.id, pngBase64: rendered.pngBase64 });
       onToast(t("workspace.imagePinnedInAFloatingWindow"));
     } catch (err) {
       onToast(err instanceof Error ? err.message : t("workspace.couldNotPinThisPage"));
@@ -2343,17 +2337,14 @@ export default function WorkspaceView({
       }
       return;
     }
-    const json = JSON.stringify(buildFeedbackPayload(pages, groupNotes), null, 2);
-    const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${activePage?.name || 'edithere-project'}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadFeedbackJson(`${activePage?.name || 'edithere-project'}.json`);
     onToast(t("workspace.projectJsonExported"));
   };
 
-  const liveJson = JSON.stringify(buildFeedbackPayload(pages, groupNotes), null, 2);
+  // Pointer events should never serialize a gallery. Reuse exactly what the open preview shows.
+  const formatJson = () => JSON.stringify(buildFeedbackPayload(pages, groupNotes), null, 2);
+  const previewJson = useMemo(() => jsonOpen ? formatJson() : undefined, [jsonOpen, pages, groupNotes]);
+  const feedbackJson = () => previewJson ?? formatJson();
 
   const copyJson = async () => {
     if (checkPreviewValidation()) return;
@@ -2363,7 +2354,7 @@ export default function WorkspaceView({
         const payload = await prepareWorkspaceSnapshot(artboardMediaRef.current);
         await desktopRpc('clipboard.copyJsonText', { payload });
       } else {
-        await navigator.clipboard.writeText(liveJson);
+        await navigator.clipboard.writeText(feedbackJson());
       }
       onToast(t("workspace.feedbackJsonCopied"));
     } catch (err) {
@@ -2385,7 +2376,7 @@ export default function WorkspaceView({
         const png = await (await fetch(dataUrl)).blob();
         await navigator.clipboard.write([new ClipboardItem({
           'image/png': png,
-          'text/plain': new Blob([liveJson], { type: 'text/plain' }),
+          'text/plain': new Blob([feedbackJson()], { type: 'text/plain' }),
         })]);
         onToast(t("workspace.copiedJsonImageItems", { count: 2 }));
       } catch (err) {
@@ -2395,7 +2386,7 @@ export default function WorkspaceView({
       return;
     }
     try {
-      const redactedPayload = await attachRedactedPagesToPayload(pages, groupNotes, artboardMediaRef.current);
+      const redactedPayload = await attachRedactedPagesToPayload(pages, groupNotes, t, artboardMediaRef.current);
       const res = await desktopRpc<{ files?: number }>(
         'clipboard.copyFeedbackBundle',
         { payload: redactedPayload }
@@ -2425,13 +2416,17 @@ export default function WorkspaceView({
       }
       return;
     }
-    const url = URL.createObjectURL(new Blob([liveJson], { type: 'application/json' }));
+    downloadFeedbackJson('edithere-gallery-feedback.json');
+    onToast(t("workspace.feedbackJsonDownloaded"));
+  };
+
+  const downloadFeedbackJson = (name: string) => {
+    const url = URL.createObjectURL(new Blob([feedbackJson()], { type: 'application/json' }));
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'edithere-gallery-feedback.json';
+    a.download = name;
     a.click();
     URL.revokeObjectURL(url);
-    onToast(t("workspace.feedbackJsonDownloaded"));
   };
 
   const exportActions = {
@@ -2483,10 +2478,12 @@ export default function WorkspaceView({
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
       </div>
-      <button className={dock ? 'dock-tool analyze-cta' : 'button primary'} onClick={onAnalyze}
-        {...(dock ? tipProps(t("workspace.openAiAnalysis")) : {})}>
-        <AiSparkleIcon size={15} /><span>{t("app.aiAnalysis")}</span>
-      </button>
+      {onAnalyze && (
+        <button className={dock ? 'dock-tool analyze-cta' : 'button primary'} onClick={onAnalyze}
+          {...(dock ? tipProps(t("workspace.openAiAnalysis")) : {})}>
+          <AiSparkleIcon size={15} /><span>{t("app.aiAnalysis")}</span>
+        </button>
+      )}
     </>;
   };
 
@@ -2505,6 +2502,7 @@ export default function WorkspaceView({
     redo: handleRedo,
     fit: resetCanvasView,
     delete: () => {
+      if (canDismissBlock) return dismissDetectedBlock();
       if (selectedMosaicId) {
         if (isCropLocked(activePage.id)) return;
         commitPages((prev) => prev.map((page) => page.id === activePage.id
@@ -2522,7 +2520,7 @@ export default function WorkspaceView({
         setSelectedEmbed(null);
         return;
       }
-      if (cancelAnnotationDrag() || cancelExplodeDrag() || cancelManualCut() ||
+      if (cancelAnnotationDrag() || cancelExplodeDrag() ||
           cancelBoxDraw() || cancelBrushStroke() || endPanDrag(undefined, true)) return;
       if (jsonOpen) {
         setJsonOpen(false);
@@ -2617,7 +2615,6 @@ export default function WorkspaceView({
       cancelAnnotationDrag();
       cancelEmbeddedDrag();
       finishExplodeDrag();
-      cancelManualCut();
       cancelBoxDraw();
       cancelBrushStroke();
       endPanDrag();
@@ -2661,17 +2658,26 @@ export default function WorkspaceView({
     t(note.embeddedImageId ? 'workspace.embeddedImageNotePlaceholder' :
       note.movement ? 'workspace.clickToAddANoteAPosition' : 'validation.requiredText');
   const localIssues = useMemo(
-    () => collectPreviewIssues([activePage].filter(Boolean), groupNotes, false),
-    [activePage?.annotations, activePage?.id, activePage?.width, activePage?.height, groupNotes],
+    () => collectPreviewIssues([activePage], groupNotes, false),
+    [activePage.annotations, activePage.embeddedImages, activePage.id, activePage.width, activePage.height, groupNotes],
   );
-  const pageIssues = new Map<number, ValidationIssue>();
-  const groupIssues = new Map<number, ValidationIssue>();
-  for (const issue of [...validationIssues, ...localIssues]) {
-    const target = resolveValidationTarget(issue, pages, groupNotes);
-    if (!target || (target.pageId && target.pageId !== activePage?.id)) continue;
-    const index = target.pageId ? pageIssues : groupIssues;
-    if (!index.has(target.index)) index.set(target.index, issue);
-  }
+  const { pageIssues, groupIssues } = useMemo(() => {
+    const pageIssues = new Map<number, ValidationIssue>();
+    const groupIssues = new Map<number, ValidationIssue>();
+    for (const issue of validationIssues) {
+      const target = resolveValidationTarget(issue, pages, groupNotes);
+      if (!target || (target.pageId && target.pageId !== activePage.id)) continue;
+      const index = target.pageId ? pageIssues : groupIssues;
+      if (!index.has(target.index)) index.set(target.index, issue);
+    }
+    // Preview issues were collected from these exact arrays, including duplicate IDs.
+    for (const issue of localIssues) {
+      const index = issue.noteIndex ?? issue.groupNoteIndex;
+      const target = issue.pageId ? pageIssues : groupIssues;
+      if (index && !target.has(index - 1)) target.set(index - 1, issue);
+    }
+    return { pageIssues, groupIssues };
+  }, [validationIssues, pages, groupNotes, activePage.id, localIssues]);
 
   const renderInlinePopover = (note: AnnotationItem, anchorX: number) => {
     const placeLeft = anchorX > activePage.width * 0.58;
@@ -2707,7 +2713,7 @@ export default function WorkspaceView({
             >
               <EditIcon size={12} />
             </button>
-            {note.blockId && (
+            {note.movement && note.blockId && (
               <button
                 className="icon-button"
                 title={t("workspace.resetComponentPosition")}
@@ -2777,8 +2783,8 @@ export default function WorkspaceView({
     const radius = Math.max(width, String(number).length * digitWidth + (inspectorOpen ? 14 : 16)) / 2;
     return -(radius * 1.12 + 7 * handleScale);
   };
-  const canUndo = !pendingCropPageId && undoStackRef.current.length > 0;
-  const canRedo = !pendingCropPageId && redoStackRef.current.length > 0;
+  const canUndo = !pendingCropPageId && history.undo.length > 0;
+  const canRedo = !pendingCropPageId && history.redo.length > 0;
   const componentButton = (
     <button className="button ghost sm" onClick={() => selectTool('explode')}
       {...tipProps(shortcutLabel(t("workspace.adjustOrSplitComponents"), 'component'))}>
@@ -2895,6 +2901,7 @@ export default function WorkspaceView({
                 tabIndex={-1}
                 className={`artboard ${isPanning ? 'is-panning' : ''} ${
                   isDrawingTool ? 'cursor-crosshair drawing-tool-active' : ''
+                } ${drawingSlice ? 'drawing-slice' : ''
                 } ${tool === 'smart' && draftBox ? 'cursor-crosshair' : ''
                 } ${explodeInteractive || tool === 'smart' ? 'component-hit-testing' : ''
                 }`}
@@ -2957,7 +2964,8 @@ export default function WorkspaceView({
                     aria-hidden="true"
                   >
                     <path
-                      d={strokeToSvgPath(activeStroke.points)}
+                      ref={previewPathRef}
+                      d={activeStroke.initialPath}
                       fill="none"
                       stroke={activeStroke.color}
                       strokeWidth={activeStroke.width}
@@ -3009,7 +3017,7 @@ export default function WorkspaceView({
                         const transformed = isBlockTransformed(block);
                         const isSelected = selectedBlockId === block.id;
                         const isHovered = explodeInteractive && hoverBlockId === block.id;
-                        const linkedNote = activePage.annotations.find((a) => a.blockId === block.id);
+                        const linkedNote = notesByBlock.get(block.id);
                         const offset = !hideAnnotations && linkedNote ? nwBadgeOffset(linkedNote.number) : 0;
 
                         return (
@@ -3017,7 +3025,7 @@ export default function WorkspaceView({
                             key={`guide-${block.id}`}
                             className={`explode-block ${!explodeInteractive || cropLocked ? 'passive' : ''} ${isSelected ? 'selected' : ''} ${isHovered ? 'hovered' : ''} ${transformed ? 'moved' : ''}`}
                             data-block-id={block.id}
-                            style={{ ...rectStyle(block.dest), zIndex: explodeStack.get(block.id) }}
+                            style={{ ...rectStyle(block.dest), zIndex: isSelected && block.manual ? explodeStack.size : explodeStack.get(block.id) }}
                             onPointerEnter={() => setHoverBlockId(block.id)}
                             onPointerLeave={() =>
                               setHoverBlockId((cur) => (cur === block.id ? null : cur))
@@ -3114,8 +3122,6 @@ export default function WorkspaceView({
                         })}
                       </svg>
                     )}
-
-                    {manualCutBox && <div className="box-draft-rect" style={rectStyle(manualCutBox)} />}
                   </>
                 )}
 
@@ -3517,7 +3523,34 @@ export default function WorkspaceView({
 
           {!videoMode && explodeActive && tool !== 'brush' && tool !== 'mosaic' && tool !== 'crop' && (
             <div className="dock-subbar" role="region" aria-label={t("workspace.explodedViewControls")}>
-              {explodeInteractive ? <span>{t("workspace.selectOrDragAComponentResizeWith")}</span> : componentButton}
+              {explodeInteractive ? (
+                <>
+                  {!selectedBlock && <span>{t("workspace.selectOrDragAComponentResizeWith")}</span>}
+                  {selectedBlock?.manual && !isBlockTransformed(selectedBlock) && <span>{t("workspace.dragToMoveSlice")}</span>}
+                  {canDismissBlock && (
+                    <button className="button ghost sm" disabled={cropLocked} onClick={dismissDetectedBlock}
+                      {...tipProps(shortcutLabel(t("workspace.dismissDetection"), 'delete'))}>
+                      <CloseIcon size={14} />{t("workspace.dismissDetection")}
+                    </button>
+                  )}
+                  {selectedBlock && isBlockTransformed(selectedBlock) && (
+                    <button className="button ghost sm" disabled={cropLocked} onClick={() => resetBlockMovement(selectedBlock.id)}>
+                      <ResetIcon size={12} />{t("workspace.resetComponentPosition")}
+                    </button>
+                  )}
+                  {selectedBlock?.manual && !activePage.annotations.some((note) => note.blockId === selectedBlock.id) && (
+                    <button className="button ghost sm" disabled={cropLocked}
+                      onClick={() => appendAnnotation({ kind: 'region', text: '', rect: selectedBlock.dest, blockId: selectedBlock.id })}>
+                      <NoteAddIcon size={14} />{t("workspace.annotateSlice")}
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  {tool === 'box' && <span>{t("workspace.drawSliceAnywhere")}</span>}
+                  {componentButton}
+                </>
+              )}
               {hasTransformedBlocks && (
                 <>
                   <span className="dock-subbar-sep" />
@@ -3926,9 +3959,7 @@ export default function WorkspaceView({
                       (selectedNoteIndex === null || selectedNoteIndex === index) ? 'selected' : ''}`}
                     onClick={() => {
                       focusNote();
-                      if (explodeInteractive && note.blockId) {
-                        setSelectedBlockId(note.blockId);
-                      }
+                      if (explodeInteractive) setSelectedBlockId(note.blockId ?? null);
                     }}
                   >
                     <div className="note-card-head">
@@ -3943,7 +3974,7 @@ export default function WorkspaceView({
                               : t("workspace.selectedRegion")}
                       </span>
                       <div className="note-card-actions">
-                        {note.blockId && (
+                        {note.movement && note.blockId && (
                           <button
                             className="icon-button"
                             title={t("workspace.resetComponentPosition")}
@@ -4157,7 +4188,7 @@ export default function WorkspaceView({
               </Dialog.Close>
             </div>
             <Dialog.Description className="dialog-desc">{t("workspace.exportsPagesWithAnnotationsOrLayoutAdjustments")}</Dialog.Description>
-            <pre className="json-preview-pre">{liveJson}</pre>
+            <pre className="json-preview-pre">{previewJson}</pre>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
               <button className="button secondary" onClick={downloadJson}>
                 <ExportFileIcon size={14} />{t("workspace.exportJson")}</button>

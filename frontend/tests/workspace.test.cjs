@@ -84,6 +84,10 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     const firstPage = { id: 'one', name: 'Fixture', routeHint: 'fixture.png',
       imageUrl, width: 960, height: 480, blocks: [], annotations: [] };
     const pages = [firstPage];
+    if (location.search === '?analysis-stop') {
+      localStorage.setItem('test-ai-analysis', 'true');
+      firstPage.mosaics = [{ id: 'masked', rect: { x1: 0, y1: 0, x2: 64, y2: 32 }, style: 'pixelate', strength: 8 }];
+    }
     if (location.search === '?embedded-note') {
       firstPage.annotations = [{ id: 'covering-note', kind: 'region', number: 1, text: 'Review the logo',
         rect: { x1: 340, y1: 150, x2: 700, y2: 370 } }];
@@ -146,6 +150,10 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
         id: 'target', kind: 'region', number: 7, text: '', rect: { x1: 20, y1: 20, x2: 70, y2: 60 },
       }] });
     }
+    if (location.search === '?validation-masked') {
+      firstPage.mosaics = [{ id: 'masked', rect: { x1: 10, y1: 10, x2: 100, y2: 80 }, style: 'pixelate', strength: 8 }];
+      pages[1].annotations[0].text = 'Keep this note';
+    }
     const messages = [];
     let activePageId = firstPage.id;
     let workspaceGeneration = 1;
@@ -195,6 +203,7 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
         messages.push({ method, params });
         const preferences = () => ({
           language: 'en',
+          aiAnalysisEnabled: localStorage.getItem('test-ai-analysis') === 'true',
           workspaceExportAction: localStorage.getItem('test-default') || 'annotated',
           shortcuts: shortcutBindings,
         });
@@ -254,14 +263,27 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
             reply({ defaultProviderId: providerId, defaultSystemPrompt: 'Default prompt', systemPrompt, providers });
             break;
           case 'ai.saveProviders':
+            if (window.testRejectProviderSave) {
+              queueMicrotask(() => send({ type: 'rpcResult', id, ok: false, error: 'Provider save failed' }));
+              break;
+            }
+            if (params.providers) {
+              for (const provider of providers) {
+                const profile = params.providers.find(({ id }) => id === provider.id);
+                if (profile) provider.model = profile.model;
+              }
+            }
             providerId = params.defaultProviderId ?? providerId;
             systemPrompt = params.systemPrompt ?? systemPrompt;
             reply({ defaultProviderId: providerId, defaultSystemPrompt: 'Default prompt', systemPrompt, providers });
             break;
           case 'ai.analyze':
-            reply({ text: 'Fixture output' });
+            if (window.testDelayAnalysis) window.releaseAnalysis = () => reply({ text: 'Late result' });
+            else reply({ text: 'Fixture output' });
             break;
           case 'settings.save':
+            if (typeof params.aiAnalysisEnabled === 'boolean')
+              localStorage.setItem('test-ai-analysis', String(params.aiAnalysisEnabled));
             if (params.workspaceExportAction) localStorage.setItem('test-default', params.workspaceExportAction);
             if (params.shortcuts) shortcutBindings = params.shortcuts;
             reply(preferences());
@@ -347,6 +369,72 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
       },
     };
   };
+  await t.test('analysis cancellation protects pending image preparation and ignores late results', async (t) => {
+    const editor = await newPage({ viewport: { width: 1400, height: 900 } });
+    t.after(() => editor.close());
+    editor.setDefaultTimeout(8000);
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url + '?analysis-stop');
+    await editor.locator('.analyze-cta').click();
+    await editor.locator('.analysis-preview-box img').waitFor();
+    const start = editor.getByRole('button', { name: 'Run AI Analysis Again' });
+    const stop = editor.getByRole('button', { name: 'Stop Analysis' });
+    const output = editor.getByRole('textbox', { name: /revision checklist/i });
+    const requests = () => editor.evaluate(() => window.testMessages.map(({ method }) => method)
+      .filter((method) => method === 'ai.analyze' || method === 'ai.cancel'));
+
+    // Hold the next bitmap load until the user has already stopped the run.
+    await editor.evaluate(() => {
+      const OriginalImage = window.Image;
+      window.Image = class extends OriginalImage {
+        set src(value) {
+          window.Image = OriginalImage;
+          window.finishImage = () => new Promise((resolve) => {
+            this.addEventListener('load', () => requestAnimationFrame(() => resolve()), { once: true });
+            super.src = value;
+          });
+        }
+      };
+    });
+    await start.click();
+    await editor.waitForFunction(() => !!window.finishImage);
+    await stop.click();
+    await editor.evaluate(() => window.finishImage());
+    assert.deepEqual(await requests(), []);
+
+    await editor.evaluate(() => { window.testDelayAnalysis = true; });
+    await start.click();
+    await editor.waitForFunction(() => !!window.releaseAnalysis);
+    await stop.click();
+    await editor.evaluate(() => { window.testDelayAnalysis = false; });
+    await start.click();
+    await editor.waitForFunction(() => document.querySelector('.analysis-textarea')?.value === 'Fixture output');
+    await editor.evaluate(() => window.releaseAnalysis());
+    assert.deepEqual(await requests(), ['ai.analyze', 'ai.cancel', 'ai.analyze']);
+    assert.equal(await output.inputValue(), 'Fixture output');
+
+    await editor.evaluate(() => {
+      window.testPages[0].imageUrl = 'data:image/png;base64,AAAA';
+      window.testNewWorkspace();
+    });
+    await editor.locator('.analysis-preview-box [role="alert"]').waitFor();
+    assert.equal(await editor.locator('.analysis-preview-box img').count(), 0);
+    await start.click();
+    await editor.locator('.toast').filter({ hasText: /could not apply brush or mosaic edits.*Fixture/i }).waitFor();
+    await start.waitFor();
+    assert.deepEqual(await requests(), ['ai.analyze', 'ai.cancel', 'ai.analyze']);
+
+    await editor.evaluate(() => {
+      window.testPages.length = 0;
+      window.testNewWorkspace();
+    });
+    await editor.locator('.workspace-empty').waitFor();
+    await editor.keyboard.press('Control+2');
+    await editor.getByRole('button', { name: 'Settings and About', exact: true }).click();
+    await editor.getByRole('button', { name: 'Back to Workspace' }).click();
+    await editor.locator('.workspace-empty').waitFor();
+  });
+
   await page.addInitScript(mockBridge);
 
   await page.goto(url);
@@ -379,6 +467,44 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
   await dockExport.locator('button').last().click();
   await page.getByRole('menuitemradio', { name: 'Save Project' }).click();
   await inspectorExport.getByRole('button', { name: 'Save Project' }).waitFor();
+  const analysisButtons = page.getByRole('button', { name: 'AI Analysis', exact: true });
+  const settingsButton = page.getByRole('button', { name: 'Settings and About', exact: true });
+  const labsTab = page.getByRole('button', { name: 'Labs', exact: true });
+  const analysisSwitch = page.getByRole('switch', { name: 'AI Analysis' });
+  const backToWorkspace = page.getByRole('button', { name: 'Back to Workspace' });
+  assert.equal(await analysisButtons.count(), 0);
+  assert.equal(await page.locator('.analyze-cta').count(), 0);
+  await page.keyboard.press('Control+2');
+  await inspectorExport.getByRole('button', { name: 'Save Project' }).waitFor();
+  assert.equal(await page.evaluate(() => window.testMessages.some(({ method }) => method.startsWith('ai.'))), false);
+  await settingsButton.click();
+  await labsTab.click();
+  assert.equal(await analysisSwitch.getAttribute('aria-checked'), 'false');
+  assert.equal(await page.getByRole('heading', { name: 'Model Providers' }).count(), 0);
+  await analysisSwitch.click();
+  await page.getByRole('heading', { name: 'Model Providers' }).waitFor();
+  await page.evaluate(() => { window.testRejectProviderSave = true; });
+  const setDefault = page.getByRole('button', { name: 'Set as Default' });
+  await setDefault.click();
+  await toast.getByText('Provider save failed').waitFor();
+  assert.equal(await page.evaluate(() => window.testMessages.find(({ method }) => method === 'ai.saveProviders')
+    .params.providers), undefined);
+  await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+  const model = page.locator('#cfg-model');
+  await model.fill('retry-model');
+  const saveProfile = page.getByRole('button', { name: 'Save Configuration' });
+  await saveProfile.click();
+  await page.waitForFunction(() => window.testMessages.filter(({ method }) => method === 'ai.saveProviders').length === 2);
+  assert.equal(await model.inputValue(), 'retry-model');
+  await toast.getByText('Provider save failed').waitFor();
+  await page.evaluate(() => { window.testRejectProviderSave = false; });
+  await saveProfile.click();
+  await page.locator('.provider-list').getByText('retry-model', { exact: true }).waitFor();
+  await backToWorkspace.click();
+  await page.reload();
+  await page.locator('.analyze-cta').waitFor();
+  if (!(await inspectorExport.count())) await page.locator('.inspector-toggle-btn').click();
+  await page.locator('.inspector-footer').getByRole('button', { name: 'AI Analysis', exact: true }).waitFor();
   await page.locator('.analyze-cta').click();
   await page.getByRole('heading', { name: /Revision Checklist/i }).waitFor();
   const draft = page.getByRole('textbox', { name: /revision checklist/i });
@@ -396,7 +522,12 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
   await page.waitForFunction(() => window.testMessages.some(({ method, params }) =>
     method === 'ai.analyze' && params.providerId === 'claude' && params.extraInstructions === 'Prioritize layout.'));
   assert.equal(await draft.inputValue(), 'Fixture output');
-  await page.locator('.brand-lockup-btn').click();
+  await settingsButton.click();
+  await labsTab.click();
+  await analysisSwitch.click();
+  await backToWorkspace.click();
+  assert.equal(await page.locator('.analyze-cta').count(), 0);
+  assert.equal(await analysisButtons.count(), 0);
   await dockExport.getByRole('button', { name: 'Save Project' }).waitFor();
 
   // A real browser File goes through FileReader and the same RPC as a WebView file drop.
@@ -1024,6 +1155,65 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     }
   });
 
+  await t.test('canvas history survives Settings, skips removed pages and resets on a new workspace', async (t) => {
+    const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => editor.close());
+    editor.setDefaultTimeout(8000);
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url + '?explode-interactions');
+    const button = (name) => editor.getByRole('button', { name, exact: true });
+    const board = editor.locator('.artboard');
+    const canvas = board.locator('.artboard-composite');
+    const settingsRoundTrip = async () => {
+      await button('Settings and About').click();
+      await button('Back to Workspace').click();
+      await board.waitFor();
+    };
+    await button('Brush').click();
+    const box = await board.boundingBox();
+    await editor.mouse.move(box.x + box.width / 4, box.y + box.height / 2);
+    await editor.mouse.down();
+    // A fast swipe may reach pointerup before the browser delivers another pointermove.
+    await board.evaluate((el) => {
+      const bounds = el.getBoundingClientRect();
+      el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1, pointerType: 'mouse',
+        clientX: bounds.left + bounds.width * 0.75, clientY: bounds.top + bounds.height / 2 }));
+    });
+    await editor.mouse.up();
+    await canvas.waitFor();
+    const middle = () => canvas.evaluate((el) => Array.from(el.getContext('2d').getImageData(480, 240, 1, 1).data));
+    const ink = await middle();
+    assert.notDeepEqual(ink, [215, 150, 68, 255]);
+    await settingsRoundTrip();
+    await button('Undo').click();
+    await canvas.waitFor({ state: 'hidden' });
+    await settingsRoundTrip();
+    await button('Redo').click();
+    await canvas.waitFor();
+    assert.deepEqual(await middle(), ink);
+
+    const thumb = (id) => editor.locator('[data-page-id="' + id + '"] .gallery-thumb-btn');
+    await thumb('two').click();
+    await button('Brush').click();
+    await board.click();
+    await canvas.waitFor();
+    await thumb('one').click();
+    await editor.evaluate(() => {
+      window.testPages.splice(1, 1);
+      window.testPublishPages();
+    });
+    await thumb('two').waitFor({ state: 'detached' });
+    await button('Undo').click();
+    await canvas.waitFor({ state: 'hidden' });
+    assert.equal(await button('Undo').isDisabled(), true);
+    assert.equal(await button('Redo').isEnabled(), true);
+    await editor.evaluate(() => window.testNewWorkspace());
+    await editor.waitForFunction(() => !!document.querySelector('.artboard') &&
+      [...document.querySelectorAll('button')].some((el) => el.getAttribute('aria-label') === 'Redo' && el.disabled));
+    assert.equal(await button('Undo').isDisabled(), true);
+    assert.equal(await button('Redo').isDisabled(), true);
+  });
+
   await t.test('dropped images can be resized, exported, cropped and restored', async (t) => {
     const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en', deviceScaleFactor: 2 });
     t.after(() => editor.close());
@@ -1352,10 +1542,51 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     await box(165, 155);
     await draft.waitFor();
     await interaction.mouse.up();
-    assert.equal(await count(), 1);
+    const manual = board.locator('.explode-block[data-block-id^="manual-"]');
+    assert.equal(await count(), 0, 'a cut must not create a required blank comment');
+    assert.equal(await manual.locator('.explode-handle').count(), 8);
     assert.equal(await block.getAttribute('style'), blockStyle);
-    await interaction.keyboard.press('Escape');
+    const move = await dragStart(135, 130);
+    await move(335, 230);
+    await interaction.mouse.up();
+    assert.equal(await count(), 1);
+    assert.equal(await block.getAttribute('style'), blockStyle, 'moving the cut leaves its parent in place');
+    const samples = await board.locator('.artboard-composite').evaluate((canvas) => {
+      const ctx = canvas.getContext('2d');
+      return [[135, 130], [180, 164], [335, 230]].map(([x, y]) => [...ctx.getImageData(x, y, 1, 1).data]);
+    });
+    assert.notDeepEqual(samples[0], [32, 80, 192, 255]);
+    assert.deepEqual(samples.slice(1), [[32, 80, 192, 255], [32, 80, 192, 255]]);
+    await button('Undo').click();
     assert.equal(await count(), 0);
+    await button('Add annotation').click();
+    const sliceText = interaction.locator('.note-card textarea');
+    await sliceText.fill('Keep this detail');
+    await sliceText.blur();
+    const moveAgain = await dragStart(135, 130);
+    await moveAgain(335, 230);
+    await interaction.mouse.up();
+    assert.equal(await count(), 1, 'a comment follows its manual slice without creating a second note');
+    await interaction.locator('.note-card').filter({ hasText: 'Keep this detail' }).waitFor();
+    await button('Undo').click();
+    await button('Undo').click();
+    await button('Undo').click();
+    assert.equal(await manual.count(), 0);
+    await clickAt(140, 140);
+    await button('Dismiss detected box').click();
+    assert.equal(await board.locator('.explode-block').count(), 0);
+    await interaction.evaluate(() => {
+      window.testUpdateBlocks('one', window.testPages[0].blocks);
+      window.testPublishPages();
+    });
+    await toggle.click();
+    await toggle.click();
+    assert.equal(await board.locator('.explode-block').count(), 0);
+    await button('Undo').click();
+    await clickAt(140, 140);
+    await interaction.keyboard.press('Delete');
+    assert.equal(await board.locator('.explode-block').count(), 0);
+    await interaction.keyboard.press('Control+z');
     await interaction.keyboard.press('m');
     assert.equal(await block.locator('.explode-handle').count(), 8);
     const cut = await dragStart(720, 260);
@@ -1426,6 +1657,39 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
     await interaction.keyboard.press('Escape');
     await interaction.waitForFunction(() => window.testMessages.some(({ method }) => method === 'window.close'));
+  });
+
+  await t.test('a cut drawn on a moved component takes its visible pixels and leaves no duplicate', async (t) => {
+    const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => editor.close());
+    editor.setDefaultTimeout(8000);
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url + '?explode-nested');
+    await editor.locator('.explode-btn').click();
+    const board = editor.locator('.artboard');
+    const bounds = await board.boundingBox();
+    const at = (x, y) => [bounds.x + x * bounds.width / 960, bounds.y + y * bounds.height / 480];
+    const drag = async (x, y, endX, endY) => {
+      await editor.mouse.move(...at(x, y));
+      await editor.mouse.down();
+      await editor.mouse.move(...at(endX, endY), { steps: 3 });
+      await editor.mouse.up();
+    };
+    const pixels = () => board.locator('.artboard-composite').evaluate((canvas) => {
+      const ctx = canvas.getContext('2d');
+      return [[320, 115], [345, 135], [545, 235]].map(([x, y]) => [...ctx.getImageData(x, y, 1, 1).data]);
+    });
+    const before = await pixels();
+    assert.deepEqual(before, [[32, 80, 192, 255], [32, 80, 192, 255], [215, 150, 68, 255]]);
+    await editor.keyboard.press('r');
+    await drag(325, 120, 365, 150);
+    assert.deepEqual(await pixels(), before);
+    await drag(345, 135, 545, 235);
+    assert.deepEqual(await pixels(), [before[0], before[2], before[1]]);
+    await editor.keyboard.press('Control+z');
+    assert.deepEqual(await pixels(), before);
+    await editor.getByRole('button', { name: 'Redo', exact: true }).click();
+    assert.deepEqual(await pixels(), [before[0], before[2], before[1]]);
   });
 
   await t.test('Smart Select cycles overlapping boxes and narrow boxes retain their moved parent', async (t) => {
@@ -1610,6 +1874,34 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     assert.deepEqual(await getIds(), [order[0]]);
     await gestures.getByRole('button', { name: 'Undo', exact: true }).click();
     assert.deepEqual(await getIds(), []);
+  });
+
+  await t.test('a failed canvas encode blocks submission and pinning until the edited page can be rendered', async (t) => {
+    const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => editor.close());
+    editor.setDefaultTimeout(8000);
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url + '?validation-masked');
+    const finish = editor.getByRole('button', { name: 'Finish and Return to AI', exact: true });
+    await finish.waitFor();
+    await editor.evaluate(() => {
+      const original = HTMLCanvasElement.prototype.toDataURL;
+      HTMLCanvasElement.prototype.toDataURL = () => 'data:,';
+      window.restoreEncoder = () => { HTMLCanvasElement.prototype.toDataURL = original; };
+    });
+    await finish.click();
+    await editor.locator('.toast').filter({ hasText: /could not apply brush or mosaic edits.*Fixture/i }).waitFor();
+    await editor.keyboard.press('Control+t');
+    await editor.locator('.toast').filter({ hasText: /canvas image couldn.t be encoded/i }).waitFor();
+    assert.deepEqual(await editor.evaluate(() => window.testMessages.map(m => m.method)
+      .filter(method => method === 'agent.complete' || method === 'pin.page')), []);
+    await editor.evaluate(() => window.restoreEncoder());
+    await finish.click();
+    await editor.waitForFunction(() => window.testMessages.some(m => m.method === 'agent.complete'));
+    const { pages } = await editor.evaluate(() => window.testMessages.find(m => m.method === 'agent.complete').params.payload);
+    assert.match(pages[0].redactedPngBase64, /^iVBORw0KGgo/);
+    assert.equal(pages[1].annotations[0].text, 'Keep this note');
+    assert.ok(!JSON.stringify(pages).includes('data:image'));
   });
 
   await t.test('agent validation opens the exact note on another page and exports an image-free draft', async (t) => {

@@ -112,7 +112,7 @@ An elevated Windows instance disables both IPC services while keeping the manual
 | `--help` / `--version` | Show the arguments supported by the current version / the version | No |
 | `status` | Query the running and document state without launching the GUI | No |
 | `open <image-video-or-project>` | Open an image, a video or a `.edithere` project (including video projects) | No, it only acknowledges the request |
-| `capture --annotate --output <new.json>` | Select a window or area and open an AI annotation session | **Yes** |
+| `capture --annotate --output <new.json>` | Automatically capture the display under the pointer and open the editor | **Yes** |
 | `capture --output <new.png> --screen` | Save a lossless PNG in the background. Also supports `--window <title>` or `--window-id <id>`. | No |
 | `capture` | Bring up the regular screen capture overlay | No, it only acknowledges the request |
 | `export <image-video-project-or-feedback> --output <new.json>` | Convert a saved project (including video projects), image or valid feedback JSON into feedback JSON | No |
@@ -126,7 +126,7 @@ The output target file must **not exist yet**, and its parent directory must alr
 
 ## Let the user annotate, then continue implementing
 
-When the user asks to annotate a window or screen without supplying an existing image, use `edithere-cli capture --annotate --output <new.json>`. The user selects a window or area, chooses **Annotate**, and clicks **Finish and return to AI** in the editor. Add one of `--screen`, `--window <title>` or `--window-id <id>` to capture a known target directly. Bare `capture` does not start an AI session or enable **Finish and return to AI**. With MCP, call `edithere_annotate_start({})` or `edithere_capture({ source: "interactive", annotate: true })`, then poll with the same `sessionId`.
+When the user asks to annotate a window or screen without supplying an existing image, use `edithere-cli capture --annotate --output <new.json>`. If the user specified a window, pass `--window <title>` or `--window-id <id>` to capture only that window. Without a target, EditHere captures the display under the pointer and opens the editor directly. Feedback is submitted only when the user clicks **Finish and return to AI**. The two window options and `--screen` are mutually exclusive. Bare `capture` opens the manual picker without an AI session. With MCP, call `edithere_annotate_start({})` or `edithere_capture({ source: "interactive", annotate: true })`, then poll with the same `sessionId`.
 
 The example below creates a `.edithere` folder in the current working directory and generates a unique file name for this round of feedback. Replace the input path with the absolute path of the real image or project you want the user to annotate.
 

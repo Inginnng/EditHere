@@ -75,7 +75,7 @@ int main(int argc, char **argv) {
                   "  edithere-cli capture\n"
                   "  edithere-cli export <project> --output <new.json> [--embed-image | --no-image] [--preview]\n"
                   "  edithere-cli annotate <image-video-or-project> --output <new.json> [--embed-image | --no-image] [--preview] [--timeout <seconds>] [--page-context <page>]\n\n"
-                  "Use capture --annotate --output <new.json> to annotate a window or screen and return feedback to AI.\n"
+                  "capture --annotate opens the editor directly on the display under the pointer, or on the specified target.\n"
                   "capture --annotate and annotate wait for Finish and return to AI (default timeout 1800s; range 1..86400).\n"
                   "Feedback saves the original beside JSON by default. Output and sidecars must not exist; their parent must exist.\n"
                   "Video projects export video-feedback-1: timestamped frames and an object index linked by frameId.\n"

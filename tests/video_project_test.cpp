@@ -266,6 +266,37 @@ class VideoProjectTests : public QObject {
         QCOMPARE(root["frames"].toArray()[1].toObject()["document"].toObject()["schemaVersion"].toString(), QString("3.0.0"));
     }
 
+    void imageOnlyFrameKeepsEditableOverlayAndOriginalPixels() {
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        auto project = sampleProject();
+        auto frame = frameDocument({});
+        QImage badge(12, 8, QImage::Format_ARGB32);
+        badge.fill(Qt::red);
+        const QRectF placement(30, 50, 36, 24);
+        frame.embeddedImages.append({"badge", "badge.png", {}, placement, {}, badge, "image/png", encodePng(badge)});
+        project.frames.append({0, frame});
+        const auto path = folder.filePath("overlays.edithere");
+        const auto bytes = serializeVideoProject(project);
+        const auto root = QJsonDocument::fromJson(bytes).object();
+        auto nested = root["frames"].toArray().first().toObject()["document"].toObject();
+        QCOMPARE(nested["schemaVersion"].toString(), QString("3.1.0"));
+        nested.remove("embeddedImages");
+        QVERIFY(rejects(changedFrame(root, 0, "document", nested)));
+        saveBytes(path, bytes);
+        const auto restored = loadVideoProject(path);
+        QCOMPARE(restored.frames.size(), 3);
+        QCOMPARE(restored.frames.first().timestampUs, 0);
+        const auto &document = restored.frames.first().document;
+        QCOMPARE(document.png, frame.png);
+        QCOMPARE(document.embeddedImages.size(), 1);
+        QCOMPARE(document.embeddedImages.first().rect, placement);
+        QCOMPARE(document.embeddedImages.first().bytes, frame.embeddedImages.first().bytes);
+        QCOMPARE(document.notes.size(), 1);
+        QCOMPARE(document.notes.first().embeddedImageId, QString("badge"));
+        QCOMPARE(renderDocumentResult(document).pixelColor(40, 60), QColor(Qt::red));
+    }
+
     void blankFramesAreOmittedAndMovementOnlyFramesRemain() {
         auto project = sampleProject();
         project.frames.append({0, frameDocument({})});
@@ -291,13 +322,20 @@ class VideoProjectTests : public QObject {
         document.layout = importLayoutSequences({{QRectF(10, 10, 200, 100), {QRectF(10.2, 10.2, 200.6, 99.7)}}}, document.image.size());
         project.frames.append({100000, document});
         QCOMPARE(projectRoot(project)["frames"].toArray().size(), 1); // Editable storage remains lossless.
-        const auto bundle = buildVideoFeedbackBundle(project);
+        FeedbackExportOptions options;
+        options.preview = true;
+        const auto bundle = buildVideoFeedbackBundle(project, options);
         const auto feedback = QJsonDocument::fromJson(bundle.json).object();
         QVERIFY(feedback["frames"].toArray().isEmpty());
         QVERIFY(feedback["objects"].toArray().isEmpty());
         QVERIFY(bundle.files.isEmpty());
         QCOMPARE(feedback["video"].toObject()["width"].toInt(), 0);
         QCOMPARE(feedback["video"].toObject()["height"].toInt(), 0);
+        project.frames.append({200000, frameDocument("Keep this frame")});
+        const auto mixed = buildVideoFeedbackBundle(project, options);
+        QCOMPARE(mixed.files.size(), 2);
+        for (const auto &filename : mixed.files.keys()) QVERIFY(!filename.contains(document.id));
+        QCOMPARE(QJsonDocument::fromJson(mixed.json).object()["frames"].toArray().size(), 1);
     }
     void feedbackRoundTripUsesOneImageAndDoesNotDuplicateIndexNotes() {
         const auto project = sampleProject();

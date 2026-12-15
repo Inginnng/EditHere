@@ -5,6 +5,7 @@ import { useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import * as Switch from '@radix-ui/react-switch';
 import {
+  AiSparkleIcon,
   BackIcon,
   CaptureIcon,
   ChevronDownIcon,
@@ -51,7 +52,7 @@ import type {
   UpdateProgress,
   UpdateSourceId,
 } from '../bridge/types';
-import ProvidersView from './ProvidersView';
+import ProvidersView, { type SaveProviders } from './ProvidersView';
 
 interface SettingsViewProps {
   updateStatus: UpdateCheckResult | null;
@@ -78,7 +79,7 @@ interface SettingsViewProps {
   desktopConnected?: boolean;
   providers: ProviderConfig[];
   defaultProviderId: string;
-  onSaveProviders: (next: ProviderConfig[], nextDefaultId: string) => Promise<void> | void;
+  onSaveProviders: SaveProviders;
   onTestProvider: (cfg: ProviderConfig) => Promise<{ ok: boolean; message: string }>;
   onToast: (message: string) => void;
 }
@@ -305,7 +306,7 @@ export default function SettingsView({
                 { id: 'general', label: t("settings.general") },
                 { id: 'shortcuts', label: t("settings.shortcuts") },
                 { id: 'capture', label: t("settings.captureAndExport") },
-                { id: 'providers', label: t("settings.modelProviders") },
+                { id: 'labs', label: t("settings.labs") },
                 { id: 'diagnostics', label: t("settings.diagnosticsAndAbout") },
               ] as const
             ).map((tab) => (
@@ -772,15 +773,42 @@ export default function SettingsView({
         </>
       )}
 
-      {activeTab === 'providers' && (
-        <ProvidersView
-          embedded
-          providers={providers}
-          defaultProviderId={defaultProviderId}
-          onSaveProviders={onSaveProviders}
-          onTestProvider={onTestProvider}
-          onToast={onToast}
-        />
+      {activeTab === 'labs' && (
+        <>
+          <section className="settings-group" style={{ marginTop: 0 }}>
+            <div className="settings-card-stack">
+              <div className="settings-row">
+                <span className="settings-row-icon"><AiSparkleIcon size={18} /></span>
+                <div className="settings-row-label">
+                  <strong id="ai-analysis-label">{t("app.aiAnalysis")}</strong>
+                  <p id="ai-analysis-hint">{t("settings.aiAnalysisHint")}</p>
+                </div>
+                <Switch.Root
+                  className="ui-switch"
+                  aria-labelledby="ai-analysis-label"
+                  aria-describedby="ai-analysis-hint"
+                  checked={preferences.aiAnalysisEnabled}
+                  onCheckedChange={(v) => void commitPatch({ aiAnalysisEnabled: v })}
+                >
+                  <Switch.Thumb className="ui-switch-thumb" />
+                </Switch.Root>
+              </div>
+            </div>
+          </section>
+          {preferences.aiAnalysisEnabled && (
+            <section className="settings-group">
+              <h2>{t("settings.modelProviders")}</h2>
+              <ProvidersView
+                embedded
+                providers={providers}
+                defaultProviderId={defaultProviderId}
+                onSaveProviders={onSaveProviders}
+                onTestProvider={onTestProvider}
+                onToast={onToast}
+              />
+            </section>
+          )}
+        </>
       )}
 
       {activeTab === 'diagnostics' && (

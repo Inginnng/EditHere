@@ -24,8 +24,7 @@
 #include <QWindow>
 #include <memory>
 #ifdef Q_OS_WIN
-#define NOMINMAX
-#include <windows.h>
+#include <QtCore/qt_windows.h>
 #endif
 
 namespace h2d {

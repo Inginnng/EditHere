@@ -83,9 +83,15 @@ export function validationSnapshotMatches(
 }
 
 function resolveIndex(items: { id: string }[], id?: string, position?: number): number {
-  const index = id ? items.findIndex((item) => item.id === id) : -1;
-  if (index >= 0 && !items.slice(index + 1).some((item) => item.id === id)) return index;
-  return position && position > 0 && position <= items.length ? position - 1 : -1;
+  const fallback = position && position > 0 && position <= items.length ? position - 1 : -1;
+  if (!id) return fallback;
+  let index = -1;
+  for (let i = 0; i < items.length; i++) {
+    if (items[i].id !== id) continue;
+    if (index >= 0) return fallback;
+    index = i;
+  }
+  return index >= 0 ? index : fallback;
 }
 
 export function resolveValidationTarget(

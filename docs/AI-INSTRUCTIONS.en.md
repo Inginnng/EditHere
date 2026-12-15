@@ -1,4 +1,4 @@
-# AI analysis (preview, 0.13.0)
+# AI Analysis (Labs)
 
 [简体中文](AI-INSTRUCTIONS.md)
 
@@ -6,16 +6,16 @@ Desktop EditHere can turn screenshots, component moves and annotations into plai
 
 ## Set up once
 
-1. Open **Settings → AI API** and choose a provider.
+1. Open **Settings → Labs**, enable **AI Analysis**, and choose a provider. This feature is off by default. You can always return feedback to your agent or copy JSON.
 2. Enter an API key from that provider's standard developer platform. The address, model and protocol are prefilled and can be changed.
 3. Click **Test connection**. The test uses the key currently entered and sends only a built-in small image, never the current screenshot.
-4. Click **Save settings** at the bottom to save both the key and configuration. Keys go into the system credential store; other options go into ordinary settings. Cancel discards unsaved key drafts.
+4. Click **Save Configuration** or **Save settings**. Keys go into the system credential store. Other options go into ordinary settings. Turning off AI Analysis hides the controls and preserves your saved configuration.
 
-Settings uses a left navigation sidebar. The AI page has a provider selector with brand icons, with the API key, model and API address always visible; GLM and Kimi offer China and global region selectors. China, global and Coding Plan services may use different accounts and credits. Edit the common settings directly; **Advanced options** contains only the protocol, timeout and additional instructions. You can also choose a custom service. See [provider presets and open-source sources (Chinese)](ai-providers.md). **System prompt** opens the prompt currently in use for direct editing, with a one-click restore to the default; save it, then save settings to apply. Additional instructions can specify an output language or wording. Clear a key and save to delete that provider's stored key.
+The native settings dialog has a provider selector with brand icons, with the API key, model and API address always visible; GLM and Kimi offer China and global region selectors. China, global and Coding Plan services may use different accounts and credits. Edit the common settings directly; **Advanced options** contains only the protocol, timeout and additional instructions. You can also choose a custom service. See [provider presets and open-source sources (Chinese)](ai-providers.md). **System prompt** opens the prompt currently in use for direct editing, with a one-click restore to the default; save it, then save settings to apply. Additional instructions can specify an output language or wording. Clear a key and save to delete that provider's stored key.
 
 ## Generate and hand off
 
-1. Finish annotating, then click **AI analysis** directly on the editor's bottom toolbar. The same entry is also available in **View JSON**.
+1. Finish annotating, then click **AI analysis** directly on the editor's bottom toolbar. The native editor also offers this action in **View JSON**.
 2. Check the images, provider and model on the left, then click **Start analysis**. The dialog processes a snapshot taken when it was opened; opening it does not send a request.
 3. Review the identified objects, original comments, exact values and items marked for review. You can edit the result directly.
 4. Click **Copy text** to hand it to an agent, or **Save as…** to export UTF-8 TXT / Markdown.

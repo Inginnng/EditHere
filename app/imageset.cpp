@@ -134,10 +134,21 @@ ImageSet loadImageSet(const QString &path) {
     for (const auto &value : json["pages"].toArray()) {
         const auto page = value.toObject();
         Document document;
-        if (page.contains("document")) {
+        if (feedback) {
+            if (page.contains("document") || page.contains("path")) fail("Invalid image set pages.");
+            const auto data = page["feedback"].toObject();
+            const auto image = data["image"].toObject();
+            const auto mode = image["mode"].toString();
+            if (mode == "file" || mode == "none") {
+                const auto filename = page["imageFile"].toString();
+                if (!safeFeedbackImageName(filename) || (mode == "file" && image["file"] != filename))
+                    fail("Invalid image set pages.");
+                document = loadFeedbackFile(data, path, filename);
+            } else {
+                document = loadFeedback(data, {});
+            }
+        } else if (page.contains("document")) {
             document = loadDocumentObject(page["document"].toObject(), path);
-        } else if (feedback) {
-            document = loadFeedback(page["feedback"].toObject(), {});
         } else {
             const QString reference = page["path"].toString();
             if (reference.isEmpty() || reference.contains(QChar::Null)) fail("A page image path is required.");
@@ -166,7 +177,7 @@ ImageSet loadImageSet(const QString &path) {
 QByteArray serializeImageSet(const ImageSet &set) {
     validateImageSet(set);
     QJsonArray pages;
-    for (const auto &page : set.pages) pages.append(QJsonObject{{"id", page.id}, {"name", page.name}, {"document", QJsonDocument::fromJson(serializeDocument(page.document, true)).object()}});
+    for (const auto &page : set.pages) pages.append(QJsonObject{{"id", page.id}, {"name", page.name}, {"document", embeddedProjectObject(page.document)}});
     const auto result = QJsonDocument(QJsonObject{{"schemaVersion", ImageSetVersion}, {"name", set.name}, {"pages", pages}, {"groupNotes", set.groupNotes}}).toJson(QJsonDocument::Indented);
     if (result.size() > MaxSetBytes) fail("Image set project exceeds 512 MiB.");
     return result;
@@ -177,20 +188,21 @@ FeedbackBundle buildImageSetFeedbackBundle(const ImageSet &set, const FeedbackEx
     QJsonArray index, pages, notes;
     for (int i = 0; i < set.pages.size(); ++i) {
         const auto &page = set.pages[i];
-        auto pageOptions = options;
-        const QString prefix = QFileInfo(options.imageFile).completeBaseName().left(60);
-        pageOptions.imageFile = QString("page-%1-%2-%3.png").arg(i + 1).arg(page.id.left(80), prefix);
-        pageOptions.previewFile = pageOptions.imageFile.chopped(4) + ".annotated.png";
-        const auto pageBundle = buildFeedbackBundle(page.document, pageOptions);
-        const auto feedback = QJsonDocument::fromJson(pageBundle.json).object();
-        const bool included = !feedback["objects"].toArray().isEmpty();
-        QJsonObject item{{"id", page.id}, {"name", page.name}, {"index", i + 1}, {"width", page.document.image.width()}, {"height", page.document.image.height()}};
+        const bool included = hasPageFeedback(page.document, options.includeRecognizedText);
+        QJsonObject item{{"id", page.id}, {"name", page.name}, {"index", i + 1},
+                         {"width", page.document.image.width()}, {"height", page.document.image.height()}};
         if (included) {
+            auto pageOptions = options;
+            const auto prefix = QFileInfo(options.imageFile).completeBaseName().left(60);
+            pageOptions.imageFile = QString("page-%1-%2-%3.png").arg(i + 1).arg(page.id.left(80), prefix);
+            pageOptions.previewFile = pageOptions.imageFile.chopped(4) + ".annotated.png";
             item["imageFile"] = pageOptions.imageFile;
-            auto output = item; output["feedback"] = feedback; pages.append(output);
-            for (auto file = pageBundle.files.cbegin(); file != pageBundle.files.cend(); ++file) bundle.files.insert(file.key(), file.value());
+            auto output = item;
+            output["feedback"] = appendFeedbackPage(page.document, pageOptions, bundle);
+            pages.append(output);
         }
-        item["annotated"] = included; index.append(item);
+        item["annotated"] = included;
+        index.append(item);
     }
     for (const auto &note : set.groupNotes) notes.append(QJsonObject{{"number", notes.size() + 1}, {"text", note.toObject()["text"]}});
     auto output = metadata();
