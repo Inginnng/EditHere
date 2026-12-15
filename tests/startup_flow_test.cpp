@@ -31,6 +31,7 @@
 #include <QFontDatabase>
 #include <QKeySequenceEdit>
 #include <QLabel>
+#include <QLineEdit>
 #include <QLocalSocket>
 #include <QMenu>
 #include <QMessageBox>
@@ -136,6 +137,26 @@ class StartupFlowTests : public QObject {
     static Editor *editorOf(Controller &controller) {
         auto tray = controller.findChild<QSystemTrayIcon *>("edithereTray");
         return tray && tray->contextMenu() ? qobject_cast<Editor *>(tray->contextMenu()->parentWidget()) : nullptr;
+    }
+    static bool chooseWorkbenchFile(B2Window &window, const QString &path) {
+        bool accepted = false;
+        QTimer chooser;
+        connect(&chooser, &QTimer::timeout, &window, [&] {
+            auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            chooser.stop();
+            // selectFile() can leave the focused name field empty in a visible Qt dialog.
+            auto *name = dialog->findChild<QLineEdit *>("fileNameEdit");
+            if (name) {
+                name->setText(path);
+                QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
+                accepted = dialog->result() == QDialog::Accepted;
+            }
+            if (!accepted) dialog->reject();
+        });
+        chooser.start(10);
+        window.triggerOpenDialog();
+        return accepted;
     }
     static bool annotation(Controller &controller, GlobalShortcut *shortcut, bool viaTray) {
         if (!viaTray) return QMetaObject::invokeMethod(shortcut, "triggered", Qt::DirectConnection);
@@ -2291,17 +2312,7 @@ class StartupFlowTests : public QObject {
         const auto path = fixture.filePath("existing-video.mp4");
         saveBytes(path, QByteArray("video routing stub"));
         QSignalSpy requested(&window, &B2Window::openVideoRequested);
-        QTimer chooser;
-        chooser.setInterval(10);
-        connect(&chooser, &QTimer::timeout, &window, [&] {
-            if (auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget())) {
-                chooser.stop();
-                dialog->selectFile(path);
-                QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
-            }
-        });
-        chooser.start();
-        window.triggerOpenDialog();
+        QVERIFY(chooseWorkbenchFile(window, path));
         QTRY_COMPARE(requested.size(), 1);
         QCOMPARE(QFileInfo(requested.first().first().toString()).canonicalFilePath(), QFileInfo(path).canonicalFilePath());
         QVERIFY(!window.hasDocument());
@@ -2339,19 +2350,7 @@ class StartupFlowTests : public QObject {
         const auto input = directory.filePath("clean.png");
         QVERIFY(image.save(input));
 
-        QTimer dialogTimer;
-        bool picked = false;
-        connect(&dialogTimer, &QTimer::timeout, &workbench, [&] {
-            if (auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget())) {
-                picked = true;
-                dialog->selectFile(input);
-                QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
-            }
-        });
-        dialogTimer.start(10);
-        workbench.triggerOpenDialog();
-        dialogTimer.stop();
-        QVERIFY(picked);
+        QVERIFY(chooseWorkbenchFile(workbench, input));
         QVERIFY(workbench.hasDocument() && !workbench.hasUnsavedChanges());
         workbench.close();
         QVERIFY(!workbench.hasDocument() && !workbench.isVisible());
