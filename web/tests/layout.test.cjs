@@ -96,6 +96,44 @@ test('dismissing a detached cut rejoins its resized parent and leaves independen
   assert.equal(layout.validate(state),true);
 });
 
+test('dismissing a detached cut restores it beneath components above its parent', () => {
+  const state = layout.create(240, 160);
+  const parent = layout.addRegion(state, rect(10, 10, 70, 70));
+  const child = layout.addRegion(state, rect(30, 20, 50, 50));
+  const overlay = layout.addRegion(state, rect(10, 90, 40, 120));
+  layout.transform(state, parent, rect(100, 30, 160, 90));
+  layout.transform(state, overlay, rect(125, 40, 155, 70));
+  layout.transform(state, child, rect(170, 80, 190, 110));
+  assert.ok(layout.dismissGroup(state, child));
+
+  const painted = new Map();
+  const ctx = Object.fromEntries(['save', 'restore', 'clearRect', 'beginPath', 'rect', 'clip'].map(name => [name, () => {}]));
+  ctx.drawImage = (_image, sx, sy, _sw, _sh, dx, dy, dw, dh) => {
+    for (const x of [122, 130]) {
+      if (x >= dx && x < dx + dw && 50 >= dy && 50 < dy + dh) painted.set(x, [sx, sy]);
+    }
+  };
+  layout.paint(ctx, {}, state);
+  assert.deepEqual(painted.get(122), [30, 20]);
+  assert.deepEqual(painted.get(130), [10, 90]);
+  assert.ok(layout.validate(state));
+});
+
+test('dismissing a cut follows the remaining parent pixels after an edge slice was moved first', () => {
+  const state = layout.create(240, 160);
+  const parent = layout.addRegion(state, rect(10, 10, 70, 70));
+  const child = layout.addRegion(state, rect(10, 10, 40, 70));
+  layout.transform(state, child, rect(170, 80, 200, 140));
+  layout.transform(state, parent, rect(100, 30, 130, 90));
+  assert.ok(layout.dismissGroup(state, child));
+
+  const restored = rect(70, 30, 130, 90);
+  assert.deepEqual(layout.bounds(state, parent), restored);
+  assert.deepEqual(layout.trackedMovements(state)[0].destination, restored);
+  assert.deepEqual(layout.movements(state)[0].movements[0].to, restored);
+  assert.ok(layout.validate(state));
+});
+
 test('dismissing a moved cut also restores membership in a stationary parent',()=>{
   const state=layout.create(200,100),parent=layout.addRegion(state,rect(10,10,70,70));
   const child=layout.addRegion(state,rect(20,20,40,40));

@@ -195,6 +195,7 @@
     if (!group) return false;
     const tracked = trackedMovements(state);
     const current = tracked.find(m => m.groupId === groupId);
+    const remaining = tracked.filter(m => m.groupId !== groupId);
     // A fresh cut already shares the parent's pixels. Only a separately
     // transformed cut needs its pixels and membership put back.
     if (current) {
@@ -210,18 +211,40 @@
       });
       const owner = parents.map(g => moved.get(g.id)).filter(Boolean)
         .sort((a, b) => area(a.source) - area(b.source))[0];
+      const layer = owner && new Set(parents.find(g => g.id === owner.groupId).pieces);
+      let destination = owner?.destination;
+      if (layer && restore.size) {
+        // A parent first moved after a cut can have a trajectory for only the remaining frame.
+        const parentPieces = state.pieces.filter(piece => layer.has(piece.id));
+        const [anchor] = parentPieces;
+        if (anchor && parentPieces.every(piece => sameTransform(anchor, piece))) {
+          const frame = mapRect(owner.source, anchor.source, anchor.to);
+          if (fits(frame, state.width, state.height) && !same(frame, destination)) {
+            destination = frame;
+            remaining[remaining.indexOf(owner)] = { ...owner, destination };
+          }
+        }
+      }
       state.pieces = state.pieces.map(piece => restore.has(piece.id) ? { ...piece,
-        to: owner ? mapRect(piece.source, owner.source, owner.destination) : copy(piece.source) } : piece);
+        to: owner ? mapRect(piece.source, owner.source, destination) : copy(piece.source) } : piece);
       // transform() detached the cut from strict parents. Rejoin only the
       // matching layer so an independently moved ancestor stays independent.
-      const layer = owner && new Set(parents.find(g => g.id === owner.groupId).pieces);
+      if (layer && restore.size) {
+        // Return pixels to the parent's paint order so layers above it stay visible.
+        const pieces = state.pieces.filter(piece => !restore.has(piece.id));
+        const returned = state.pieces.filter(piece => restore.has(piece.id));
+        let afterParent = pieces.length;
+        while (afterParent && !layer.has(pieces[afterParent - 1].id)) --afterParent;
+        pieces.splice(afterParent, 0, ...returned);
+        state.pieces = pieces;
+      }
       const rejoin = new Set(parents.filter(g => g.id === owner?.groupId ||
         (!moved.has(g.id) && (!layer || g.pieces.every(id => layer.has(id))))));
       state.groups = state.groups.map(g => rejoin.has(g)
         ? { ...g, pieces: [...new Set([...g.pieces, ...restore])] } : g);
     }
     state.groups = state.groups.filter(group => group.id !== groupId);
-    state.movements = tracked.filter(m => m.groupId !== groupId);
+    state.movements = remaining;
     return true;
   }
   function bounds(state, groupId) {

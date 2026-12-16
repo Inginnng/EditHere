@@ -381,6 +381,39 @@ class LayoutTests : public QObject {
         transformLayoutGroup(state, parent, {35, 30, 90, 60});
         QCOMPARE(renderLayout(image, state).pixelColor(55, 48), original.pixelColor(40, 38));
     }
+    void dismissCutRestoresItBehindOverlayAboveParent() {
+        const auto image = sourceImage();
+        auto state = createLayout(image.size(), {});
+        const auto parent = addLayoutRegion(state, {10, 10, 60, 40});
+        const auto child = addLayoutRegion(state, {28, 20, 20, 20});
+        const auto overlay = addLayoutRegion(state, {10, 85, 24, 20});
+        transformLayoutGroup(state, parent, {75, 25, 60, 40});
+        transformLayoutGroup(state, overlay, {95, 40, 24, 20});
+        const auto before = renderLayout(image, state);
+        QCOMPARE(before.pixelColor(100, 45), image.pixelColor(15, 90));
+
+        transformLayoutGroup(state, child, {120, 85, 20, 20});
+        QVERIFY(dismissLayoutGroup(state, child));
+        QCOMPARE(renderLayout(image, state), before);
+        QCOMPARE(importLayout(exportLayout(state), image.size()), state);
+        QCOMPARE(renderLayout(image, importLayoutChanges(exportLayoutChanges(state), image.size())), before);
+    }
+    void dismissCutWhenOnlyRemainingParentPixelsWereMoved() {
+        const auto image = sourceImage();
+        auto state = createLayout(image.size(), {});
+        const auto parent = addLayoutRegion(state, {10, 10, 60, 40});
+        const auto child = addLayoutRegion(state, {10, 10, 30, 40});
+        transformLayoutGroup(state, child, {15, 65, 30, 40});
+        transformLayoutGroup(state, parent, {100, 20, 30, 40});
+        QVERIFY(dismissLayoutGroup(state, child));
+
+        const QRectF restored(70, 20, 60, 40);
+        QCOMPARE(layoutBounds(state, parent), restored);
+        QCOMPARE(layoutMovements(state).first().destination, restored);
+        const auto rendered = renderLayout(image, state).convertToFormat(image.format());
+        QCOMPARE(rendered.copy(restored.toRect()), image.copy(QRect(10, 10, 60, 40)));
+        QCOMPARE(importLayout(exportLayout(state), image.size()), state);
+    }
     void dismissNestedCutKeepsIndependentGrandchild() {
         const auto image = sourceImage();
         auto state = createLayout(image.size(), tableRegions());

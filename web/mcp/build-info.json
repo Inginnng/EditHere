@@ -95,15 +95,15 @@
     "web/src/help.css": "320279c850481e36cc524fd20494674e2045204c775338e20663bd69982189af",
     "web/src/help.js": "0a8bd875eae82469cb3fcac699c0d0064f53bfe423b932f9c7e3444a82cca90c",
     "web/src/image-format.js": "3f2bf1a77067f29233b385e418b02dfe73643b8d1e14dd0754aad33c9e42e5b8",
-    "web/src/layout.js": "8775797c7952609b8707a20ac83d2522be5c55b2797083b4ad2c1413c29e66c0",
+    "web/src/layout.js": "0474dbe28b55852a93a594565fb5323c79465275aad4f2b4b6ae645f4b2ddd2e",
     "web/src/mcp-app.js": "b0b2fdf2b5fb6f7e63650b70e2204f23aa5db6bb3b5c4c92ec9f28786a059a90",
     "web/src/shell.html": "bca156f83e18a31b3b33f873cc669968498da726c2cc4c284ff3b18a05fcfbe3",
     "web/src/style.css": "a53a8593aa556343f48b90bdce88fae23e52553bc85ecffcf8fb265e4c1c00cb",
     "web/src/ui.js": "94185cc3f7e0e6e170b709b82b542d0d6b4bfed2778b8bcd1f3d2ad86ef149e9"
   },
   "artifacts": {
-    "web/EditHere.mcp.html": "8b72dba709a9b47024e0b1f27c92fda0af6f8a6f629f9858d7c9f3cd4b3ca9df",
-    "web/mcp/server.bundle.cjs": "d4e44517e9a7f743a29c8aeda8f666ac71887283eef64038986e0ddce500cc44",
+    "web/EditHere.mcp.html": "1298628e6f940a4757ad126e06eb97f384133697ff3c18e9c20c6a704bff8920",
+    "web/mcp/server.bundle.cjs": "9654339755b1c055839acc6aceb299d32fb9a16d05ca87db7a6f966b0a94d72f",
     "web/MCP-THIRD-PARTY-NOTICES.md": "507ce6aa295ec02125d556f2f1f7ee64790f79bba46b777e42931ddbfada6692"
   }
 }
