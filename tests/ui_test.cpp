@@ -2808,17 +2808,20 @@ class UiTests : public QObject {
         const QString movementId = editor.document().notes.first().id;
         finishInlineNote(editor, "这一格挪到右边", movementId);
         auto reset = editor.findChild<QPushButton *>("resetDetectedRegion");
-        auto dismiss = editor.findChild<QPushButton *>("dismissDetectedRegion");
-        QVERIFY(reset && dismiss && reset->isVisible() && dismiss->isHidden());
-        QTest::keyClick(layout, Qt::Key_Delete);
-        QCOMPARE(layout->selectionBounds(), QRectF(440, 60, 120, 90));
+        auto dismiss = editor.findChild<QPushButton *>("dismissLayoutRegion");
+        QVERIFY(reset && dismiss && reset->isVisible() && dismiss->isVisible());
         reset->click();
         QCOMPARE(layout->selectionBounds(), home);
         QVERIFY(reset->isHidden() && dismiss->isVisible());
-        dismiss->click();
+        layout->transformSelection(QRectF(440, 60, 120, 90));
+        QTest::keyClick(layout, Qt::Key_Delete);
         QVERIFY(layout->selected().isEmpty());
+        QVERIFY(dismiss->isHidden());
+        QVERIFY(exportLayoutChanges(layout->state()).isEmpty());
         QCOMPARE(editor.document().notes.size(), 1);
         QCOMPARE(editor.document().notes.first().id, movementId);
+        QVERIFY(!editor.document().notes.first().movementSource);
+        QCOMPARE(editor.document().notes.first().rect, home.toAlignedRect());
         QCOMPARE(editor.document().notes.first().comment, QString("这一格挪到右边"));
         editor.hide();
     }
@@ -3224,7 +3227,7 @@ class UiTests : public QObject {
         auto canvas = editor.layoutCanvas();
         QVERIFY(canvas);
         canvas->zoomRequested(1.0);
-        auto dismiss = editor.findChild<QPushButton *>("dismissDetectedRegion");
+        auto dismiss = editor.findChild<QPushButton *>("dismissLayoutRegion");
         QVERIFY(dismiss && dismiss->isHidden());
         QTest::mouseClick(canvas, Qt::LeftButton, Qt::NoModifier, canvasPoint(canvas, {320, 280}));
         QVERIFY(dismiss->isVisible());
@@ -3247,7 +3250,10 @@ class UiTests : public QObject {
         editor.findChild<QPushButton *>("mode_rect")->click();
         drag(canvas, {100, 100}, {220, 180});
         QCOMPARE(canvas->selectionBounds(), QRectF(100, 100, 120, 80));
-        QVERIFY(!canvas->drawingMode() && dismiss->isHidden());
+        QVERIFY(!canvas->drawingMode() && dismiss->isVisible());
+        QCOMPARE(dismiss->parentWidget(), canvas->parentWidget());
+        const auto beforeMove = dismiss->geometry();
+        QVERIFY(beforeMove.bottom() < canvas->mapToParent(canvasPoint(canvas, {160, 100})).y());
         QVERIFY(exportLayoutChanges(canvas->state()).isEmpty());
         drag(canvas, {160, 140}, {350, 300});
         QCOMPARE(canvas->selectionBounds(), QRectF(290, 260, 120, 80));
@@ -3257,6 +3263,68 @@ class UiTests : public QObject {
         QCOMPARE(moved.pixelColor(70, 70), document.image.pixelColor(70, 70));
         QCOMPARE(editor.document().notes.size(), 2);
         QVERIFY(editor.document().notes.last().movementSource.has_value());
+        QCOMPARE(dismiss->pos() - beforeMove.topLeft(), QPoint(190, 160));
+        const auto beforeDismiss = canvas->state();
+        const auto oldPosition = canvas->pos();
+        canvas->move(0, -255);
+        QVERIFY(dismiss->geometry().top() > canvas->mapToParent(canvasPoint(canvas, {350, 340})).y());
+        canvas->move(-401, -255);
+        QVERIFY(dismiss->isVisible());
+        QVERIFY(dismiss->parentWidget()->rect().contains(dismiss->geometry()));
+        canvas->move(-420, -255);
+        QVERIFY(dismiss->isHidden());
+        canvas->move(oldPosition);
+        QVERIFY(dismiss->isVisible());
+        QTest::mouseClick(dismiss, Qt::LeftButton);
+        QVERIFY(dismiss->isHidden());
+        QVERIFY(canvas->selected().isEmpty());
+        QCOMPARE(canvas->state().groups.size(), 2);
+        QCOMPARE(canvas->state().groups.first().id, document.layout->groups.first().id);
+        QCOMPARE(renderLayout(document.image, canvas->state()).convertToFormat(QImage::Format_ARGB32),
+                 document.image);
+        QCOMPARE(editor.document().notes, document.notes);
+        undo->click();
+        QCOMPARE(canvas->state(), beforeDismiss);
+        QCOMPARE(editor.document().notes.size(), 2);
+        toolButton(editor, "重做")->click();
+        QCOMPARE(editor.document().notes, document.notes);
+        QVERIFY(exportLayoutChanges(canvas->state()).isEmpty());
+    }
+    void dismissFreshManualCutDuringNoteEntry() {
+        Editor editor;
+        auto document = gridDocument();
+        document.layout = createLayout(document.image.size(), {});
+        editor.setDocument(document);
+        editor.resize(1240, 820);
+        editor.explode();
+        auto canvas = editor.layoutCanvas();
+        auto dismiss = editor.findChild<QPushButton *>("dismissLayoutRegion");
+        QVERIFY(canvas && dismiss);
+        canvas->zoomRequested(1.0);
+        editor.findChild<QPushButton *>("mode_rect")->click();
+        drag(canvas, {150, 150}, {280, 210});
+        QCOMPARE(editor.document().notes.size(), 1);
+        auto draft = editor.findChild<QPlainTextEdit *>("noteText_" + editor.document().notes.first().id);
+        QVERIFY(draft);
+        QTRY_VERIFY(draft->hasFocus());
+        QVERIFY(dismiss->isVisible());
+        QTest::mouseClick(dismiss, Qt::LeftButton);
+        QVERIFY(editor.document().notes.isEmpty());
+        QCOMPARE(canvas->state().groups.size(), 1);
+        QVERIFY(dismiss->isHidden());
+
+        editor.findChild<QPushButton *>("mode_rect")->click();
+        drag(canvas, {150, 150}, {280, 210});
+        QCOMPARE(editor.document().notes.size(), 1);
+        draft = editor.findChild<QPlainTextEdit *>("noteText_" + editor.document().notes.first().id);
+        QVERIFY(draft);
+        QTRY_VERIFY(draft->hasFocus());
+        draft->setPlainText("保留意见");
+        QTest::mouseClick(dismiss, Qt::LeftButton);
+        QCOMPARE(canvas->state().groups.size(), 1);
+        QCOMPARE(editor.document().notes.size(), 1);
+        QCOMPARE(editor.document().notes.first().comment, QString("保留意见"));
+        QCOMPARE(editor.document().notes.first().rect, QRect(150, 150, 130, 60));
     }
     void explosionCancelsInterruptedGesturesAndPreservesSelectionOnFocusChange() {
         auto document = gridDocument();

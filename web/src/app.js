@@ -133,8 +133,29 @@
     const next=clamp(value,.00001,16),factor=next/zoom;
     panX=at.x-(at.x-panX)*factor;panY=at.y-(at.y-panY)*factor;zoom=next;fitMode=false;resizeStage();
   }
-  const cuttingComponent = () => explodeEnabled && !!doc?.layout && (mode==='cut'||mode==='rect');
-  function changeMode(value) {if(value==='crop'&&!canCropCanvas())return;if(drag)cancelDrag();mode=value;clearHover();selectedNote=null;selectedEmbed=null;document.querySelectorAll('[data-mode]').forEach(b=>{b.classList.toggle('active',b.dataset.mode===mode);b.setAttribute('aria-pressed',String(b.dataset.mode===mode));});stage.style.cursor=spaceDown||mode==='pan'?'grab':mode==='select'?'default':'crosshair';$('hint').textContent=({select:explodeEnabled?'八向自由拉伸 · Shift 等比 · Ctrl / ⌘ 多选':'拖动批注或控制点 · Shift 等比 · 点击编号编辑文字',smart:'悬停选块 · 滚轮切换大小 · 拖动手动框选',point:'点一下，精确指向一个像素',rect:explodeEnabled?'在任意位置框出组件，再拖动或缩放':'拖出范围，写下修改意见',cut:'在任意位置框出组件，再拖动或缩放',crop:'拖出要保留的画面',pan:'拖动自由画布 · 滚轮缩放 · 0 适应画面'})[mode];renderOverlay();}
+  // Smart Select keeps click-to-annotate until the pointer crosses the drag threshold.
+  const cuttingComponent = (distance=0) => explodeEnabled && !!doc?.layout &&
+    (mode==='cut'||mode==='rect'||(mode==='smart'&&distance>=boxDragThreshold));
+  function updateToolHint() {
+    const cutHint='在任意位置框出组件，再拖动或缩放';
+    $('hint').textContent=({
+      select:explodeEnabled?'八向自由拉伸 · Shift 等比 · Ctrl / ⌘ 多选':'拖动批注或控制点 · Shift 等比 · 点击编号编辑文字',
+      smart:explodeEnabled?'单击选块批注 · 滚轮切换大小 · 拖动切分组件':'悬停选块 · 滚轮切换大小 · 拖动手动框选',
+      point:'点一下，精确指向一个像素',rect:explodeEnabled?cutHint:'拖出范围，写下修改意见',
+      cut:cutHint,crop:'拖出要保留的画面',pan:'拖动自由画布 · 滚轮缩放 · 0 适应画面'
+    })[mode];
+  }
+  function changeMode(value) {
+    if(value==='crop'&&!canCropCanvas())return;
+    if(drag)cancelDrag();
+    mode=value;clearHover();selectedNote=null;selectedEmbed=null;
+    document.querySelectorAll('[data-mode]').forEach(b=>{
+      b.classList.toggle('active',b.dataset.mode===mode);
+      b.setAttribute('aria-pressed',String(b.dataset.mode===mode));
+    });
+    stage.style.cursor=spaceDown||mode==='pan'?'grab':mode==='select'?'default':'crosshair';
+    updateToolHint();renderOverlay();
+  }
   let painted=null;
   canvas.addEventListener('contextrestored',()=>{painted=null;render();});
   function sizeCanvas() {
@@ -380,19 +401,11 @@
     if(!session)return;
     renderEmbeddedOutline();
     let svg='';
-    stage.classList.toggle('cutting',cuttingComponent());
-    const dismiss=$('dismiss-detection');
-    dismiss.hidden=!canDismissSelection();
-    if(!dismiss.hidden){
-      const box=selectionBounds();
-      const right=clamp(panX+box.x2*zoom,dismiss.offsetWidth+8,viewport.clientWidth-8);
-      const above=panY+box.y1*zoom-8;
-      const below=panY+box.y2*zoom+8+dismiss.offsetHeight;
-      const bottom=clamp(above<dismiss.offsetHeight+8?below:above,dismiss.offsetHeight+8,viewport.clientHeight-8);
-      dismiss.style.left=(right-panX-dismiss.offsetWidth)+'px';
-      dismiss.style.top=(bottom-panY)+'px';
-    }
-    if(cuttingComponent()){for(const id of selectionIds()){const b=L.bounds(doc.layout,id);if(b)svg+=visualRect(b,'#346df1');}}
+    const cutting=cuttingComponent(drag?.distance);
+    stage.classList.toggle('cutting',cutting);
+    const selectedBox=mode==='select'&&explodeEnabled&&selected&&doc?.layout?selectionBounds():null;
+    positionDismissButton(selectedBox);
+    if(cutting){for(const id of selectionIds()){const b=L.bounds(doc.layout,id);if(b)svg+=visualRect(b,'#346df1');}}
     if(hover&&!drag)svg+=visualRect(hover,'#346df1','#346df112');
     const level=$('hover-level');
     level.hidden=!hover||!!drag||hoverCount<2;
@@ -405,8 +418,8 @@
       }
       for(const n of entries){if(n.movement||n.embeddedImageId)continue;const r=noteRect(n);if(r&&r.x2>r.x1)svg+=visualRect(r,warningNote(n)?'var(--annotation-error)':n.id===selectedNote?'#2456c7':'#346df1',n.id===selectedNote?'#346df110':'none');}
     }
-    if(drag?.type==='draw'&&(cuttingComponent()||mode==='crop'||drag.distance>=boxDragThreshold))svg+=visualRect(rect(drag.start,drag.current),'#346df1','#346df110','4 3');
-    if(mode==='select'&&explodeEnabled&&selected&&doc?.layout){const b=selectionBounds();if(b){svg+=visualRect(b,'#346df1');for(const [handle,p] of Object.entries(resizeHandles(b)))svg+=`<rect data-handle="${handle}" x="${p.x-4/zoom}" y="${p.y-4/zoom}" width="${8/zoom}" height="${8/zoom}" fill="white" stroke="#346df1" vector-effect="non-scaling-stroke" style="pointer-events:all;cursor:${handle}-resize"/>`;}}
+    if(drag?.type==='draw'&&(cutting||mode==='crop'||drag.distance>=boxDragThreshold))svg+=visualRect(rect(drag.start,drag.current),'#346df1','#346df110','4 3');
+    if(selectedBox){svg+=visualRect(selectedBox,'#346df1');for(const [handle,p] of Object.entries(resizeHandles(selectedBox)))svg+=`<rect data-handle="${handle}" x="${p.x-4/zoom}" y="${p.y-4/zoom}" width="${8/zoom}" height="${8/zoom}" fill="white" stroke="#346df1" vector-effect="non-scaling-stroke" style="pointer-events:all;cursor:${handle}-resize"/>`;}
     const adjusted=mode==='select'&&doc?.notes.find(n=>n.id===selectedNote&&!n.movementSource&&!n.embeddedImageId),adjustedBounds=adjusted&&noteRect(adjusted);
     if(adjustedBounds&&adjustedBounds.x2>adjustedBounds.x1){const stroke=warningNote(adjusted)?'var(--annotation-error)':'#346df1';svg+=visualRect(adjustedBounds,stroke,'#346df108');for(const [handle,p] of Object.entries(resizeHandles(adjustedBounds)))svg+=`<rect data-note-handle="${handle}" x="${p.x-4/zoom}" y="${p.y-4/zoom}" width="${8/zoom}" height="${8/zoom}" fill="white" stroke="${stroke}" vector-effect="non-scaling-stroke" style="pointer-events:all;cursor:${handle}-resize"/>`;}
     $('overlay').innerHTML=svg;
@@ -468,7 +481,7 @@
     host.hidden=!notes.length;
     host.innerHTML=notes.map((note,index)=>`<article class="group-note" data-group-note="${esc(note.id)}" tabindex="0"><div class="group-note-head"><span class="group-note-number">整 ${index+1}</span><span class="group-note-label">整组意见</span><div class="group-note-actions"><button data-edit-group="${esc(note.id)}" aria-label="编辑整组意见 ${index+1}" title="编辑"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg></button><button data-delete-group="${esc(note.id)}" aria-label="删除整组意见 ${index+1}" title="删除"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></button></div></div><p>${esc(note.text)}</p></article>`).join('');
   }
-  function refresh() {syncSetOwnership();refreshPageContext();renderGroupNotes();renderPages();updateMediaMeta();$('group-note').hidden=!isSet();if(!doc?.layout)explodeEnabled=false;$('crop-canvas').hidden=!canCropCanvas();if(!selected)selectedGroups.clear();render({notes:true});renderGeometry();renderFrames();const h=doc?history():null;$('undo').disabled=!h?.undo.length;$('redo').disabled=!h?.redo.length;$('explode').classList.toggle('active',explodeEnabled);$('explode').setAttribute('aria-pressed',String(explodeEnabled));$('explode').title=explodeEnabled?'收起组件模式（保留修改）':'大爆炸 · 拆成可移动的组件';document.querySelector('[data-mode="cut"]').hidden=!explodeEnabled;if(session?.kind==='video')updateTime();}
+  function refresh() {syncSetOwnership();refreshPageContext();renderGroupNotes();renderPages();updateMediaMeta();$('group-note').hidden=!isSet();if(!doc?.layout)explodeEnabled=false;updateToolHint();$('crop-canvas').hidden=!canCropCanvas();if(!selected)selectedGroups.clear();render({notes:true});renderGeometry();renderFrames();const h=doc?history():null;$('undo').disabled=!h?.undo.length;$('redo').disabled=!h?.redo.length;$('explode').classList.toggle('active',explodeEnabled);$('explode').setAttribute('aria-pressed',String(explodeEnabled));$('explode').title=explodeEnabled?'收起组件模式（保留修改）':'大爆炸 · 拆成可移动的组件';document.querySelector('[data-mode="cut"]').hidden=!explodeEnabled;if(session?.kind==='video')updateTime();}
   function editNote(source=null,id=null,groupId=null,movementSource=null,groupIds=null) {if(!session)return;try{ensureDoc();}catch(error){notify(error.message);return;}const existing=id?doc.notes.find(n=>n.id===id):null;if(id&&!existing)return;draftNote=existing?clone(existing):{id:uid(),source:clone(source),text:'',...(groupId?{groupId}:{}),...(groupIds?{groupIds:clone(groupIds)}:{}),...(movementSource?{movementSource:clone(movementSource)}:{})};if(!existing&&!draftNote.movementSource){const parent=classifyNoteParent(draftNote.source);if(parent)draftNote.parent=parent;}$('note-location').textContent=(session.kind==='video'?timeText(doc.timestampUs/1000000)+' · ':'')+(draftNote.groupIds?draftNote.groupIds.length+' 个组件 · ':'')+(draftNote.movementSource?locationText(draftNote.movementSource)+' → ':'')+locationText(noteRect(draftNote));$('note-title').textContent=existing?'编辑修改意见':movementSource?'说明这次位移或缩放':'写下修改意见';$('note-text').value=draftNote.text;$('note-text').required=!draftNote.movementSource&&!draftNote.embeddedImageId;$('note-text').placeholder=draftNote.embeddedImageId?embedNoteCopy.placeholder:'';$('note-text').setCustomValidity('');$('note-dialog').showModal();$('note-text').focus();}
   function editMovement(marker) {if(!marker)return;if(marker.noteId){selectedNote=marker.noteId;refresh();editNote(null,marker.noteId);if(marker.groupId&&equalRect(draftNote.movementSource,marker.source))draftNote.groupId=marker.groupId;}else{editNote(marker.destination,null,marker.groupId,marker.source);if(marker.sources)draftNote.movementSources=clone(marker.sources);}}
   function editEntry(id) {selectNote(id);refresh();const marker=movementMarkers().find(m=>m.id===id);if(marker)editMovement(marker);else editNote(null,id);}
@@ -481,21 +494,47 @@
   function selectionBounds(layout=doc?.layout) {return selectionIds(layout).map(id=>L.bounds(layout,id)).filter(Boolean).reduce((r,b)=>unionRect(r,b),null);}
   function chooseGroup(id,toggle=false) {if(toggle){if(selected&&!selectedGroups.size)selectedGroups.add(selected);if(id){if(selectedGroups.has(id))selectedGroups.delete(id);else selectedGroups.add(id);}selected=[...selectedGroups].at(-1)||null;}else{selectedGroups.clear();if(id)selectedGroups.add(id);selected=id;}selectedNote=null;componentWheel=null;}
   function canDismissSelection() {
-    return !drag && mode==='select' && explodeEnabled && selected && selectionIds().length===1
-      && L.canDismissDetection(doc.layout,selected);
+    if(mode!=='select'||!explodeEnabled||!selected||selectionIds().length!==1)return false;
+    const note=selectedNote&&doc.notes.find(n=>n.id===selectedNote);
+    return !note||note.groupId===selected||note.groupIds?.includes(selected);
+  }
+  function positionDismissButton(box) {
+    const button=$('dismiss-detection');
+    button.hidden=!box||!canDismissSelection();
+    if(button.hidden)return;
+    const stageRect=stage.getBoundingClientRect(),limits=workspaceBounds(),gap=8;
+    const x1=stageRect.left+box.x1*zoom,x2=stageRect.left+box.x2*zoom;
+    const y1=stageRect.top+box.y1*zoom,y2=stageRect.top+box.y2*zoom;
+    if(x2<=limits.left||x1>=limits.right||y2<=limits.top||y1>=limits.bottom){button.hidden=true;return;}
+    const w=button.offsetWidth,h=button.offsetHeight;
+    const above=y1-gap-h,below=y2+gap;
+    const center=(Math.max(x1,limits.left)+Math.min(x2,limits.right))/2;
+    const left=clamp(center-w/2,limits.left+gap,limits.right-gap-w);
+    const top=clamp(above>=limits.top+gap?above:below,limits.top+gap,limits.bottom-gap-h);
+    button.style.left=(left-stageRect.left)+'px';
+    button.style.top=(top-stageRect.top)+'px';
   }
   function dismissSelection() {
-    if(!canDismissSelection())return;
-    const before=snapshot(doc),layout={...doc.layout};
-    if(!L.dismissDetection(layout,selected))return;
+    if(drag||!canDismissSelection())return;
+    const before=snapshot(doc),layout={...doc.layout},previous=rawMovements(before);
+    if(!L.dismissGroup(layout,selected))return;
     doc.layout=layout;
-    for(const note of doc.notes){
-      if(note.groupId!==selected&&!note.groupIds?.includes(selected))continue;
-      // Keep the full annotation at its visible location even for a multi-group note.
-      note.source=clone(noteRect(note,before));
+    if(layout.pieces!==before.layout.pieces)remapMovementNotes(before,previous);
+    // Use the restored pixels with the old membership to preserve a multi-group
+    // comment's full extent before unlinking it from the removed outline.
+    const restored={layout:{...before.layout,pieces:layout.pieces}};
+    doc.notes=doc.notes.filter(note=>{
+      const owner=note.groupId||note.movementSource&&previous.find(m=>equalRect(m.source,note.movementSource))?.groupId;
+      if(owner!==selected&&!note.groupIds?.includes(selected))return true;
+      if(note.movementSource&&!note.text.trim())return false;
+      note.source=clone(note.movementSource?movementDestination(note.movementSource)||note.movementSource:componentNoteBounds(note,restored)||note.source);
       delete note.groupId;delete note.groupIds;
       delete note.movementSource;delete note.movementSources;
-    }
+      const parent=classifyNoteParent(note.source);
+      if(parent?.state==='child')note.parent=parent;
+      return true;
+    });
+    synchronizeParentNotes();
     clearHover();chooseGroup(null);remember(before);commit();
   }
   $('dismiss-detection').onpointerdown=event=>event.stopPropagation();
@@ -727,7 +766,7 @@
     const area=Object.fromEntries(Object.entries(rect(d.start,point(event))).map(([k,v])=>[k,Math.round(v)]));
     const distance=Math.hypot(event.clientX-d.clientX,event.clientY-d.clientY);
     if(mode==='crop'){if(area.x2>area.x1&&area.y2>area.y1)run(()=>cropCanvas(area));else renderOverlay();return;}
-    if(cuttingComponent()){
+    if(cuttingComponent(distance)){
       if(area.x2-area.x1<2||area.y2-area.y1<2){renderOverlay();return;}
       try{
         const before=snapshot(doc),layout={...doc.layout},groupId=L.addRegion(layout,area);
@@ -1428,9 +1467,7 @@
   };
   $('pages-dialog-add').onclick=()=>{$('pages-dialog').close();$('file-input').click();};
   $('page-prev').onclick=()=>stepPage(-1);$('page-next').onclick=()=>stepPage(1);
-  function embedDropZone() {
-    if (!doc || session.kind==='video' || pendingImport || busy || document.body.dataset.agentLocked==='true' ||
-        document.querySelector('dialog[open]')) return null;
+  function workspaceBounds() {
     const view=viewport.getBoundingClientRect(), header=document.querySelector('.header').getBoundingClientRect();
     const sidebar=document.querySelector('.sidebar').getBoundingClientRect(), bar=$('set-bar').getBoundingClientRect();
     const tools=document.querySelector('.tools').getBoundingClientRect();
@@ -1443,9 +1480,23 @@
       if (bar.top<view.height/2) top=Math.max(top,bar.bottom);
       else bottom=Math.min(bottom,bar.top);
     }
-    return {area:viewport,canvas:stage,bounds:new DOMRect(view.left,top,right-view.left,bottom-top)};
+    if(session?.kind==='video')bottom=Math.min(bottom,$('video-controls').getBoundingClientRect().top);
+    return {left:view.left,top,right,bottom};
+  }
+  function embedDropZone() {
+    if (!doc || session.kind==='video' || pendingImport || busy || document.body.dataset.agentLocked==='true' ||
+        document.querySelector('dialog[open]')) return null;
+    const {left,top,right,bottom}=workspaceBounds();
+    return {area:viewport,canvas:stage,bounds:new DOMRect(left,top,right-left,bottom-top)};
   }
   const dropLanguage = /^zh-(?:TW|HK|MO|Hant)(?:-|$)/i.test(navigator.language) ? 'zh-TW' : /^zh/i.test(navigator.language) ? 'zh-CN' : 'en';
+  const [dismissLabel,dismissHint]={
+    'zh-CN':['取消选框','复位并取消选框，保留原图和文字批注 (Delete)'],
+    'zh-TW':['取消選框','重設並取消選框，保留原圖與文字批註 (Delete)'],
+    en:['Remove outline','Reset this component and remove its outline, keeping the image and comments (Delete)'],
+  }[dropLanguage];
+  $('dismiss-detection').querySelector('span').textContent=dismissLabel;
+  $('dismiss-detection').title=dismissHint;
   const embedNoteCopy = {
     'zh-CN': {label:'贴图',placeholder:'贴图已放置，点击可补充说明…'},
     'zh-TW': {label:'貼圖',placeholder:'貼圖已放置，點選可補充說明…'},
@@ -1528,8 +1579,8 @@
         if(drag)cancelDrag();
         const note=doc.notes.find(note=>note.embeddedImageId===selectedEmbed);
         if(note)deleteNote(note.id);
-      }else if(selectedNote&&doc?.notes.some(n=>n.id===selectedNote)){event.preventDefault();deleteNote(selectedNote);}
-      else if(canDismissSelection()){event.preventDefault();dismissSelection();}
+      }else if(canDismissSelection()){event.preventDefault();dismissSelection();}
+      else if(selectedNote&&doc?.notes.some(n=>n.id===selectedNote)){event.preventDefault();deleteNote(selectedNote);}
       return;
     }
     if(ctrl)return;
@@ -1544,8 +1595,13 @@
   });
   document.addEventListener('keyup',event=>{if(event.code!=='Space')return;const tapped=spaceDown&&!spaceUsed;spaceDown=false;stage.style.cursor=mode==='pan'?'grab':mode==='select'?'default':'crosshair';if(tapped&&session?.kind==='video'&&document.activeElement===stage&&!event.target.closest('textarea,input,dialog'))$('play').click();});
   window.addEventListener('blur',()=>{spaceDown=false;finishPan();cancelDrag();});
-  window.addEventListener('edithere:layout',()=>{if(session&&fitMode)viewportFit();});
-  const fitObserver=new ResizeObserver(()=>{if(session&&fitMode)viewportFit();});
+  function layoutChanged() {
+    if(!session)return;
+    if(fitMode)viewportFit();
+    if(canDismissSelection())positionDismissButton(selectionBounds());
+  }
+  window.addEventListener('edithere:layout',layoutChanged);
+  const fitObserver=new ResizeObserver(layoutChanged);
   for(const selector of ['#viewport','.header','.page-context','.media-bar','.view-controls','.tools','.status-bar','#video-controls','.set-bar','.sidebar','.utility-dock']){const element=document.querySelector(selector);if(element)fitObserver.observe(element);}
   window.addEventListener('beforeunload',event=>{if(dirty){event.preventDefault();event.returnValue='';}});
   // Editing stays independent of HTTP and MCP transports. A draft is considered

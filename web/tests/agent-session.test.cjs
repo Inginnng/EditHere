@@ -318,7 +318,10 @@ test('Agent drafts restore detected groups and reject invalid origin flags witho
   project.document.layout=layout.create(1,1,[{bounds:{x1:0,y1:0,x2:0.5,y2:1}}]);
   store.saveDraft(token(opened),project);
   const restored=()=>hydratedDraft(new AgentSessions(paths).byId(opened.sessionId)).document.layout;
-  assert.equal(layout.canDismissDetection(restored(),project.document.layout.groups[0].id),true);
+  const loaded=restored();
+  assert.equal(loaded.groups[0].automatic,true);
+  assert.equal(layout.dismissGroup(loaded,project.document.layout.groups[0].id),true);
+  assert.equal(loaded.groups.length,0);
   for(const extra of [{automatic:'true'},{automatic:null},{unexpected:true}]) {
     const invalid=structuredClone(project);
     Object.assign(invalid.document.layout.groups[0],extra);

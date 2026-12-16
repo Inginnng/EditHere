@@ -192,11 +192,11 @@ void LayoutCanvas::clearSelection() {
     hoverAnchor_ = {-1000, -1000};
     select({});
 }
-void LayoutCanvas::dismissDetectedSelection() {
+void LayoutCanvas::dismissSelection() {
     if (dragging_ || drawing_ || selected_.size() != 1)
         return;
     const auto before = state_;
-    if (!dismissDetectedLayoutGroup(state_, selected_.first()))
+    if (!dismissLayoutGroup(state_, selected_.first()))
         return;
     clearSelection();
     commit(before);
@@ -684,9 +684,6 @@ LayoutInspector::LayoutInspector(LayoutCanvas *canvas, QWidget *parent) : QWidge
     selection_->setStyleSheet("font-size:11px;");
     auto selectionRow = new QHBoxLayout;
     selectionRow->addWidget(selection_, 1);
-    dismiss_ = textButton({}, false, this);
-    dismiss_->setObjectName("dismissDetectedRegion");
-    selectionRow->addWidget(dismiss_);
     reset_ = textButton({}, false, this);
     reset_->setObjectName("resetDetectedRegion");
     selectionRow->addWidget(reset_);
@@ -732,7 +729,6 @@ LayoutInspector::LayoutInspector(LayoutCanvas *canvas, QWidget *parent) : QWidge
     side->addWidget(fieldsPanel_);
     connect(guides, &QCheckBox::toggled, canvas_, &LayoutCanvas::setGuides);
     connect(clear_, &QPushButton::clicked, canvas_, &LayoutCanvas::clearSelection);
-    connect(dismiss_, &QPushButton::clicked, canvas_, &LayoutCanvas::dismissDetectedSelection);
     connect(reset_, &QPushButton::clicked, this, [this] {
         if (!resetBounds_.isEmpty())
             canvas_->transformSelection(resetBounds_);
@@ -744,7 +740,6 @@ LayoutInspector::LayoutInspector(LayoutCanvas *canvas, QWidget *parent) : QWidge
     retranslate();
 }
 void LayoutInspector::retranslate() {
-    dismiss_->setText(tr("取消识别框"));
     reset_->setText(tr("复位组件"));
     if (auto heading = findChild<QLabel *>("layoutInspectorHeading"))
         heading->setText(tr("组件调整"));
@@ -791,17 +786,14 @@ void LayoutInspector::refresh() {
     clear_->setVisible(!id.isEmpty());
     annotate_->setVisible(!id.isEmpty());
     selection_->setText(tr("单击选择一个区域"));
-    bool detected = false;
     resetBounds_ = {};
     for (const auto &group : canvas_->state().groups)
         if (group.id == id) {
             selection_->setText(localizedLabel(group.label));
-            detected = ids.size() == 1 && group.origin == "detected";
-            if (detected)
-                resetBounds_ = detectedLayoutResetBounds(canvas_->state(), group);
+            if (ids.size() == 1)
+                resetBounds_ = layoutResetBounds(canvas_->state(), group);
             break;
         }
-    dismiss_->setVisible(detected && resetBounds_.isEmpty());
     reset_->setVisible(!resetBounds_.isEmpty());
     if (!id.isEmpty()) {
         fields_[0]->setValue(r.x());

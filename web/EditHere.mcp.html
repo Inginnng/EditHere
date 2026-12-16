@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="edithere-version" content="0.14.22">
+<meta name="edithere-version" content="0.14.23">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; worker-src blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="description" content="EditHere 无边界工作台：图片批注、组件布局与视频时间点批注，在你的设备上完成。">
 <title>EditHere</title>
@@ -77,7 +77,7 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,[tabindex]:focus
 .hover-level { position:absolute;translate:0 -100%;padding:2px 5px;border-radius:4px;background:var(--blue);color:#fff;font-size:10px;white-space:nowrap;pointer-events:none; }
 .pins { pointer-events:none; }
 .stage.cutting .pin,.stage.cutting .movement-line { pointer-events:none!important; }
-#dismiss-detection { position:absolute;display:flex;align-items:center;gap:3px;white-space:nowrap;transform:translateY(-100%);font-size:11px;padding:4px 7px;color:var(--blue);background:var(--panel);border:1px solid var(--line);border-radius:6px;box-shadow:var(--shadow); }
+#dismiss-detection { position:absolute;z-index:3;display:flex;align-items:center;gap:4px;white-space:nowrap;font-size:12px;padding:5px 8px;color:var(--blue);background:var(--panel);border:1px solid var(--line);border-radius:7px;box-shadow:var(--shadow); }
 #dismiss-detection:hover { background:var(--pale); }
 #dismiss-detection .icon { width:13px;height:13px; }
 .pin { position:absolute;pointer-events:auto;min-width:24px;height:24px;padding:0 5px;border-radius:50%;background:#346df1;color:#fff;font:10px var(--mono);box-shadow:0 1px 5px #18295130;transform:translate(-50%,-50%);border:2px solid white; }
@@ -960,7 +960,7 @@ SOFTWARE.
     <div class="editor-column">
       <div id="page-context" class="page-context surface" hidden><span>页面</span><strong id="page-description"></strong></div>
       <div id="viewport" class="viewport">
-        <div id="stage" class="stage" tabindex="0" role="application" aria-label="素材编辑画布"><video id="video" playsinline preload="auto" hidden></video><canvas id="canvas"></canvas><div id="embedded-outline" class="embedded-image-outline" aria-hidden="true" hidden></div><svg id="overlay" aria-hidden="true"></svg><div id="pins" class="pins"></div><span id="hover-level" class="hover-level" hidden></span><button id="dismiss-detection" title="取消这个自动识别框，保留原图 (Delete)" hidden><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>取消识别</button></div>
+        <div id="stage" class="stage" tabindex="0" role="application" aria-label="素材编辑画布"><video id="video" playsinline preload="auto" hidden></video><canvas id="canvas"></canvas><div id="embedded-outline" class="embedded-image-outline" aria-hidden="true" hidden></div><svg id="overlay" aria-hidden="true"></svg><div id="pins" class="pins"></div><span id="hover-level" class="hover-level" hidden></span><button id="dismiss-detection" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg><span>取消选框</span></button></div>
         <div id="frame-hint" class="frame-hint" hidden>已暂停 · 在这一帧留下意见</div>
       </div>
       <div class="media-bar"><div class="media-info"><span class="media-dot"></span><strong id="media-name"></strong><span id="media-meta"></span></div></div>
@@ -1202,19 +1202,38 @@ SOFTWARE.
     state.groups = result.groups;
     return id;
   }
-  function canDismissDetection(state, groupId) {
+  function dismissGroup(state, groupId) {
     const group = state.groups.find(g => g.id === groupId);
-    // Older Web projects stored only the two detector labels, without an origin flag.
-    if (!group || !(group.automatic ?? ['色块区域', '内容区域'].includes(group.label))) return false;
-    if (state.movements?.some(m => m.groupId === groupId && !same(m.source, m.destination))) return false;
-    const members = new Set(group.pieces);
-    return !state.pieces.some(p => members.has(p.id) && !same(p.source, p.to));
-  }
-  function dismissDetection(state, groupId) {
-    if (!canDismissDetection(state, groupId)) return false;
-    // Other groups share these pieces. Only discard the detector's selection.
+    if (!group) return false;
+    const tracked = trackedMovements(state);
+    const current = tracked.find(m => m.groupId === groupId);
+    // A fresh cut already shares the parent's pixels. Only a separately
+    // transformed cut needs its pixels and membership put back.
+    if (current) {
+      const restore = new Set(group.pieces);
+      const moved = new Map(tracked.filter(m => m.groupId && !same(m.source, m.destination)).map(m => [m.groupId, m]));
+      const parents = state.groups.filter(other => {
+        if (other.id === groupId) return false;
+        // Partially overlapping moves may still own some of these pixels.
+        if (moved.has(other.id)) for (const id of other.pieces) restore.delete(id);
+        const source = originalBounds(state, other);
+        const overlap = intersect(source, current.source);
+        return overlap && same(overlap, current.source) && !same(source, current.source);
+      });
+      const owner = parents.map(g => moved.get(g.id)).filter(Boolean)
+        .sort((a, b) => area(a.source) - area(b.source))[0];
+      state.pieces = state.pieces.map(piece => restore.has(piece.id) ? { ...piece,
+        to: owner ? mapRect(piece.source, owner.source, owner.destination) : copy(piece.source) } : piece);
+      // transform() detached the cut from strict parents. Rejoin only the
+      // matching layer so an independently moved ancestor stays independent.
+      const layer = owner && new Set(parents.find(g => g.id === owner.groupId).pieces);
+      const rejoin = new Set(parents.filter(g => g.id === owner?.groupId ||
+        (!moved.has(g.id) && (!layer || g.pieces.every(id => layer.has(id))))));
+      state.groups = state.groups.map(g => rejoin.has(g)
+        ? { ...g, pieces: [...new Set([...g.pieces, ...restore])] } : g);
+    }
     state.groups = state.groups.filter(group => group.id !== groupId);
-    if (state.movements) state.movements = state.movements.filter(m => m.groupId !== groupId);
+    state.movements = tracked.filter(m => m.groupId !== groupId);
     return true;
   }
   function bounds(state, groupId) {
@@ -1464,7 +1483,7 @@ SOFTWARE.
     }
     return true;
   }
-  return { create, addRegion, canDismissDetection, dismissDetection, bounds, originalBounds, trackedMovements, transform, paint, movements, hit, validate, remapNotes };
+  return { create, addRegion, dismissGroup, bounds, originalBounds, trackedMovements, transform, paint, movements, hit, validate, remapNotes };
 });
 </script><script>(function(root,factory){'use strict';const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;if(root)root.EditHereImage=api;})(typeof globalThis!=='undefined'?globalThis:this,function(){
   'use strict';
@@ -2843,9 +2862,9 @@ function dilate(input,w,h,rx,ry) {
     <div class="help-content">
       <section id="help-panel-edit" class="help-panel" role="tabpanel" aria-labelledby="help-tab-edit" tabindex="0">
         <div class="help-card-grid">
-          ${card('rect', '圈出要改的区域', picture('框选图片中的区域，添加一条文字批注', canvas + '<rect class="help-area" x="37" y="44" width="100" height="36" rx="4"/><circle class="help-pin" cx="37" cy="44" r="10"/><text class="help-pin-text" x="37" y="48">1</text><path class="help-arrow" d="m146 55 12 7-12 7"/><rect class="help-bubble" x="167" y="48" width="49" height="28" rx="5"/><path class="help-faint" d="M177 59h27M177 66h18"/>'), '选「框」后拖出区域写批注。开启「大爆炸」时，拖框会切分出可移动的组件。用「选择」拖动批注框或八个控制点，按住 Shift 保持比例。智能选块时可滚动切换层级，也可直接拖动框选。')}
+          ${card('rect', '圈出要改的区域', picture('框选图片中的区域，添加一条文字批注', canvas + '<rect class="help-area" x="37" y="44" width="100" height="36" rx="4"/><circle class="help-pin" cx="37" cy="44" r="10"/><text class="help-pin-text" x="37" y="48">1</text><path class="help-arrow" d="m146 55 12 7-12 7"/><rect class="help-bubble" x="167" y="48" width="49" height="28" rx="5"/><path class="help-faint" d="M177 59h27M177 66h18"/>'), '用「智能」单击选块写批注，滚轮切换选块大小。用「智能」或「框」拖出区域，默认添加批注，开启「大爆炸」后则切出可移动的组件。用「选择」拖动批注框或八个控制点，按住 Shift 保持比例。')}
           ${card('point', '精确指出一个位置', picture('在图片中点击一个位置并添加文字，编号标记指向这个位置', canvas + '<rect class="help-neutral" x="32" y="46" width="176" height="27" rx="5"/><circle class="help-pin" cx="169" cy="58" r="10"/><text class="help-pin-text" x="169" y="62">2</text><path class="help-arrow" d="m190 73-12-10m12 0v10h-10"/>'), '选「点」，点击细节写意见。整张图的要求用修改意见面板里的「全局批注」。')}
-          ${card('explode', '移动后，补充原因', picture('组件从左侧移动到右侧，位移箭头连接原位置与目标位置，点击箭头可添加文字', canvas + '<rect class="help-origin" x="30" y="48" width="54" height="30" rx="4"/><rect class="help-area" x="154" y="48" width="54" height="30" rx="4"/><path class="help-arrow" d="M87 63h59m-8-6 8 6-8 6"/><rect class="help-bubble" x="95" y="25" width="52" height="23" rx="5"/><text class="help-small-text" x="121" y="40">点箭头</text><path class="help-faint" d="M120 48v11"/>'), '开启「大爆炸」，在已有组件内也能拖框切分。选中未移动的自动识别框，点「取消识别」或按 Delete 即可去掉框。拖动组件或用八个控制点自由拉伸。按住 Shift 或勾选「锁定比例」可等比缩放。点击箭头写说明，在组件布局里可复位选中组件或全部复位。')}
+          ${card('explode', '移动后，补充原因', picture('组件从左侧移动到右侧，位移箭头连接原位置与目标位置，点击箭头可添加文字', canvas + '<rect class="help-origin" x="30" y="48" width="54" height="30" rx="4"/><rect class="help-area" x="154" y="48" width="54" height="30" rx="4"/><path class="help-arrow" d="M87 63h59m-8-6 8 6-8 6"/><rect class="help-bubble" x="95" y="25" width="52" height="23" rx="5"/><text class="help-small-text" x="121" y="40">点箭头</text><path class="help-faint" d="M120 48v11"/>'), '开启「大爆炸」，在已有组件内也能拖框切分。选中自动框或手动切片，点「取消选框」或按 Delete 去掉框。已移动或缩放的内容会复位，原图和文字批注保留。拖动组件或用八个控制点自由拉伸。按住 Shift 或勾选「锁定比例」可等比缩放。点击箭头写说明，在组件布局里可复位选中组件或全部复位。')}
           ${card('fit', '看全图，也看细节', picture('使用缩小、缩放百分比、放大和适应画布按钮，控制画布显示', '<rect class="help-canvas" x="22" y="22" width="196" height="64" rx="9"/><svg class="help-fit-icon" x="33" y="41" width="24" height="24"><use href="#i-zoom-out"/></svg><text class="help-control-text" x="101" y="60">65%</text><svg class="help-fit-icon" x="141" y="41" width="24" height="24"><use href="#i-zoom-in"/></svg><svg class="help-fit-icon" x="182" y="41" width="24" height="24"><use href="#i-fit"/></svg>'), '顶栏「缩小 / 放大」缩放画布，「适应画布」让整张图可见。组件布局按钮可输入准确的位置和尺寸。')}
         </div>
         <details class="help-shortcuts"><summary>常用快捷键</summary><div class="shortcut-grid"><span>选择 / 平移</span><kbd>V / H</kbd><span>智能 / 点 / 框批注</span><kbd>B / P / R</kbd><span>多选组件</span><kbd>Ctrl / ⌘ + 点击</kbd><span>缩放选中组件</span><kbd>指向组件 + 滚轮</kbd><span>平移画布</span><kbd>空格 + 拖动</kbd><span>缩放画布</span><kbd>+ / − 或 Ctrl / ⌘ + 滚轮</kbd><span>适应画布</span><kbd>0 或 Ctrl / ⌘ + 0</kbd><span>原图像素 / 适应画布</span><kbd>1</kbd><span>撤销 / 重做</span><kbd>Ctrl / ⌘ + Z / Y</kbd><span>使用当前保存方式</span><kbd>Ctrl / ⌘ + S</kbd><span>直接保存项目</span><kbd>Ctrl / ⌘ + Shift + S</kbd><span>反馈 / 导出</span><kbd>Ctrl / ⌘ + E</kbd></div></details>
@@ -3183,8 +3202,29 @@ function dilate(input,w,h,rx,ry) {
     const next=clamp(value,.00001,16),factor=next/zoom;
     panX=at.x-(at.x-panX)*factor;panY=at.y-(at.y-panY)*factor;zoom=next;fitMode=false;resizeStage();
   }
-  const cuttingComponent = () => explodeEnabled && !!doc?.layout && (mode==='cut'||mode==='rect');
-  function changeMode(value) {if(value==='crop'&&!canCropCanvas())return;if(drag)cancelDrag();mode=value;clearHover();selectedNote=null;selectedEmbed=null;document.querySelectorAll('[data-mode]').forEach(b=>{b.classList.toggle('active',b.dataset.mode===mode);b.setAttribute('aria-pressed',String(b.dataset.mode===mode));});stage.style.cursor=spaceDown||mode==='pan'?'grab':mode==='select'?'default':'crosshair';$('hint').textContent=({select:explodeEnabled?'八向自由拉伸 · Shift 等比 · Ctrl / ⌘ 多选':'拖动批注或控制点 · Shift 等比 · 点击编号编辑文字',smart:'悬停选块 · 滚轮切换大小 · 拖动手动框选',point:'点一下，精确指向一个像素',rect:explodeEnabled?'在任意位置框出组件，再拖动或缩放':'拖出范围，写下修改意见',cut:'在任意位置框出组件，再拖动或缩放',crop:'拖出要保留的画面',pan:'拖动自由画布 · 滚轮缩放 · 0 适应画面'})[mode];renderOverlay();}
+  // Smart Select keeps click-to-annotate until the pointer crosses the drag threshold.
+  const cuttingComponent = (distance=0) => explodeEnabled && !!doc?.layout &&
+    (mode==='cut'||mode==='rect'||(mode==='smart'&&distance>=boxDragThreshold));
+  function updateToolHint() {
+    const cutHint='在任意位置框出组件，再拖动或缩放';
+    $('hint').textContent=({
+      select:explodeEnabled?'八向自由拉伸 · Shift 等比 · Ctrl / ⌘ 多选':'拖动批注或控制点 · Shift 等比 · 点击编号编辑文字',
+      smart:explodeEnabled?'单击选块批注 · 滚轮切换大小 · 拖动切分组件':'悬停选块 · 滚轮切换大小 · 拖动手动框选',
+      point:'点一下，精确指向一个像素',rect:explodeEnabled?cutHint:'拖出范围，写下修改意见',
+      cut:cutHint,crop:'拖出要保留的画面',pan:'拖动自由画布 · 滚轮缩放 · 0 适应画面'
+    })[mode];
+  }
+  function changeMode(value) {
+    if(value==='crop'&&!canCropCanvas())return;
+    if(drag)cancelDrag();
+    mode=value;clearHover();selectedNote=null;selectedEmbed=null;
+    document.querySelectorAll('[data-mode]').forEach(b=>{
+      b.classList.toggle('active',b.dataset.mode===mode);
+      b.setAttribute('aria-pressed',String(b.dataset.mode===mode));
+    });
+    stage.style.cursor=spaceDown||mode==='pan'?'grab':mode==='select'?'default':'crosshair';
+    updateToolHint();renderOverlay();
+  }
   let painted=null;
   canvas.addEventListener('contextrestored',()=>{painted=null;render();});
   function sizeCanvas() {
@@ -3430,19 +3470,11 @@ function dilate(input,w,h,rx,ry) {
     if(!session)return;
     renderEmbeddedOutline();
     let svg='';
-    stage.classList.toggle('cutting',cuttingComponent());
-    const dismiss=$('dismiss-detection');
-    dismiss.hidden=!canDismissSelection();
-    if(!dismiss.hidden){
-      const box=selectionBounds();
-      const right=clamp(panX+box.x2*zoom,dismiss.offsetWidth+8,viewport.clientWidth-8);
-      const above=panY+box.y1*zoom-8;
-      const below=panY+box.y2*zoom+8+dismiss.offsetHeight;
-      const bottom=clamp(above<dismiss.offsetHeight+8?below:above,dismiss.offsetHeight+8,viewport.clientHeight-8);
-      dismiss.style.left=(right-panX-dismiss.offsetWidth)+'px';
-      dismiss.style.top=(bottom-panY)+'px';
-    }
-    if(cuttingComponent()){for(const id of selectionIds()){const b=L.bounds(doc.layout,id);if(b)svg+=visualRect(b,'#346df1');}}
+    const cutting=cuttingComponent(drag?.distance);
+    stage.classList.toggle('cutting',cutting);
+    const selectedBox=mode==='select'&&explodeEnabled&&selected&&doc?.layout?selectionBounds():null;
+    positionDismissButton(selectedBox);
+    if(cutting){for(const id of selectionIds()){const b=L.bounds(doc.layout,id);if(b)svg+=visualRect(b,'#346df1');}}
     if(hover&&!drag)svg+=visualRect(hover,'#346df1','#346df112');
     const level=$('hover-level');
     level.hidden=!hover||!!drag||hoverCount<2;
@@ -3455,8 +3487,8 @@ function dilate(input,w,h,rx,ry) {
       }
       for(const n of entries){if(n.movement||n.embeddedImageId)continue;const r=noteRect(n);if(r&&r.x2>r.x1)svg+=visualRect(r,warningNote(n)?'var(--annotation-error)':n.id===selectedNote?'#2456c7':'#346df1',n.id===selectedNote?'#346df110':'none');}
     }
-    if(drag?.type==='draw'&&(cuttingComponent()||mode==='crop'||drag.distance>=boxDragThreshold))svg+=visualRect(rect(drag.start,drag.current),'#346df1','#346df110','4 3');
-    if(mode==='select'&&explodeEnabled&&selected&&doc?.layout){const b=selectionBounds();if(b){svg+=visualRect(b,'#346df1');for(const [handle,p] of Object.entries(resizeHandles(b)))svg+=`<rect data-handle="${handle}" x="${p.x-4/zoom}" y="${p.y-4/zoom}" width="${8/zoom}" height="${8/zoom}" fill="white" stroke="#346df1" vector-effect="non-scaling-stroke" style="pointer-events:all;cursor:${handle}-resize"/>`;}}
+    if(drag?.type==='draw'&&(cutting||mode==='crop'||drag.distance>=boxDragThreshold))svg+=visualRect(rect(drag.start,drag.current),'#346df1','#346df110','4 3');
+    if(selectedBox){svg+=visualRect(selectedBox,'#346df1');for(const [handle,p] of Object.entries(resizeHandles(selectedBox)))svg+=`<rect data-handle="${handle}" x="${p.x-4/zoom}" y="${p.y-4/zoom}" width="${8/zoom}" height="${8/zoom}" fill="white" stroke="#346df1" vector-effect="non-scaling-stroke" style="pointer-events:all;cursor:${handle}-resize"/>`;}
     const adjusted=mode==='select'&&doc?.notes.find(n=>n.id===selectedNote&&!n.movementSource&&!n.embeddedImageId),adjustedBounds=adjusted&&noteRect(adjusted);
     if(adjustedBounds&&adjustedBounds.x2>adjustedBounds.x1){const stroke=warningNote(adjusted)?'var(--annotation-error)':'#346df1';svg+=visualRect(adjustedBounds,stroke,'#346df108');for(const [handle,p] of Object.entries(resizeHandles(adjustedBounds)))svg+=`<rect data-note-handle="${handle}" x="${p.x-4/zoom}" y="${p.y-4/zoom}" width="${8/zoom}" height="${8/zoom}" fill="white" stroke="${stroke}" vector-effect="non-scaling-stroke" style="pointer-events:all;cursor:${handle}-resize"/>`;}
     $('overlay').innerHTML=svg;
@@ -3518,7 +3550,7 @@ function dilate(input,w,h,rx,ry) {
     host.hidden=!notes.length;
     host.innerHTML=notes.map((note,index)=>`<article class="group-note" data-group-note="${esc(note.id)}" tabindex="0"><div class="group-note-head"><span class="group-note-number">整 ${index+1}</span><span class="group-note-label">整组意见</span><div class="group-note-actions"><button data-edit-group="${esc(note.id)}" aria-label="编辑整组意见 ${index+1}" title="编辑"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg></button><button data-delete-group="${esc(note.id)}" aria-label="删除整组意见 ${index+1}" title="删除"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></button></div></div><p>${esc(note.text)}</p></article>`).join('');
   }
-  function refresh() {syncSetOwnership();refreshPageContext();renderGroupNotes();renderPages();updateMediaMeta();$('group-note').hidden=!isSet();if(!doc?.layout)explodeEnabled=false;$('crop-canvas').hidden=!canCropCanvas();if(!selected)selectedGroups.clear();render({notes:true});renderGeometry();renderFrames();const h=doc?history():null;$('undo').disabled=!h?.undo.length;$('redo').disabled=!h?.redo.length;$('explode').classList.toggle('active',explodeEnabled);$('explode').setAttribute('aria-pressed',String(explodeEnabled));$('explode').title=explodeEnabled?'收起组件模式（保留修改）':'大爆炸 · 拆成可移动的组件';document.querySelector('[data-mode="cut"]').hidden=!explodeEnabled;if(session?.kind==='video')updateTime();}
+  function refresh() {syncSetOwnership();refreshPageContext();renderGroupNotes();renderPages();updateMediaMeta();$('group-note').hidden=!isSet();if(!doc?.layout)explodeEnabled=false;updateToolHint();$('crop-canvas').hidden=!canCropCanvas();if(!selected)selectedGroups.clear();render({notes:true});renderGeometry();renderFrames();const h=doc?history():null;$('undo').disabled=!h?.undo.length;$('redo').disabled=!h?.redo.length;$('explode').classList.toggle('active',explodeEnabled);$('explode').setAttribute('aria-pressed',String(explodeEnabled));$('explode').title=explodeEnabled?'收起组件模式（保留修改）':'大爆炸 · 拆成可移动的组件';document.querySelector('[data-mode="cut"]').hidden=!explodeEnabled;if(session?.kind==='video')updateTime();}
   function editNote(source=null,id=null,groupId=null,movementSource=null,groupIds=null) {if(!session)return;try{ensureDoc();}catch(error){notify(error.message);return;}const existing=id?doc.notes.find(n=>n.id===id):null;if(id&&!existing)return;draftNote=existing?clone(existing):{id:uid(),source:clone(source),text:'',...(groupId?{groupId}:{}),...(groupIds?{groupIds:clone(groupIds)}:{}),...(movementSource?{movementSource:clone(movementSource)}:{})};if(!existing&&!draftNote.movementSource){const parent=classifyNoteParent(draftNote.source);if(parent)draftNote.parent=parent;}$('note-location').textContent=(session.kind==='video'?timeText(doc.timestampUs/1000000)+' · ':'')+(draftNote.groupIds?draftNote.groupIds.length+' 个组件 · ':'')+(draftNote.movementSource?locationText(draftNote.movementSource)+' → ':'')+locationText(noteRect(draftNote));$('note-title').textContent=existing?'编辑修改意见':movementSource?'说明这次位移或缩放':'写下修改意见';$('note-text').value=draftNote.text;$('note-text').required=!draftNote.movementSource&&!draftNote.embeddedImageId;$('note-text').placeholder=draftNote.embeddedImageId?embedNoteCopy.placeholder:'';$('note-text').setCustomValidity('');$('note-dialog').showModal();$('note-text').focus();}
   function editMovement(marker) {if(!marker)return;if(marker.noteId){selectedNote=marker.noteId;refresh();editNote(null,marker.noteId);if(marker.groupId&&equalRect(draftNote.movementSource,marker.source))draftNote.groupId=marker.groupId;}else{editNote(marker.destination,null,marker.groupId,marker.source);if(marker.sources)draftNote.movementSources=clone(marker.sources);}}
   function editEntry(id) {selectNote(id);refresh();const marker=movementMarkers().find(m=>m.id===id);if(marker)editMovement(marker);else editNote(null,id);}
@@ -3531,21 +3563,47 @@ function dilate(input,w,h,rx,ry) {
   function selectionBounds(layout=doc?.layout) {return selectionIds(layout).map(id=>L.bounds(layout,id)).filter(Boolean).reduce((r,b)=>unionRect(r,b),null);}
   function chooseGroup(id,toggle=false) {if(toggle){if(selected&&!selectedGroups.size)selectedGroups.add(selected);if(id){if(selectedGroups.has(id))selectedGroups.delete(id);else selectedGroups.add(id);}selected=[...selectedGroups].at(-1)||null;}else{selectedGroups.clear();if(id)selectedGroups.add(id);selected=id;}selectedNote=null;componentWheel=null;}
   function canDismissSelection() {
-    return !drag && mode==='select' && explodeEnabled && selected && selectionIds().length===1
-      && L.canDismissDetection(doc.layout,selected);
+    if(mode!=='select'||!explodeEnabled||!selected||selectionIds().length!==1)return false;
+    const note=selectedNote&&doc.notes.find(n=>n.id===selectedNote);
+    return !note||note.groupId===selected||note.groupIds?.includes(selected);
+  }
+  function positionDismissButton(box) {
+    const button=$('dismiss-detection');
+    button.hidden=!box||!canDismissSelection();
+    if(button.hidden)return;
+    const stageRect=stage.getBoundingClientRect(),limits=workspaceBounds(),gap=8;
+    const x1=stageRect.left+box.x1*zoom,x2=stageRect.left+box.x2*zoom;
+    const y1=stageRect.top+box.y1*zoom,y2=stageRect.top+box.y2*zoom;
+    if(x2<=limits.left||x1>=limits.right||y2<=limits.top||y1>=limits.bottom){button.hidden=true;return;}
+    const w=button.offsetWidth,h=button.offsetHeight;
+    const above=y1-gap-h,below=y2+gap;
+    const center=(Math.max(x1,limits.left)+Math.min(x2,limits.right))/2;
+    const left=clamp(center-w/2,limits.left+gap,limits.right-gap-w);
+    const top=clamp(above>=limits.top+gap?above:below,limits.top+gap,limits.bottom-gap-h);
+    button.style.left=(left-stageRect.left)+'px';
+    button.style.top=(top-stageRect.top)+'px';
   }
   function dismissSelection() {
-    if(!canDismissSelection())return;
-    const before=snapshot(doc),layout={...doc.layout};
-    if(!L.dismissDetection(layout,selected))return;
+    if(drag||!canDismissSelection())return;
+    const before=snapshot(doc),layout={...doc.layout},previous=rawMovements(before);
+    if(!L.dismissGroup(layout,selected))return;
     doc.layout=layout;
-    for(const note of doc.notes){
-      if(note.groupId!==selected&&!note.groupIds?.includes(selected))continue;
-      // Keep the full annotation at its visible location even for a multi-group note.
-      note.source=clone(noteRect(note,before));
+    if(layout.pieces!==before.layout.pieces)remapMovementNotes(before,previous);
+    // Use the restored pixels with the old membership to preserve a multi-group
+    // comment's full extent before unlinking it from the removed outline.
+    const restored={layout:{...before.layout,pieces:layout.pieces}};
+    doc.notes=doc.notes.filter(note=>{
+      const owner=note.groupId||note.movementSource&&previous.find(m=>equalRect(m.source,note.movementSource))?.groupId;
+      if(owner!==selected&&!note.groupIds?.includes(selected))return true;
+      if(note.movementSource&&!note.text.trim())return false;
+      note.source=clone(note.movementSource?movementDestination(note.movementSource)||note.movementSource:componentNoteBounds(note,restored)||note.source);
       delete note.groupId;delete note.groupIds;
       delete note.movementSource;delete note.movementSources;
-    }
+      const parent=classifyNoteParent(note.source);
+      if(parent?.state==='child')note.parent=parent;
+      return true;
+    });
+    synchronizeParentNotes();
     clearHover();chooseGroup(null);remember(before);commit();
   }
   $('dismiss-detection').onpointerdown=event=>event.stopPropagation();
@@ -3777,7 +3835,7 @@ function dilate(input,w,h,rx,ry) {
     const area=Object.fromEntries(Object.entries(rect(d.start,point(event))).map(([k,v])=>[k,Math.round(v)]));
     const distance=Math.hypot(event.clientX-d.clientX,event.clientY-d.clientY);
     if(mode==='crop'){if(area.x2>area.x1&&area.y2>area.y1)run(()=>cropCanvas(area));else renderOverlay();return;}
-    if(cuttingComponent()){
+    if(cuttingComponent(distance)){
       if(area.x2-area.x1<2||area.y2-area.y1<2){renderOverlay();return;}
       try{
         const before=snapshot(doc),layout={...doc.layout},groupId=L.addRegion(layout,area);
@@ -4478,9 +4536,7 @@ function dilate(input,w,h,rx,ry) {
   };
   $('pages-dialog-add').onclick=()=>{$('pages-dialog').close();$('file-input').click();};
   $('page-prev').onclick=()=>stepPage(-1);$('page-next').onclick=()=>stepPage(1);
-  function embedDropZone() {
-    if (!doc || session.kind==='video' || pendingImport || busy || document.body.dataset.agentLocked==='true' ||
-        document.querySelector('dialog[open]')) return null;
+  function workspaceBounds() {
     const view=viewport.getBoundingClientRect(), header=document.querySelector('.header').getBoundingClientRect();
     const sidebar=document.querySelector('.sidebar').getBoundingClientRect(), bar=$('set-bar').getBoundingClientRect();
     const tools=document.querySelector('.tools').getBoundingClientRect();
@@ -4493,9 +4549,23 @@ function dilate(input,w,h,rx,ry) {
       if (bar.top<view.height/2) top=Math.max(top,bar.bottom);
       else bottom=Math.min(bottom,bar.top);
     }
-    return {area:viewport,canvas:stage,bounds:new DOMRect(view.left,top,right-view.left,bottom-top)};
+    if(session?.kind==='video')bottom=Math.min(bottom,$('video-controls').getBoundingClientRect().top);
+    return {left:view.left,top,right,bottom};
+  }
+  function embedDropZone() {
+    if (!doc || session.kind==='video' || pendingImport || busy || document.body.dataset.agentLocked==='true' ||
+        document.querySelector('dialog[open]')) return null;
+    const {left,top,right,bottom}=workspaceBounds();
+    return {area:viewport,canvas:stage,bounds:new DOMRect(left,top,right-left,bottom-top)};
   }
   const dropLanguage = /^zh-(?:TW|HK|MO|Hant)(?:-|$)/i.test(navigator.language) ? 'zh-TW' : /^zh/i.test(navigator.language) ? 'zh-CN' : 'en';
+  const [dismissLabel,dismissHint]={
+    'zh-CN':['取消选框','复位并取消选框，保留原图和文字批注 (Delete)'],
+    'zh-TW':['取消選框','重設並取消選框，保留原圖與文字批註 (Delete)'],
+    en:['Remove outline','Reset this component and remove its outline, keeping the image and comments (Delete)'],
+  }[dropLanguage];
+  $('dismiss-detection').querySelector('span').textContent=dismissLabel;
+  $('dismiss-detection').title=dismissHint;
   const embedNoteCopy = {
     'zh-CN': {label:'贴图',placeholder:'贴图已放置，点击可补充说明…'},
     'zh-TW': {label:'貼圖',placeholder:'貼圖已放置，點選可補充說明…'},
@@ -4578,8 +4648,8 @@ function dilate(input,w,h,rx,ry) {
         if(drag)cancelDrag();
         const note=doc.notes.find(note=>note.embeddedImageId===selectedEmbed);
         if(note)deleteNote(note.id);
-      }else if(selectedNote&&doc?.notes.some(n=>n.id===selectedNote)){event.preventDefault();deleteNote(selectedNote);}
-      else if(canDismissSelection()){event.preventDefault();dismissSelection();}
+      }else if(canDismissSelection()){event.preventDefault();dismissSelection();}
+      else if(selectedNote&&doc?.notes.some(n=>n.id===selectedNote)){event.preventDefault();deleteNote(selectedNote);}
       return;
     }
     if(ctrl)return;
@@ -4594,8 +4664,13 @@ function dilate(input,w,h,rx,ry) {
   });
   document.addEventListener('keyup',event=>{if(event.code!=='Space')return;const tapped=spaceDown&&!spaceUsed;spaceDown=false;stage.style.cursor=mode==='pan'?'grab':mode==='select'?'default':'crosshair';if(tapped&&session?.kind==='video'&&document.activeElement===stage&&!event.target.closest('textarea,input,dialog'))$('play').click();});
   window.addEventListener('blur',()=>{spaceDown=false;finishPan();cancelDrag();});
-  window.addEventListener('edithere:layout',()=>{if(session&&fitMode)viewportFit();});
-  const fitObserver=new ResizeObserver(()=>{if(session&&fitMode)viewportFit();});
+  function layoutChanged() {
+    if(!session)return;
+    if(fitMode)viewportFit();
+    if(canDismissSelection())positionDismissButton(selectionBounds());
+  }
+  window.addEventListener('edithere:layout',layoutChanged);
+  const fitObserver=new ResizeObserver(layoutChanged);
   for(const selector of ['#viewport','.header','.page-context','.media-bar','.view-controls','.tools','.status-bar','#video-controls','.set-bar','.sidebar','.utility-dock']){const element=document.querySelector(selector);if(element)fitObserver.observe(element);}
   window.addEventListener('beforeunload',event=>{if(dirty){event.preventDefault();event.returnValue='';}});
   // Editing stays independent of HTTP and MCP transports. A draft is considered

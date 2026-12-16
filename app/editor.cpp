@@ -43,6 +43,7 @@
 #include <QTextDocument>
 #include <QToolTip>
 #include <QTransform>
+#include <QtMath>
 #include <QWheelEvent>
 #include <QUrl>
 #include <algorithm>
@@ -418,6 +419,12 @@ Editor::Editor(QWidget *parent) : QWidget(parent) {
     detailsStack_->setFixedWidth(360);
     detailsStack_->addWidget(notesPanel_);
     content->addWidget(detailsStack_);
+    dismissLayout_ = textButton({}, false, imageScroll_->viewport());
+    dismissLayout_->setObjectName("dismissLayoutRegion");
+    dismissLayout_->setFocusPolicy(Qt::NoFocus);
+    styleControl(dismissLayout_, "padding:3px 10px; min-height:20px;");
+    dismissLayout_->hide();
+    connect(dismissLayout_, &QPushButton::clicked, this, &Editor::removeSelected);
     wave_ = new ExplosionWave(imageScroll_->viewport());
     wave_->setGeometry(imageScroll_->viewport()->rect());
     // What the middle of the window says when there is no picture in it yet. It sits
@@ -722,6 +729,9 @@ void Editor::retranslate() {
     };
     primary(undo_, tr("撤销"));
     primary(redo_, tr("重做"));
+    dismissLayout_->setText(tr("取消选框"));
+    dismissLayout_->setToolTip(tr("复位并取消选框，保留原图和文字批注 (Delete)"));
+    updateLayoutDismissButton();
     if (explosion_)
         explosion_->setText(tr("大爆炸"));
     updateToolLabels();
@@ -2042,6 +2052,8 @@ bool Editor::eventFilter(QObject *object, QEvent *event) {
     }
     if (object == canvas_ && (event->type() == QEvent::Move || event->type() == QEvent::Resize))
         syncVideoGeometry();
+    if (object == layoutCanvas_ && (event->type() == QEvent::Move || event->type() == QEvent::Resize))
+        updateLayoutDismissButton();
     if (object == canvas_ && videoPreview_ && event->type() == QEvent::MouseButtonPress) {
         const auto mouse = static_cast<QMouseEvent *>(event);
         if (mouse->button() == Qt::LeftButton && mouse->buttons() == Qt::LeftButton &&
@@ -2094,6 +2106,8 @@ bool Editor::eventFilter(QObject *object, QEvent *event) {
                 wave_->resize(area);
             if (emptyWell_)
                 emptyWell_->resize(area);
+            if (componentEditing_)
+                updateLayoutDismissButton();
         }
         if (event->type() == QEvent::MouseButtonPress) {
             const auto mouse = static_cast<QMouseEvent *>(event);
@@ -2308,6 +2322,33 @@ void Editor::redo() {
     undoHistory_.append({doc_.notes, doc_.layout});
     restore(redoHistory_.takeLast());
 }
+void Editor::updateLayoutDismissButton() {
+    if (!componentEditing_ || layoutCanvas_->selected().size() != 1) {
+        dismissLayout_->hide();
+        return;
+    }
+    // Anchor in the viewport so the button can sit in the margin of a small
+    // image and stays reachable when the image has been panned or zoomed.
+    const auto viewport = imageScroll_->viewport();
+    const auto bounds = layoutCanvas_->selectionBounds();
+    const auto zoom = layoutCanvas_->zoom();
+    const QRectF box(bounds.topLeft() * zoom + layoutCanvas_->pos(), bounds.size() * zoom);
+    const auto visible = box.intersected(viewport->rect());
+    if (visible.isEmpty()) {
+        dismissLayout_->hide();
+        return;
+    }
+    constexpr int gap = 10, margin = 4;
+    const auto size = dismissLayout_->sizeHint();
+    const int above = qFloor(box.top()) - gap - size.height();
+    const int y = above >= margin ? above : qCeil(box.bottom()) + gap;
+    const int x = qRound(visible.center().x() - size.width() / 2.0);
+    dismissLayout_->setGeometry(std::clamp(x, margin, std::max(margin, viewport->width() - size.width() - margin)),
+                                std::clamp(y, margin, std::max(margin, viewport->height() - size.height() - margin)),
+                                size.width(), size.height());
+    dismissLayout_->show();
+    dismissLayout_->raise();
+}
 void Editor::updateLayoutControls() {
     explosion_->setChecked(explosionActive_);
     explosion_->setIcon(glyph("explode",explosionActive_ ? QColor(Qt::white) : QColor()));
@@ -2359,6 +2400,7 @@ void Editor::resetLayoutTools() {
     componentEditing_ = false;
 
     splitBaseline_.reset();
+    dismissLayout_->hide();
     inspectorSeparator_->hide();
     if (layoutCanvas_) {
         disconnect(layoutCanvas_, nullptr, this, nullptr);
@@ -2394,6 +2436,7 @@ void Editor::setExplosionActive(bool enabled) {
                 if(inspectorScroll_ && layoutInspector_) inspectorScroll_->setFixedHeight(std::clamp(layoutInspector_->sizeHint().height(),50,210));
             };
             connect(layoutCanvas_,&LayoutCanvas::selectionChanged,this,resizeInspector);
+            connect(layoutCanvas_, &LayoutCanvas::selectionChanged, this, &Editor::updateLayoutDismissButton);
             resizeInspector();
             static_cast<QVBoxLayout *>(notesPanel_->layout())->addWidget(inspectorScroll_);
             connect(layoutCanvas_, &LayoutCanvas::changed, this, [this] {
@@ -2414,6 +2457,23 @@ void Editor::setExplosionActive(bool enabled) {
                     return note.movementSource && note.comment.trimmed().isEmpty() &&
                            !movedSources.contains(*note.movementSource);
                 });
+                // Dismissing a moved selection keeps its written feedback as
+                // an ordinary annotation, independent of any later cuts.
+                if (layoutCanvas_->state().groups.size() < doc_.layout->groups.size()) {
+                    QSet<QString> removed;
+                    for (const auto &movement : layoutMovements(*doc_.layout))
+                        removed.insert(noteSourceKey(movement.source));
+                    for (const auto &movement : layoutMovements(layoutCanvas_->state()))
+                        removed.remove(noteSourceKey(movement.source));
+                    for (auto &note : orderedNotes) {
+                        if (!note.movementSource || !removed.contains(noteSourceKey(*note.movementSource)))
+                            continue;
+                        note.movementSource.reset();
+                        const auto parent = classifyParent(note.rect, layoutCanvas_->state());
+                        if (parent && parent->state == ParentState::Child)
+                            note.parent = parent;
+                    }
+                }
                 // A movement is an annotation as soon as it is made. Keep its place
                 // among later text notes even if no comment is ever entered.
                 markers = movementMarkers(layoutCanvas_->state(), orderedNotes);
@@ -2484,7 +2544,8 @@ void Editor::explode() {
 void Editor::removeSelected() {
     finishNoteEdit();
     if (componentEditing_) {
-        layoutCanvas_->dismissDetectedSelection();
+        layoutCanvas_->setFocus();
+        layoutCanvas_->dismissSelection();
         return;
     }
     const auto id = canvas_->selected();

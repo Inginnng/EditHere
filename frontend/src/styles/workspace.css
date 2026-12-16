@@ -789,6 +789,22 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
+.button.remove-outline {
+  position: absolute;
+  z-index: 17;
+  gap: 4px;
+  color: var(--ink);
+  border-color: var(--border-float);
+  background: var(--glass-strong);
+  backdrop-filter: saturate(180%) blur(18px);
+  box-shadow: var(--shadow-float-sm), var(--specular);
+}
+
+.button.remove-outline:hover {
+  color: var(--danger);
+  background: var(--surface);
+}
+
 .explode-handle {
   position: absolute;
   width: 8px;
@@ -840,6 +856,8 @@
   white-space: nowrap;
   z-index: 16;
 }
+
+.dock-subbar:empty { display: none; }
 
 .dock-subbar-slider {
   width: 78px;

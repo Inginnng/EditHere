@@ -261,6 +261,30 @@ static QString addLayoutRegionUnchecked(LayoutState &state, QRectF bounds, const
     auto members = cut(next, bounds);
     if (members.isEmpty())
         return {};
+    // A cut inside a moved component can intersect both it and the hidden
+    // background. Pixels with the same transform do not overlap, so their
+    // summed area tells us when that foreground fully covers the cut.
+    if (members.size() > 1) {
+        const QSet<QString> selected(members.cbegin(), members.cend());
+        QStringList foreground;
+        std::optional<ChangeRegion> layer;
+        double covered = 0;
+        for (const auto &piece : std::as_const(next.pieces)) {
+            if (!selected.contains(piece.id) || sameRectangle(piece.source, piece.destination))
+                continue;
+            const ChangeRegion part{piece.source, piece.destination};
+            if (layer && !sameTransform(*layer, part)) {
+                layer.reset();
+                break;
+            }
+            layer = part;
+            foreground.append(piece.id);
+            covered += piece.destination.width() * piece.destination.height();
+        }
+        const double area = bounds.width() * bounds.height();
+        if (layer && std::abs(covered - area) <= area * epsilon)
+            members = std::move(foreground);
+    }
     if (referenceLimit >= 0) {
         qsizetype references = members.size();
         for (const auto &group : next.groups) {
@@ -285,30 +309,77 @@ QString addLayoutRegion(LayoutState &state, QRectF bounds, const QString &label)
     require(state.groups.size() < MaxLayoutGroups, tr("最多支持 512 个可选区域"));
     return addLayoutRegionUnchecked(state, bounds, label);
 }
-QRectF detectedLayoutResetBounds(const LayoutState &state, const LayoutGroup &group) {
-    if (group.origin != "detected")
+QRectF layoutResetBounds(const LayoutState &state, const LayoutGroup &group) {
+    if (group.origin == "canvas")
         return {};
-    if (!state.movements)
-        return sameRectangle(group.originalBounds, layoutBounds(state, group.id)) ? QRectF() : group.originalBounds;
-    for (const auto &movement : *state.movements)
+    for (const auto &movement : layoutMovements(state))
         if (movement.groupId == group.id && !sameRectangle(movement.source, movement.destination))
             // A detached child may have shortened the parent's bounds. Reverse
             // the original transform without stretching the remaining pixels.
             return transformedRectangle(layoutBounds(state, group.id), movement.destination, movement.source);
     return {};
 }
-bool dismissDetectedLayoutGroup(LayoutState &state, const QString &id) {
+bool dismissLayoutGroup(LayoutState &state, QString id) {
     const auto group = std::find_if(state.groups.cbegin(), state.groups.cend(), [&](const LayoutGroup &g) {
         return g.id == id;
     });
-    if (group == state.groups.cend() || group->origin != "detected" ||
-        !detectedLayoutResetBounds(state, *group).isEmpty())
+    if (group == state.groups.cend() || group->origin == "canvas")
         return false;
-    // Only drop the suggestion and its reset trajectory. Other groups may share
-    // its pieces, so removing the box must never remove the underlying pixels.
-    if (state.movements)
-        state.movements->removeIf([&](const LayoutMovement &movement) { return movement.groupId == id; });
-    state.groups.erase(group);
+    auto movements = layoutMovements(state);
+    const auto cut = std::find_if(movements.cbegin(), movements.cend(), [&](const LayoutMovement &item) {
+        return item.groupId == id;
+    });
+    if (cut != movements.cend()) {
+        // A moved child was detached from its ancestors. Rejoin only its
+        // nearest active parent, preserving independently moved descendants.
+        QSet<QString> moved;
+        const LayoutMovement *parent = nullptr;
+        for (const auto &other : std::as_const(movements)) {
+            if (other.groupId.isEmpty() || sameRectangle(other.source, other.destination))
+                continue;
+            moved.insert(other.groupId);
+            if (!other.source.contains(cut->source) || sameRectangle(other.source, cut->source))
+                continue;
+            if (!parent || other.source.width() * other.source.height() <
+                               parent->source.width() * parent->source.height())
+                parent = &other;
+        }
+        // Crossed groups can share pixels. Do not reset another active move.
+        QSet<QString> restore(group->pieces.cbegin(), group->pieces.cend()), layer;
+        for (const auto &other : std::as_const(state.groups)) {
+            if (other.id == id || !moved.contains(other.id))
+                continue;
+            for (const auto &piece : other.pieces)
+                restore.remove(piece);
+            if (parent && other.id == parent->groupId)
+                layer = QSet<QString>(other.pieces.cbegin(), other.pieces.cend());
+        }
+        QStringList returned;
+        for (auto &piece : state.pieces) {
+            if (!restore.contains(piece.id))
+                continue;
+            piece.destination = parent ? transformedRectangle(piece.source, parent->source, parent->destination)
+                                       : piece.source;
+            returned.append(piece.id);
+        }
+        for (auto &other : state.groups) {
+            if (other.origin == "canvas" || !other.originalBounds.contains(cut->source) ||
+                sameRectangle(other.originalBounds, cut->source))
+                continue;
+            if (!parent || other.id != parent->groupId) {
+                if (moved.contains(other.id) || (parent && !std::all_of(other.pieces.cbegin(), other.pieces.cend(),
+                        [&](const QString &piece) { return layer.contains(piece); })))
+                    continue;
+            }
+            const QSet<QString> existing(other.pieces.cbegin(), other.pieces.cend());
+            for (const auto &piece : std::as_const(returned))
+                if (!existing.contains(piece))
+                    other.pieces.append(piece);
+        }
+    }
+    if (movements.removeIf([&](const LayoutMovement &movement) { return movement.groupId == id; }))
+        state.movements = std::move(movements);
+    state.groups.removeIf([&](const LayoutGroup &g) { return g.id == id; });
     if (state.groups.isEmpty())
         appendCanvasGroup(state);
     return true;
