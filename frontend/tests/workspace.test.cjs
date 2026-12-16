@@ -1568,12 +1568,30 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     await interaction.mouse.up();
     assert.equal(await count(), 1, 'a comment follows its manual slice without creating a second note');
     await interaction.locator('.note-card').filter({ hasText: 'Keep this detail' }).waitFor();
+    await button('Remove outline').click();
+    assert.equal(await manual.count(), 0);
+    assert.equal(await block.getAttribute('style'), blockStyle);
+    await interaction.keyboard.press('Control+s');
+    await interaction.waitForFunction(() => window.testMessages.some(({ method }) => method === 'file.saveProject'));
+    const saved = await interaction.evaluate(() =>
+      window.testMessages.find(({ method }) => method === 'file.saveProject').params.payload.pages[0]);
+    assert.deepEqual(saved.blocks, []);
+    assert.equal(saved.annotations.length, 1);
+    const [kept] = saved.annotations;
+    assert.equal(kept.text, 'Keep this detail');
+    assert.equal(kept.blockId, undefined);
+    assert.equal(kept.movement, undefined);
+    assert.equal(kept.parent, null);
+    assert.ok(Math.abs(kept.rect.x1 - 115) <= 1 && Math.abs(kept.rect.y1 - 110) <= 1);
+    await button('Undo').click();
+    assert.equal(await manual.count(), 1);
+    assert.equal(await board.locator('.explode-block.moved').count(), 1);
     await button('Undo').click();
     await button('Undo').click();
     await button('Undo').click();
     assert.equal(await manual.count(), 0);
     await clickAt(140, 140);
-    await button('Dismiss detected box').click();
+    await button('Remove outline').click();
     assert.equal(await board.locator('.explode-block').count(), 0);
     await interaction.evaluate(() => {
       window.testUpdateBlocks('one', window.testPages[0].blocks);
@@ -1659,6 +1677,89 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     await interaction.waitForFunction(() => window.testMessages.some(({ method }) => method === 'window.close'));
   });
 
+  await t.test('Remove outline follows the selection, flips below the top edge and works on a fresh cut', async (t) => {
+    const editor = await newPage({ viewport: { width: 1450, height: 720 }, locale: 'en' });
+    t.after(() => editor.close());
+    editor.setDefaultTimeout(8000);
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url + '?explode-interactions');
+    await editor.locator('.explode-btn').click();
+    const board = editor.locator('.artboard');
+    const manual = board.locator('.explode-block[data-block-id^="manual-"]');
+    const remove = editor.getByRole('button', { name: 'Remove outline', exact: true });
+    const draw = async (y) => {
+      await editor.keyboard.press('r');
+      const box = await board.boundingBox();
+      await editor.mouse.move(box.x + box.width * .35, box.y + box.height * y);
+      await editor.mouse.down();
+      await editor.mouse.move(box.x + box.width * .55, box.y + box.height * (y + .12), { steps: 3 });
+      await editor.mouse.up();
+    };
+    const placement = async (below) => {
+      await remove.waitFor();
+      const box = await manual.boundingBox(), button = await remove.boundingBox();
+      const gap = below ? button.y - box.y - box.height : box.y - button.y - button.height;
+      assert.ok(gap >= 7 && gap <= 13, 'clear the resize handles and stay next to the selection');
+      assert.ok(Math.abs(box.x + box.width / 2 - button.x - button.width / 2) < 2);
+      assert.ok(await remove.evaluate((el) => {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+      }));
+      return button.width;
+    };
+    await draw(.01);
+    await placement(true);
+    await editor.keyboard.press('Delete');
+    assert.equal(await manual.count(), 0);
+    assert.equal(await remove.count(), 0);
+    await editor.keyboard.press('Control+z');
+    assert.equal(await manual.count(), 1);
+    await editor.getByRole('button', { name: 'Redo', exact: true }).click();
+    assert.equal(await manual.count(), 0);
+    await draw(.45);
+    const width = await placement(false);
+    await editor.getByRole('button', { name: 'Zoom In', exact: true }).click();
+    await board.evaluate((el) => Promise.all(el.getAnimations().map(animation => animation.finished)));
+    assert.equal(await placement(false), width, 'zooming does not scale the button');
+    await remove.click();
+    assert.equal(await manual.count(), 0);
+    assert.equal(await board.locator('.explode-block').count(), 1);
+    await editor.locator('.explode-btn').click();
+    await draw(.35);
+    assert.equal(await board.locator('.box-annotation-rect').count(), 1);
+    assert.equal(await remove.count(), 0);
+  });
+
+  await t.test('clicking a different annotation clears the slice before Delete', async (t) => {
+    const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => editor.close());
+    editor.setDefaultTimeout(8000);
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url + '?explode-edits');
+    await editor.locator('.explode-btn').click();
+    const board = editor.locator('.artboard');
+    const bounds = await board.boundingBox();
+    const at = (x, y) => [bounds.x + x * bounds.width / 960, bounds.y + y * bounds.height / 480];
+    await editor.keyboard.press('r');
+    await editor.mouse.move(...at(300, 210));
+    await editor.mouse.down();
+    await editor.mouse.move(...at(395, 275), { steps: 3 });
+    await editor.mouse.up();
+    const manual = board.locator('.explode-block[data-block-id^="manual-"]');
+    const remove = editor.getByRole('button', { name: 'Remove outline', exact: true });
+    await remove.waitFor();
+    await board.locator('[data-note-id="pin"] .point-pin').click();
+    assert.equal(await remove.count(), 0);
+    await editor.keyboard.press('Delete');
+    assert.equal(await manual.count(), 1);
+    assert.equal(await board.locator('[data-note-id="pin"]').count(), 0);
+    await editor.mouse.click(...at(340, 240));
+    await remove.waitFor();
+    await editor.locator('.note-body-btn').filter({ hasText: 'Small' }).click();
+    assert.equal(await remove.count(), 0);
+    assert.equal(await manual.count(), 1);
+  });
+
   await t.test('a cut drawn on a moved component takes its visible pixels and leaves no duplicate', async (t) => {
     const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
     t.after(() => editor.close());
@@ -1689,6 +1790,13 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     await editor.keyboard.press('Control+z');
     assert.deepEqual(await pixels(), before);
     await editor.getByRole('button', { name: 'Redo', exact: true }).click();
+    assert.deepEqual(await pixels(), [before[0], before[2], before[1]]);
+    await editor.mouse.click(...at(545, 235));
+    await editor.getByRole('button', { name: 'Remove outline', exact: true }).click();
+    assert.deepEqual(await pixels(), before, 'the cut returns to the moved parent');
+    assert.equal(await board.locator('.explode-block.moved').count(), 1);
+    assert.equal(await board.locator('.box-annotation-rect').count(), 0, 'empty movement note is removed');
+    await editor.keyboard.press('Control+z');
     assert.deepEqual(await pixels(), [before[0], before[2], before[1]]);
   });
 

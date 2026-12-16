@@ -542,6 +542,8 @@ async function run() {
         await editor.locator('#undo').click();
         await drag(820, 210, 823, 213, editor);
         assert(await editor.locator('#note-dialog').isHidden(), 'sub-threshold motion on blank canvas must not create a box');
+        await editor.locator('#explode').click();
+        assert.equal(await editor.locator('#explode').getAttribute('aria-pressed'), 'false');
         await drag(820, 210, 880, 260, editor);
         await note('Manual smart selection', editor);
         assert.deepEqual((await project()).notes[0].source, {x1:820,y1:210,x2:880,y2:260});
@@ -550,6 +552,7 @@ async function run() {
         await editor.keyboard.press('Escape');await editor.mouse.up();
         assert(await editor.locator('#note-dialog').isHidden(), 'Esc cancels a captured box drag');
 
+        await editor.locator('#explode').click();
         await editor.keyboard.press('v');
         await clickAt(410, 115, editor);
         await clickAt(238, 100, editor);

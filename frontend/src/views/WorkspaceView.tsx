@@ -83,7 +83,7 @@ import {
   paintRedactedSource,
   drawBrushStrokesOnContext,
 } from '../utils/canvasCompose';
-import { blocksAtPoint, hasBlockTransform, isBlockTransformed, mapRectBetween, rectArea, resolveAnnotationRect, sliceSource, smartSelectionBlocks } from '../utils/workspaceGeometry';
+import { blocksAtPoint, containsRect, hasBlockTransform, isBlockTransformed, mapRectBetween, rectArea, resolveAnnotationRect, sliceSource, smartSelectionBlocks } from '../utils/workspaceGeometry';
 import { detectImageRegions } from '../utils/regionDetector';
 
 type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
@@ -349,6 +349,28 @@ function moveBlock(page: GalleryPage, block: ExplodeBlock, dest: PixelRect, orig
     }
   }
   return { ...page, blocks: page.blocks.map((item) => item.id === block.id ? { ...item, source, dest } : item),
+    annotations: page.embeddedImages?.length ? reindexNotes(annotations) : annotations };
+}
+
+function removeOutline(page: GalleryPage, block: ExplodeBlock): GalleryPage {
+  const blocks = page.blocks.filter((item) => item.id !== block.id);
+  const moved = isBlockTransformed(block);
+  // A detached cut returns to its nearest still-moved parent, just as it does in the composite.
+  const owner = moved && blocks.filter((item) => isBlockTransformed(item) &&
+    rectArea(item.source) > rectArea(block.source) && containsRect(item.source, block.source))
+    .sort((a, b) => rectArea(a.source) - rectArea(b.source))[0];
+  const restored = owner ? mapRectBetween(block.source, owner.source, owner.dest) : block.source;
+  const annotations = page.annotations.flatMap((note): AnnotationItem[] => {
+    const linked = note.blockId === block.id;
+    if (!linked && !(moved && note.parent && sameRect(note.parent.source, block.source))) return [note];
+    if (linked && !note.text.trim()) return [];
+    const rect = linked ? restored : note.parent?.confirmed && note.rect
+      ? mapRectBetween(note.rect, block.dest, restored) : note.rect;
+    const parent = rect && (linked || note.parent?.confirmed) ? noteParent(rect, blocks) : null;
+    return [{ ...note, rect, parent: parent?.confirmed ? parent : null,
+      ...(linked ? { blockId: undefined, movement: undefined } : {}) }];
+  });
+  return { ...page, blocks, blocksDetected: true,
     annotations: page.embeddedImages?.length ? reindexNotes(annotations) : annotations };
 }
 
@@ -1136,8 +1158,7 @@ export default function WorkspaceView({
     setEditingNoteId(note.id);
     setEditingNoteIndex(focusIndex);
     if (focusPageId) {
-      setSelectedNoteId(note.id);
-      setSelectedNoteIndex(focusIndex);
+      selectNote(activePage.annotations[focusIndex], focusIndex);
     }
   }, [pendingFocusTarget, focusIndex, focusPageId, activePage?.id]);
 
@@ -1401,7 +1422,73 @@ export default function WorkspaceView({
     return linked;
   }, [activePage.annotations, explodeActive]);
   const selectedBlock = explodeInteractive ? blocks?.find((block) => block.id === selectedBlockId) : undefined;
-  const canDismissBlock = selectedBlock && !selectedBlock.manual && !isBlockTransformed(selectedBlock);
+  const selectedOutlineRef = useRef<HTMLDivElement>(null);
+  const removeOutlineRef = useRef<HTMLButtonElement>(null);
+  const positionOutlineRef = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    const col = canvasColRef.current, stage = stageRef.current, board = artboardRef.current;
+    const anchor = selectedOutlineRef.current, button = removeOutlineRef.current;
+    if (!col || !stage || !board || !anchor || !button) return;
+    const hud = col.querySelector('.canvas-top-hud');
+    const dock = col.querySelector('.floating-dock');
+    const subbar = col.querySelector('.dock-subbar');
+    const place = () => {
+      const frame = col.getBoundingClientRect(), box = anchor.getBoundingClientRect();
+      const bar = subbar?.getBoundingClientRect();
+      const top = (hud?.getBoundingClientRect().bottom ?? frame.top) + 6;
+      const bottom = (bar?.height ? bar.top : dock?.getBoundingClientRect().top ?? frame.bottom) - 6;
+      const left = Math.max(frame.left, box.left), right = Math.min(frame.right, box.right);
+      const hidden = right <= left || box.bottom <= frame.top || box.top >= frame.bottom;
+      button.style.visibility = hidden ? 'hidden' : 'visible';
+      if (hidden) return;
+      const w = button.offsetWidth, h = button.offsetHeight;
+      const x = Math.max(frame.left + 8, Math.min((left + right - w) / 2, frame.right - w - 8));
+      // A numbered annotation pushes its upper-left handle outside the box.
+      const corner = anchor.querySelector('.handle-nw')?.getBoundingClientRect();
+      const edge = corner && corner.right > x ? Math.min(box.top, corner.top + 4) : box.top;
+      const above = edge - h - 10;
+      const popover = board.querySelector('.inline-note-popover')?.getBoundingClientRect();
+      const covered = popover && popover.right > x && popover.left < x + w &&
+        popover.bottom > above && popover.top < above + h;
+      const below = box.bottom + 10;
+      const y = above >= top && !covered ? Math.min(above, bottom - h)
+        : below + h <= bottom ? Math.max(top, below)
+        : Math.max(top, Math.min(box.top + 10, bottom - h));
+      button.style.left = Math.round(x - frame.left) + 'px';
+      button.style.top = Math.round(y - frame.top) + 'px';
+    };
+    // Follow the artboard's animated zoom only while the transform is running.
+    let frameId = 0;
+    const follow = () => {
+      place();
+      frameId = requestAnimationFrame(follow);
+    };
+    const transition = (event: TransitionEvent) => {
+      if (event.target !== board || event.propertyName !== 'transform') return;
+      cancelAnimationFrame(frameId);
+      if (event.type === 'transitionrun') follow();
+      else place();
+    };
+    positionOutlineRef.current = place;
+    const observer = new ResizeObserver(place);
+    for (const el of [col, board, button, hud, subbar, dock]) if (el) observer.observe(el);
+    stage.addEventListener('scroll', place);
+    board.addEventListener('transitionrun', transition);
+    board.addEventListener('transitionend', transition);
+    board.addEventListener('transitioncancel', transition);
+    return () => {
+      positionOutlineRef.current = null;
+      observer.disconnect();
+      cancelAnimationFrame(frameId);
+      stage.removeEventListener('scroll', place);
+      board.removeEventListener('transitionrun', transition);
+      board.removeEventListener('transitionend', transition);
+      board.removeEventListener('transitioncancel', transition);
+    };
+  }, [selectedBlock?.id, cropLocked, activePage.id]);
+  useLayoutEffect(() => {
+    positionOutlineRef.current?.();
+  }, [selectedBlock, cropLocked, zoom, panOffset, hideAnnotations, inspectorOpen, inlineEditNoteId, hoveredNoteId]);
   const smartBlocks = useMemo(() => tool === 'smart' && blocks ? smartSelectionBlocks(blocks) : [], [tool, blocks]);
   const explodeStack = useMemo(() => new Map(explodeActive ? [...(blocks ?? [])]
     .sort((a, b) => rectArea(b.dest) - rectArea(a.dest))
@@ -1699,6 +1786,18 @@ export default function WorkspaceView({
     };
   }, []);
 
+  const selectNote = (note: AnnotationItem, index: number) => {
+    setSelectedNoteId(note.id);
+    setSelectedNoteIndex(index);
+    if (explodeInteractive) setSelectedBlockId(note.blockId ?? null);
+  };
+
+  const clearBlockSelection = () => {
+    setSelectedBlockId(null);
+    setSelectedNoteId('');
+    setSelectedNoteIndex(null);
+  };
+
   const appendAnnotation = (partial: Omit<AnnotationItem, 'id' | 'number'>) => {
     const targetPageId = activePage.id;
     const newId = `n-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -1716,6 +1815,7 @@ export default function WorkspaceView({
     setSelectedNoteIndex(null);
     setInspectorTab('page');
     setSelectedNoteId(newId);
+    if (explodeInteractive) setSelectedBlockId(partial.blockId ?? null);
     if (inspectorOpen) {
       setEditingNoteId(newId);
     } else if (partial.kind !== 'global') {
@@ -1758,6 +1858,7 @@ export default function WorkspaceView({
       return;
     }
     if (event.target === event.currentTarget || (event.target as HTMLElement).classList.contains('canvas-stage-inner')) {
+      if (explodeInteractive) clearBlockSelection();
       if (tool === 'select') {
         setSelectedNoteId('');
         setSelectedEmbed(null);
@@ -1815,8 +1916,7 @@ export default function WorkspaceView({
       const mode = tool === 'explode' || drawingSlice ? 'cut' : tool;
       if (mode === 'cut') {
         if (isCropLocked(activePage.id)) return;
-        setSelectedBlockId(null);
-        setSelectedNoteId('');
+        clearBlockSelection();
         setInlineEditNoteId(null);
         setHoveredNoteId(null);
       }
@@ -2023,6 +2123,7 @@ export default function WorkspaceView({
     setSelectedBlockId(block.id);
     setSelectedMosaicId(null);
     setSelectedNoteId(notesByBlock.get(block.id)?.id ?? '');
+    setSelectedNoteIndex(null);
 
     event.currentTarget.setPointerCapture(event.pointerId);
     explodeDragRef.current = {
@@ -2126,13 +2227,15 @@ export default function WorkspaceView({
     };
   };
 
-  const dismissDetectedBlock = () => {
-    if (!canDismissBlock || isCropLocked(activePage.id) || explodeDragRef.current) return;
-    commitPages((prev) => prev.map((page) => page.id === activePage.id
-      ? { ...page, blocks: page.blocks.filter(({ id }) => id !== selectedBlock.id), blocksDetected: true }
-      : page));
-    setSelectedBlockId(null);
+  const dismissSelectedBlock = () => {
+    if (!selectedBlock || isCropLocked(activePage.id) || explodeDragRef.current) return;
+    commitPages((prev) => prev.map((page) => page.id === activePage.id ? removeOutline(page, selectedBlock) : page));
+    clearBlockSelection();
     setHoverBlockId(null);
+    setInlineEditNoteId(null);
+    setHoveredNoteId(null);
+    setEditingNoteId(null);
+    setEditingNoteIndex(null);
   };
 
   const resetBlockMovement = (blockId: string) => {
@@ -2502,7 +2605,7 @@ export default function WorkspaceView({
     redo: handleRedo,
     fit: resetCanvasView,
     delete: () => {
-      if (canDismissBlock) return dismissDetectedBlock();
+      if (selectedBlock) return dismissSelectedBlock();
       if (selectedMosaicId) {
         if (isCropLocked(activePage.id)) return;
         commitPages((prev) => prev.map((page) => page.id === activePage.id
@@ -2533,7 +2636,7 @@ export default function WorkspaceView({
       } else if (tool === 'crop') {
         returnToCanvasTool();
       } else if (explodeActive && selectedBlockId) {
-        setSelectedBlockId(null);
+        clearBlockSelection();
       } else if (tool === 'select' && selectedNoteId) {
         setSelectedNoteId('');
       } else if (!explodeActive) {
@@ -3023,6 +3126,7 @@ export default function WorkspaceView({
                         return (
                           <div
                             key={`guide-${block.id}`}
+                            ref={isSelected ? selectedOutlineRef : undefined}
                             className={`explode-block ${!explodeInteractive || cropLocked ? 'passive' : ''} ${isSelected ? 'selected' : ''} ${isHovered ? 'hovered' : ''} ${transformed ? 'moved' : ''}`}
                             data-block-id={block.id}
                             style={{ ...rectStyle(block.dest), zIndex: isSelected && block.manual ? explodeStack.size : explodeStack.get(block.id) }}
@@ -3176,8 +3280,7 @@ export default function WorkspaceView({
                           onPointerDown={(e) => startAnnotationDrag(e, note)}
                           onClick={(e) => {
                             e.stopPropagation();
-                            setSelectedNoteId(note.id);
-                            setSelectedNoteIndex(index);
+                            selectNote(note, index);
                             setInspectorTab('page');
                           }}
                         >
@@ -3215,8 +3318,7 @@ export default function WorkspaceView({
                           }}
                           onClick={(e) => {
                             e.stopPropagation();
-                            setSelectedNoteId(note.id);
-                            setSelectedNoteIndex(index);
+                            selectNote(note, index);
                             setInspectorTab('page');
                             if (!inspectorOpen) {
                               scheduleHoverOpen(note.id);
@@ -3279,6 +3381,13 @@ export default function WorkspaceView({
               </div>
             </div>
           </div>
+
+          {selectedBlock && !cropLocked && (
+            <button ref={removeOutlineRef} className="button sm remove-outline" onClick={dismissSelectedBlock}
+              title={shortcutLabel(t(isBlockTransformed(selectedBlock) ? "workspace.resetAndRemoveOutline" : "workspace.removeOutline"), 'delete')}>
+              <CloseIcon size={14} />{t("workspace.removeOutline")}
+            </button>
+          )}
 
           {magnifierEnabled && loupe && tool !== 'explode' && createPortal(
             <div
@@ -3527,12 +3636,6 @@ export default function WorkspaceView({
                 <>
                   {!selectedBlock && <span>{t("workspace.selectOrDragAComponentResizeWith")}</span>}
                   {selectedBlock?.manual && !isBlockTransformed(selectedBlock) && <span>{t("workspace.dragToMoveSlice")}</span>}
-                  {canDismissBlock && (
-                    <button className="button ghost sm" disabled={cropLocked} onClick={dismissDetectedBlock}
-                      {...tipProps(shortcutLabel(t("workspace.dismissDetection"), 'delete'))}>
-                      <CloseIcon size={14} />{t("workspace.dismissDetection")}
-                    </button>
-                  )}
                   {selectedBlock && isBlockTransformed(selectedBlock) && (
                     <button className="button ghost sm" disabled={cropLocked} onClick={() => resetBlockMovement(selectedBlock.id)}>
                       <ResetIcon size={12} />{t("workspace.resetComponentPosition")}
@@ -3553,7 +3656,7 @@ export default function WorkspaceView({
               )}
               {hasTransformedBlocks && (
                 <>
-                  <span className="dock-subbar-sep" />
+                  {(!selectedBlock || selectedBlock.manual || isBlockTransformed(selectedBlock)) && <span className="dock-subbar-sep" />}
                   <button className="button ghost sm" disabled={cropLocked} onClick={resetAllExplodeBlocks}>
                     <ResetIcon size={12} />{t("workspace.resetAll")}</button>
                 </>
@@ -3948,8 +4051,7 @@ export default function WorkspaceView({
                       selectTool('select');
                       selectEmbedded(image.id);
                     } else setSelectedEmbed(null);
-                    setSelectedNoteId(note.id);
-                    setSelectedNoteIndex(index);
+                    selectNote(note, index);
                   };
                   return (
                   <article
@@ -3957,10 +4059,7 @@ export default function WorkspaceView({
                     data-validation-index={index}
                     className={`note-card ${pageIssues.has(index) ? 'validation-error' : ''} ${selectedNoteId === note.id &&
                       (selectedNoteIndex === null || selectedNoteIndex === index) ? 'selected' : ''}`}
-                    onClick={() => {
-                      focusNote();
-                      if (explodeInteractive) setSelectedBlockId(note.blockId ?? null);
-                    }}
+                    onClick={focusNote}
                   >
                     <div className="note-card-head">
                       <span className={`note-num ${note.movement ? 'explode' : ''}`}>{note.number}</span>

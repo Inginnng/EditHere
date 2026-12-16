@@ -97,6 +97,7 @@ function appHarness() {
       },
       annotateSelection(text) { $('component-note').onclick(); $('note-text').value = text; $('note-form').onsubmit({ preventDefault() {} }); },
       reset() { $('reset-component').onclick(); },
+      dismiss(id) { explodeEnabled=true;mode='select';chooseGroup(id);dismissSelection(); },
       removeNote(id) { deleteNote(id); },
       undo() { travelHistory('undo'); }, redo() { travelHistory('redo'); },
       state() { return clone({ layout: doc.layout, notes: doc.notes, raw: rawMovements(), markers: movementMarkers() }); },
@@ -193,6 +194,59 @@ function groupPieces(value, id) {
   const members = new Set(value.groups.find(group => group.id === id).pieces);
   return value.pieces.filter(piece => members.has(piece.id));
 }
+
+test('removing a moved manual outline restores the image, keeps comments and detaches child notes in one undo step',async()=>{
+  const app=appHarness(),source=rect(10,10,50,50),value=layout.create(200,100);
+  const id=layout.addRegion(value,source);
+  app.load(value);app.select(id);app.annotateSelection('组件意见');
+  app.moveSelection(rect(90,10,170,90));app.annotate(id,'位移意见');
+  app.annotateAt(rect(110,30,130,50),'子批注');
+  app.annotateAt(rect(185,15,185,15),'独立点批注');
+  const before=app.state();
+  app.dismiss(id);
+  const after=app.state();
+  assert.deepEqual(after.layout.groups,[]);assert.deepEqual(after.raw,[]);
+  for(const piece of after.layout.pieces)assert.deepEqual(piece.to,piece.source);
+  assert.deepEqual(after.notes.map(n=>[n.text,n.source]),[
+    ['组件意见',source],['位移意见',source],['子批注',rect(20,20,30,30)],['独立点批注',rect(185,15,185,15)]
+  ]);
+  assert(after.notes.every(n=>!n.groupId&&!n.movementSource&&!n.parent));
+  app.undo();assert.deepEqual(app.state(),before);
+  app.redo();assert.deepEqual(app.state(),after);
+  const saved=app.serialized();
+  await app.restore(saved);assert.deepEqual(app.state(),after);
+  assert.equal(app.rawFeedback().objects.some(o=>o.movement),false);
+});
+
+test('removing a detached child returns its text and pixels to the moved parent through undo and redo',async()=>{
+  const app=appHarness(),{parent,child}=fixture(app);
+  app.select(parent);app.moveSelection(rect(100,10,180,90));
+  app.select(child);app.moveSelection(rect(20,10,60,90));app.annotate(child,'保留这部分');
+  const before=app.state();app.dismiss(child);
+  const after=app.state(),note=after.notes.find(n=>n.text==='保留这部分');
+  assert.deepEqual(note.source,rect(100,10,140,90));
+  assert.equal(note.movementSource,undefined);assert.equal(note.parent.groupId,parent);
+  assert.deepEqual(layout.hit(after.layout,110,30).map(g=>g.id),[parent]);
+  assert.deepEqual(after.markers.map(m=>m.groupId),[parent]);
+  app.undo();assert.deepEqual(app.state(),before);
+  app.redo();assert.deepEqual(app.state(),after);
+  await app.restore(app.serialized());assert.deepEqual(app.state(),after);
+  app.select(parent);app.moveSelection(rect(110,10,190,90));
+  assert.deepEqual(app.noteBounds(note.id),rect(110,10,150,90));
+});
+
+test('removing a moved parent outline leaves independent child pixels and comments untouched',()=>{
+  const app=appHarness(),{parent,child}=fixture(app);
+  app.select(parent);app.transform(rect(100,10,180,90));
+  app.select(child);app.transform(rect(20,10,60,90));app.annotate(child,'子组件意见');
+  const before=app.state();app.dismiss(parent);
+  const after=app.state();
+  assert.deepEqual(groupPieces(after.layout,child),groupPieces(before.layout,child));
+  assert.deepEqual(after.notes.map(n=>n.text),['子组件意见']);
+  assert.deepEqual(after.markers.map(m=>m.groupId),[child]);
+  assert.equal(app.rawFeedback().objects.length,1);
+  app.undo();assert.deepEqual(app.state(),before);
+});
 
 test('importing single-movement JSON restores an empty movement between ordinary notes',async()=>{
   const app=appHarness(),source=rect(10,10,30,30),destination=rect(60,20,100,30);

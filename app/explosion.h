@@ -34,7 +34,7 @@ class LayoutCanvas final : public QWidget {
         return drawingMode_;
     }
     void clearSelection();
-    void dismissDetectedSelection();
+    void dismissSelection();
     void transformSelection(QRectF destination);
     void undo();
     void redo();
@@ -115,7 +115,7 @@ class LayoutInspector final : public QWidget {
     LayoutCanvas *canvas_;
     QLabel *selection_;
     QVector<QLabel *> fieldLabels_;
-    QPushButton *clear_, *annotate_, *dismiss_, *reset_;
+    QPushButton *clear_, *annotate_, *reset_;
     QWidget *fieldsPanel_;
     QVector<QDoubleSpinBox *> fields_;
     bool updating_ = false;

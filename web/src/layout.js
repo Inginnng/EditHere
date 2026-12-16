@@ -190,19 +190,38 @@
     state.groups = result.groups;
     return id;
   }
-  function canDismissDetection(state, groupId) {
+  function dismissGroup(state, groupId) {
     const group = state.groups.find(g => g.id === groupId);
-    // Older Web projects stored only the two detector labels, without an origin flag.
-    if (!group || !(group.automatic ?? ['色块区域', '内容区域'].includes(group.label))) return false;
-    if (state.movements?.some(m => m.groupId === groupId && !same(m.source, m.destination))) return false;
-    const members = new Set(group.pieces);
-    return !state.pieces.some(p => members.has(p.id) && !same(p.source, p.to));
-  }
-  function dismissDetection(state, groupId) {
-    if (!canDismissDetection(state, groupId)) return false;
-    // Other groups share these pieces. Only discard the detector's selection.
+    if (!group) return false;
+    const tracked = trackedMovements(state);
+    const current = tracked.find(m => m.groupId === groupId);
+    // A fresh cut already shares the parent's pixels. Only a separately
+    // transformed cut needs its pixels and membership put back.
+    if (current) {
+      const restore = new Set(group.pieces);
+      const moved = new Map(tracked.filter(m => m.groupId && !same(m.source, m.destination)).map(m => [m.groupId, m]));
+      const parents = state.groups.filter(other => {
+        if (other.id === groupId) return false;
+        // Partially overlapping moves may still own some of these pixels.
+        if (moved.has(other.id)) for (const id of other.pieces) restore.delete(id);
+        const source = originalBounds(state, other);
+        const overlap = intersect(source, current.source);
+        return overlap && same(overlap, current.source) && !same(source, current.source);
+      });
+      const owner = parents.map(g => moved.get(g.id)).filter(Boolean)
+        .sort((a, b) => area(a.source) - area(b.source))[0];
+      state.pieces = state.pieces.map(piece => restore.has(piece.id) ? { ...piece,
+        to: owner ? mapRect(piece.source, owner.source, owner.destination) : copy(piece.source) } : piece);
+      // transform() detached the cut from strict parents. Rejoin only the
+      // matching layer so an independently moved ancestor stays independent.
+      const layer = owner && new Set(parents.find(g => g.id === owner.groupId).pieces);
+      const rejoin = new Set(parents.filter(g => g.id === owner?.groupId ||
+        (!moved.has(g.id) && (!layer || g.pieces.every(id => layer.has(id))))));
+      state.groups = state.groups.map(g => rejoin.has(g)
+        ? { ...g, pieces: [...new Set([...g.pieces, ...restore])] } : g);
+    }
     state.groups = state.groups.filter(group => group.id !== groupId);
-    if (state.movements) state.movements = state.movements.filter(m => m.groupId !== groupId);
+    state.movements = tracked.filter(m => m.groupId !== groupId);
     return true;
   }
   function bounds(state, groupId) {
@@ -452,5 +471,5 @@
     }
     return true;
   }
-  return { create, addRegion, canDismissDetection, dismissDetection, bounds, originalBounds, trackedMovements, transform, paint, movements, hit, validate, remapNotes };
+  return { create, addRegion, dismissGroup, bounds, originalBounds, trackedMovements, transform, paint, movements, hit, validate, remapNotes };
 });

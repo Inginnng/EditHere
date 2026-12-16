@@ -4104,6 +4104,14 @@ Scroll back a little; stitching continues once it lines up.</translation>
 <context>
     <name>h2d::Editor</name>
     <message>
+        <source>复位并取消选框，保留原图和文字批注 (Delete)</source>
+        <translation>Reset the component and remove its outline. Keep the image and comments. (Delete)</translation>
+    </message>
+    <message>
+        <source>取消选框</source>
+        <translation>Remove outline</translation>
+    </message>
+    <message>
         <location filename="../editor.cpp" line="1929"/>
         <source>关闭区域文字识别（OCR）</source>
         <translation>Turn off region text recognition (OCR)</translation>
@@ -5011,10 +5019,6 @@ Scroll back a little; stitching continues once it lines up.</translation>
         <location filename="../explosion.cpp" line="813"/>
         <source>为当前组件添加批注</source>
         <translation>Add an annotation for this component</translation>
-    </message>
-    <message>
-        <source>取消识别框</source>
-        <translation>Dismiss detected box</translation>
     </message>
     <message>
         <source>复位组件</source>

@@ -41,7 +41,8 @@ test('the detector and layout allow exactly 60% coverage and never constrain man
     assert.equal(state.groups.length, width <= 60 ? 1 : 0);
     const manual = layout.addRegion(state, rect(0, 0, 100, 100));
     assert.ok(manual);
-    assert.equal(layout.dismissDetection(state, manual), false);
+    assert.ok(layout.dismissGroup(state,manual));
+    assert.equal(state.groups.length,width<=60?1:0);
   }
 });
 
@@ -51,14 +52,58 @@ test('dismissing an automatic parent preserves child movements, image pieces and
   const child = layout.addRegion(state, rect(10, 10, 40, 40));
   layout.transform(state, child, rect(50, 50, 80, 80));
   const saved = clone(state);
-  assert.ok(layout.dismissDetection(saved, parent));
+  assert.ok(layout.dismissGroup(saved, parent));
   assert.deepEqual(saved.pieces, state.pieces);
   assert.deepEqual(saved.movements, state.movements);
   assert.deepEqual(layout.hit(saved, 20, 45), []);
   assert.equal(layout.hit(saved, 60, 60)[0].id, child);
   layout.transform(saved, other, rect(75, 40, 90, 70));
-  assert.equal(layout.dismissDetection(saved, other), false);
+  assert.ok(layout.dismissGroup(saved, other));
+  assert.equal(layout.dismissGroup(saved, other), false);
+  assert.deepEqual(saved.movements,state.movements);
+  assert.equal(layout.hit(saved,60,60)[0].id,child);
+  assert.deepEqual(layout.movements(saved),layout.movements(state));
   assert.equal(layout.validate(saved), true);
+});
+
+test('dismissing a fresh cut on a moved parent keeps the parent pixels and trajectory intact',()=>{
+  const state=layout.create(200,100,[{bounds:rect(10,10,90,90)}]),parent=state.groups[0].id;
+  layout.transform(state,parent,rect(110,20,180,80));
+  const child=layout.addRegion(state,rect(120,30,150,60)),saved=clone(state);
+  assert.ok(layout.dismissGroup(state,child));
+  assert.deepEqual(state.pieces,saved.pieces);
+  assert.deepEqual(state.movements,saved.movements);
+  assert.equal(layout.hit(state,130,40)[0].id,parent);
+  assert.equal(layout.validate(state),true);
+});
+
+test('dismissing a detached cut rejoins its resized parent and leaves independent descendants alone',()=>{
+  const state=layout.create(320,120),parent=layout.addRegion(state,rect(10,10,70,70));
+  layout.transform(state,parent,rect(110,10,200,100));
+  const child=layout.addRegion(state,rect(125,25,155,55));
+  layout.transform(state,child,rect(220,20,240,40));
+  const detail=layout.addRegion(state,rect(225,25,235,35));
+  layout.transform(state,detail,rect(260,40,280,60));
+  const before=clone(state),snapshot={...state};
+  assert.ok(layout.dismissGroup(state,child));
+  assert.deepEqual(snapshot,before,'undo snapshots must retain the old group memberships');
+  assert.deepEqual(layout.hit(state,128,28).map(g=>g.id),[parent]);
+  assert.deepEqual(layout.hit(state,140,40),[],'the independent detail still leaves a hole');
+  assert.deepEqual(layout.hit(state,270,50).map(g=>g.id),[detail]);
+  layout.transform(state,parent,rect(10,10,100,100));
+  assert.deepEqual(layout.hit(state,28,28).map(g=>g.id),[parent]);
+  assert.deepEqual(selectedPieces(state,detail),selectedPieces(before,detail));
+  assert.equal(layout.validate(state),true);
+});
+
+test('dismissing a moved cut also restores membership in a stationary parent',()=>{
+  const state=layout.create(200,100),parent=layout.addRegion(state,rect(10,10,70,70));
+  const child=layout.addRegion(state,rect(20,20,40,40));
+  layout.transform(state,child,rect(140,20,160,40));
+  assert.ok(layout.dismissGroup(state,child));
+  layout.transform(state,parent,rect(110,10,170,70));
+  assert.deepEqual(layout.hit(state,130,30).map(g=>g.id),[parent]);
+  assert.equal(layout.validate(state),true);
 });
 
 test('repeated translations and scale preserve source geometry and produce the final movement', () => {

@@ -4104,6 +4104,14 @@
 <context>
     <name>h2d::Editor</name>
     <message>
+        <source>复位并取消选框，保留原图和文字批注 (Delete)</source>
+        <translation>重設位置與大小並取消選框，保留原圖和文字批註 (Delete)</translation>
+    </message>
+    <message>
+        <source>取消选框</source>
+        <translation>取消選框</translation>
+    </message>
+    <message>
         <location filename="../editor.cpp" line="1929"/>
         <source>关闭区域文字识别（OCR）</source>
         <translation>關閉區域文字辨識（OCR）</translation>
@@ -5011,10 +5019,6 @@
         <location filename="../explosion.cpp" line="813"/>
         <source>为当前组件添加批注</source>
         <translation>為目前元件新增批註</translation>
-    </message>
-    <message>
-        <source>取消识别框</source>
-        <translation>取消辨識框</translation>
     </message>
     <message>
         <source>复位组件</source>

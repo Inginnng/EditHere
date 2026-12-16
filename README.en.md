@@ -83,7 +83,7 @@ Your notes are never drawn into the image: markers can be hidden at any time, so
 
 One drag beats a paragraph. **Explode** splits the picture into rectangular parts you can move and resize on their own — **drag them, scale them proportionally, or type exact coordinates**, and `Ctrl`-click to move a group together.
 
-With Explode on, choose **Box Annotation** (R) and draw anywhere, including inside a detected box. Release to select the slice, then drag to move it. Automatic detection skips boxes larger than 60% of the image. Select an unwanted suggestion and click **Dismiss detected box** or press Delete to remove the outline and keep the pixels. Reset a moved component first.
+With Explode on, choose **Box Annotation** (R) and draw anywhere, including inside a detected box. Release to select the slice, then drag to move it. Automatic detection skips boxes larger than 60% of the image. Select a detected box or a manual slice and click **Remove outline** next to it, or press Delete. Moved or resized content returns to its original position and size. Your comments stay on the image.
 
 Every move or resize becomes a note recording the region **before and after**; the old spot is left empty (shown as a transparency checkerboard), and your AI decides whether to fill the background or reflow the layout. A hundred times more precise than “move it left a bit”.
 

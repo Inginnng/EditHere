@@ -317,18 +317,103 @@ class LayoutTests : public QObject {
         QVERIFY(groupId(state, "over").isEmpty());
         const auto full = addLayoutRegion(state, image.rect());
         QVERIFY(!full.isEmpty());
-        QVERIFY(!dismissDetectedLayoutGroup(state, full));
+        QVERIFY(dismissLayoutGroup(state, full));
+        QVERIFY(layoutBounds(state, full).isEmpty());
+        QVERIFY(!dismissLayoutGroup(state, state.groups.last().id)); // Synthetic canvas
+        QCOMPARE(renderLayout(image, state).convertToFormat(QImage::Format_ARGB32), image);
 
         const auto child = addLayoutRegion(state, {10, 10, 30, 20});
         transformLayoutGroup(state, child, {100, 70, 30, 20});
         const auto moved = renderLayout(image, state);
         const auto changes = exportLayoutChanges(state);
-        QVERIFY(dismissDetectedLayoutGroup(state, detected));
+        QVERIFY(dismissLayoutGroup(state, detected));
         QVERIFY(layoutBounds(state, detected).isEmpty());
         QCOMPARE(layoutBounds(state, child), QRectF(100, 70, 30, 20));
         QCOMPARE(renderLayout(image, state), moved);
         QCOMPARE(exportLayoutChanges(state), changes);
         QCOMPARE(importLayout(exportLayout(state), image.size()), state);
+
+        QVERIFY(dismissLayoutGroup(state, child));
+        QCOMPARE(state.groups.size(), 1);
+        QVERIFY(layoutMovements(state).isEmpty());
+        QVERIFY(exportLayoutChanges(state).isEmpty());
+        QCOMPARE(renderLayout(image, state).convertToFormat(QImage::Format_ARGB32), image);
+        QCOMPARE(importLayout(exportLayout(state), image.size()), state);
+    }
+    void dismissResizedParentPreservesDetachedCut() {
+        const auto image = sourceImage();
+        auto state = createLayout(image.size(), {});
+        const auto parent = addLayoutRegion(state, {10, 10, 60, 40});
+        const auto child = addLayoutRegion(state, {10, 10, 20, 40});
+        transformLayoutGroup(state, parent, {40, 30, 90, 60});
+        transformLayoutGroup(state, child, {120, 10, 30, 60});
+        QVERIFY(dismissLayoutGroup(state, parent));
+        QCOMPARE(layoutBounds(state, child), QRectF(120, 10, 30, 60));
+        QCOMPARE(layoutMovements(state).size(), 1);
+        QCOMPARE(layoutMovements(state).first().groupId, child);
+        const auto rendered = renderLayout(image, state);
+        QCOMPARE(rendered.pixelColor(40, 20), image.pixelColor(40, 20));
+        QCOMPARE(rendered.pixelColor(20, 20).alpha(), 0);
+        QCOMPARE(importLayout(exportLayout(state), image.size()), state);
+    }
+    void dismissCutReturnsPixelsAndTextToMovedParent() {
+        const auto image = sourceImage();
+        auto state = createLayout(image.size(), tableRegions());
+        const auto parent = groupId(state, "1234");
+        transformLayoutGroup(state, parent, {20, 20, 90, 60});
+        const auto cut = addLayoutRegion(state, {35, 35, 15, 12});
+        const auto cutPieces = members(state, cut);
+        const auto original = renderLayout(image, state);
+        transformLayoutGroup(state, cut, {120, 90, 30, 24});
+        const auto detached = state;
+        Note text;
+        text.isPoint = false;
+        text.rect = {120, 90, 30, 24};
+        text.comment = "保留意见";
+        text.movementSource = layoutMovements(state).last().source;
+        QVERIFY(dismissLayoutGroup(state, cut));
+        QCOMPARE(renderLayout(image, state), original);
+        QCOMPARE(layoutMovements(state).size(), 1);
+        QCOMPARE(remapNotes({text}, detached, state).first().rect, QRect(35, 35, 15, 12));
+        for (const auto &piece : cutPieces)
+            QVERIFY(members(state, parent).contains(piece));
+        QCOMPARE(importLayout(exportLayout(state), image.size()), state);
+        transformLayoutGroup(state, parent, {35, 30, 90, 60});
+        QCOMPARE(renderLayout(image, state).pixelColor(55, 48), original.pixelColor(40, 38));
+    }
+    void dismissNestedCutKeepsIndependentGrandchild() {
+        const auto image = sourceImage();
+        auto state = createLayout(image.size(), tableRegions());
+        const auto parent = groupId(state, "1234"), child = groupId(state, "1");
+        const auto grandchild = addLayoutRegion(state, {15, 15, 10, 10});
+        transformLayoutGroup(state, parent, {80, 10, 60, 40});
+        transformLayoutGroup(state, child, {15, 65, 30, 20});
+        transformLayoutGroup(state, grandchild, {130, 90, 10, 10});
+        QVERIFY(dismissLayoutGroup(state, child));
+        QCOMPARE(layoutBounds(state, grandchild), QRectF(130, 90, 10, 10));
+        QCOMPARE(layoutMovements(state).size(), 2);
+        for (const auto &id : members(state, grandchild))
+            QVERIFY(!members(state, parent).contains(id));
+        const auto rendered = renderLayout(image, state);
+        QCOMPARE(rendered.pixelColor(82, 12), image.pixelColor(12, 12));
+        QCOMPARE(rendered.pixelColor(135, 95), image.pixelColor(20, 20));
+        QCOMPARE(importLayout(exportLayout(state), image.size()), state);
+    }
+    void dismissOverlappingCutKeepsOtherMovement() {
+        const auto image = sourceImage();
+        auto state = createLayout(image.size(), {});
+        const auto first = addLayoutRegion(state, {10, 10, 40, 20});
+        const auto second = addLayoutRegion(state, {30, 10, 40, 20});
+        transformLayoutGroup(state, first, {10, 50, 40, 20});
+        transformLayoutGroup(state, second, {60, 30, 40, 60});
+        const auto before = layoutBounds(state, second);
+        const auto expected = renderLayout(image, state).copy(before.toAlignedRect());
+        QVERIFY(dismissLayoutGroup(state, first));
+        QCOMPARE(layoutBounds(state, second), before);
+        QCOMPARE(renderLayout(image, state).copy(before.toAlignedRect()), expected);
+        QCOMPARE(importLayout(exportLayout(state), image.size()), state);
+        QVERIFY(dismissLayoutGroup(state, second));
+        QVERIFY(exportLayoutChanges(state).isEmpty());
     }
     void nestedCutsKeepDetectorMembershipAndHitTesting() {
         auto state = createLayout({160, 120}, tableRegions());
@@ -714,7 +799,13 @@ class LayoutTests : public QObject {
         transformLayoutGroup(state, manualId, {5, 80, 20, 20});
         auto rendered = renderLayout(original, state);
         QCOMPARE(rendered.pixelColor(15, 90), QColor("#f04050"));
-        QCOMPARE(rendered.pixelColor(100, 80).alpha(), 0);
+        // The cut takes only the visible foreground. Removing it returns
+        // those pixels to the scaled component, leaving its backdrop intact.
+        QCOMPARE(rendered.pixelColor(100, 80), original.pixelColor(100, 80));
+        QCOMPARE(layoutMovements(state).last().source, QRectF(15, 15, 10, 10));
+        QVERIFY(dismissLayoutGroup(state, manualId));
+        QCOMPARE(renderLayout(original, state), beforeCut);
+        QCOMPARE(layoutBounds(state, cellId), QRectF(80, 60, 60, 40));
         validateLayout(state, original.size());
     }
     void layoutJsonRoundTripRejectsCorruption() {

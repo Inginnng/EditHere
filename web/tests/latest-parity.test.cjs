@@ -54,18 +54,45 @@ async function main() {
     L.addRegion(layout, left); L.addRegion(layout, right);
     const fixture = { schemaVersion: 'edithere-web-project-1', kind: 'image', name: 'native-order.png', width: 400, height: 220, document: { id: 'native-order', timestampUs: null, image, layout, notes: [] } };
     let emptyProject, textProject, movementId;
+    const at = async (x,y) => page.locator('#stage').evaluate((stage, point) => {
+      const box=stage.getBoundingClientRect();
+      return {x:box.x+point.x*box.width/400,y:box.y+point.y*box.height/220};
+    },{x,y});
+    async function drag(x1,y1,x2,y2){
+      const a=await at(x1,y1),b=await at(x2,y2);
+      await page.mouse.move(a.x,a.y);await page.mouse.down();await page.mouse.move(b.x,b.y,{steps:5});await page.mouse.up();
+    }
+    current = 'smart split inside detection';
+    await checkpoint('Smart Select drags cut movable slices only in Explode while clicks still annotate the detected region', async () => {
+      const parent=rect(10,15,250,160), detected=L.create(400,220,[{bounds:parent}]);
+      await importProject({...fixture,document:{...fixture.document,layout:detected}});
+      assert.equal(await page.locator('#explode').getAttribute('aria-pressed'),'true');
+      await page.locator('[data-mode="select"]').click();
+      await page.keyboard.press('b');
+      await drag(20,30,70,70);
+      assert(await page.locator('#note-dialog').isHidden(),'a Smart Select drag should cut instead of opening the note editor');
+      assert.equal(await page.locator('#overlay [data-handle]').count(),8);
+      assert.equal((await cards()).length,0);
+      await drag(45,50,145,100);
+      const moved=(await savedProject()).document.layout;
+      const child=moved.groups.find(g=>g.id!==detected.groups[0].id);
+      assert.deepEqual(L.bounds(moved,child.id),rect(120,80,170,120));
+      assert.deepEqual(L.bounds(moved,detected.groups[0].id),parent);
+      await page.locator('#dismiss-detection').click();
+      await page.keyboard.press('b');
+      await drag(45,50,47,52);
+      await note('智能点选');
+      await page.locator('#explode').click();
+      await drag(20,30,70,70);
+      await note('普通框选');
+      const saved=(await savedProject()).document;
+      assert.deepEqual(saved.notes.map(n=>n.source),[parent,left]);
+      assert.deepEqual(saved.layout.groups.map(g=>g.id),[detected.groups[0].id]);
+    });
     current = 'manual split inside detection';
     await checkpoint('rectangle in Explode cuts through an automatic parent, then moves only the hand-drawn region', async () => {
       const detected = L.create(400, 220, [{bounds:rect(10, 15, 250, 160)}]);
       await importProject({...fixture,document:{...fixture.document,layout:detected}});
-      const at = async (x,y) => page.locator('#stage').evaluate((stage, point) => {
-        const box=stage.getBoundingClientRect();
-        return {x:box.x+point.x*box.width/400,y:box.y+point.y*box.height/220};
-      },{x,y});
-      async function drag(x1,y1,x2,y2){
-        const a=await at(x1,y1),b=await at(x2,y2);
-        await page.mouse.move(a.x,a.y);await page.mouse.down();await page.mouse.move(b.x,b.y,{steps:5});await page.mouse.up();
-      }
       const pixels=()=>page.locator('#canvas').evaluate(c=>c.toDataURL());
       const before=await pixels();
       await page.locator('[data-mode="select"]').click();
@@ -110,7 +137,14 @@ async function main() {
       await page.locator('[data-mode="rect"]').click();
       await drag(20,30,70,70);
       assert(await page.locator('#note-dialog').isHidden());
-      assert(await page.locator('#dismiss-detection').isHidden());
+      const dismiss=page.locator('#dismiss-detection');
+      await dismiss.waitFor({state:'visible'});
+      const position=async (x,y)=>{
+        const button=await dismiss.boundingBox(),top=await at(x,y);
+        assert.ok(Math.abs(button.x+button.width/2-top.x)<1.5,'button tracks the center of the outline');
+        assert.ok(Math.abs(button.y+button.height+8-top.y)<1.5,'button sits above the outline');
+      };
+      await position(45,30);
       assert.equal((await cards()).length,0);
       assert.equal(await pixels(),before);
       await drag(45,50,145,100);
@@ -120,8 +154,47 @@ async function main() {
       assert.deepEqual(L.bounds(moved.document.layout,child.id),rect(120,80,170,120));
       assert.deepEqual(L.bounds(moved.document.layout,detected.groups[0].id),rect(10,15,250,160));
       assert.deepEqual((await exported()).objects[0].source,left);
+      await position(145,80);
+      await page.locator('#zoom-in').click();
+      await position(145,80);
+      await dismiss.click();
+      const withoutChild=await savedProject();
+      assert.deepEqual(withoutChild.document.layout.groups.map(g=>g.id),[detected.groups[0].id]);
+      assert.deepEqual(withoutChild.document.notes,[]);
+      assert.equal(await pixels(),before);
+      await page.locator('#undo').click();assert.deepEqual((await savedProject()).document,moved.document);
+      await page.locator('#redo').click();assert.equal(await pixels(),before);
+      await page.locator('#undo').click();
       await page.locator('#undo').click();assert.equal(await pixels(),before);
       await page.locator('#undo').click();assert.deepEqual((await savedProject()).document.layout,detected);
+    });
+    current='outline near the viewport edge';
+    await checkpoint('an outline near the top falls below its selection, stays clickable and leaves ordinary notes alone',async()=>{
+      const ordinary={id:'ordinary',text:'独立框批注',source:rect(280,100,340,140)};
+      await importProject({...fixture,document:{...fixture.document,notes:[ordinary]}});
+      await page.locator('[data-mode="select"]').click();
+      const board=page.locator('#stage'),button=page.locator('#dismiss-detection'),start=await board.boundingBox();
+      await page.mouse.click(start.x+45,start.y+50);
+      await button.waitFor({state:'visible'});
+      const header=await page.locator('.header').boundingBox();
+      await page.mouse.move(start.x+45,start.y+50);
+      await page.mouse.down({button:'middle'});
+      await page.mouse.move(25,header.y+header.height+30,{steps:6});
+      await page.mouse.up({button:'middle'});
+      const box=await board.boundingBox(),action=await button.boundingBox();
+      assert.ok(action.x>=7.5,'button stays inside the left edge');
+      assert.ok(Math.abs(action.y-(box.y+70+8))<1.5,'button falls below the outline when the header blocks it');
+      assert.ok(await button.evaluate(el=>{const b=el.getBoundingClientRect();return el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));}));
+      await page.keyboard.press('Delete');
+      const edited=(await savedProject()).document;
+      assert.deepEqual(edited.notes,[ordinary]);
+      assert.deepEqual(edited.layout.groups.map(g=>g.id),[layout.groups[1].id]);
+      await page.locator('#undo').click();
+      assert.deepEqual((await savedProject()).document.layout,layout);
+      await page.locator('#fit').click();
+      const restored=await board.boundingBox();
+      await page.mouse.click(restored.x+300,restored.y+120);
+      assert(await button.isHidden(),'selecting an ordinary annotation must not offer to remove a component');
     });
     current = 'chronology';
     await checkpoint('REG-110 global → empty movement → global preserves creation order and a numbered canvas pin', async () => {

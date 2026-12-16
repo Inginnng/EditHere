@@ -50,9 +50,9 @@ struct LayoutSequence {
 LayoutState createLayout(QSize size, const QVector<Candidate> &candidates);
 QString addLayoutRegion(LayoutState &state, QRectF currentBounds,
                         const QString &label = QT_TRANSLATE_NOOP("EditHere", "手动区域"));
-// Empty for an untouched detection. Reset an edited suggestion before dismissing it.
-QRectF detectedLayoutResetBounds(const LayoutState &state, const LayoutGroup &group);
-bool dismissDetectedLayoutGroup(LayoutState &state, const QString &id);
+// Empty unless the selected group has its own transformation to undo.
+QRectF layoutResetBounds(const LayoutState &state, const LayoutGroup &group);
+bool dismissLayoutGroup(LayoutState &state, QString id);
 QRectF layoutBounds(const LayoutState &state, const QString &groupId);
 // One entry per group, in state.groups order. Skipped canvas groups have empty bounds.
 QVector<QRectF> layoutGroupBounds(const LayoutState &state, bool includeCanvas = false);

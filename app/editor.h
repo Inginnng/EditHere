@@ -212,6 +212,7 @@ class Editor final : public QWidget {
     void remember();
     void restore(Snapshot snapshot);
     void updateLayoutControls();
+    void updateLayoutDismissButton();
     void setExplosionActive(bool enabled);
     void setComponentEditing(bool enabled);
     void resetLayoutTools();
@@ -220,6 +221,7 @@ class Editor final : public QWidget {
     LayoutCanvas *layoutCanvas_ = nullptr;
     LayoutInspector *layoutInspector_ = nullptr;
     ExplosionWave *wave_ = nullptr;
+    QPushButton *dismissLayout_ = nullptr;
     QScrollArea *inspectorScroll_ = nullptr;
     QStackedWidget *detailsStack_;
     std::optional<LayoutState> splitBaseline_;
