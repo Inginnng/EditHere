@@ -56,7 +56,8 @@ import ProvidersView, { type SaveProviders } from './ProvidersView';
 
 interface SettingsViewProps {
   updateStatus: UpdateCheckResult | null;
-  onUpdateStatus: (result: UpdateCheckResult | null) => void;
+  checkingUpdate: boolean;
+  onCheckUpdates: () => Promise<void>;
   updateProgress: UpdateProgress;
   activeTab: SettingsTabId;
   onChangeTab: (tab: SettingsTabId) => void;
@@ -110,7 +111,8 @@ export default function SettingsView({
   onTestProvider,
   onToast,
   updateStatus,
-  onUpdateStatus,
+  checkingUpdate,
+  onCheckUpdates,
   updateProgress,
 }: SettingsViewProps) {
   const t = useI18n();
@@ -125,7 +127,6 @@ export default function SettingsView({
 
   const [recordingId, setRecordingId] = useState<string | null>(null);
   const [shortcutError, setShortcutError] = useState('');
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const applyingUpdate = updateProgress.phase !== 'idle';
   const updatePercent = updateProgress.total && updateProgress.total > 0
     ? Math.min(100, Math.round(100 * (updateProgress.received ?? 0) / updateProgress.total))
@@ -205,23 +206,6 @@ export default function SettingsView({
       await desktopRpc('diagnostics.openFolder');
     } catch (err) {
       onToast(err instanceof Error ? err.message : t("settings.couldNotOpenTheLogFolder"));
-    }
-  };
-
-  const handleCheckUpdates = async () => {
-    if (!isDesktopWebView()) {
-      onUpdateStatus({ status: 'upToDate', message: t("settings.thePreviewIsUpToDate") });
-      return;
-    }
-    setCheckingUpdate(true);
-    try {
-      const res = await desktopRpc<UpdateCheckResult>('updates.check', {}, 35000);
-      onUpdateStatus(res);
-      if (res.message) onToast(res.message);
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : t("settings.couldNotCheckForUpdates"));
-    } finally {
-      setCheckingUpdate(false);
     }
   };
 
@@ -889,8 +873,7 @@ export default function SettingsView({
                             key={src}
                             className="dropdown-item"
                             onSelect={() => {
-                              onUpdateStatus(null);
-                              void commitPatch({ updateSource: src });
+                              if (src !== preferences.updateSource) void commitPatch({ updateSource: src });
                             }}
                           >
                             {UPDATE_SOURCE_LABELS[src]}
@@ -902,7 +885,7 @@ export default function SettingsView({
                   <button
                     className="button secondary sm"
                     disabled={checkingUpdate || applyingUpdate}
-                    onClick={() => void handleCheckUpdates()}
+                    onClick={() => void onCheckUpdates()}
                   >
                     {checkingUpdate && <SpinnerIcon size={14} className="spin" />}{t("settings.checkForUpdates")}</button>
                   {applyingUpdate ? (
@@ -946,7 +929,7 @@ export default function SettingsView({
                   <strong>{t("settings.unifiedMcpConfiguration")}</strong>
                   <p>{t("settings.installSkillCommand")} <code>node cli/edithere.mjs init</code></p>
                 </div>
-                <button className="button secondary sm" onClick={() => void copyMcpSnippet()}>
+                <button className="button secondary sm" disabled={!doctor.unifiedMcpSnippet?.trim()} onClick={() => void copyMcpSnippet()}>
                   <CopyTextIcon size={14} />{t("settings.copyMcpConfiguration")}</button>
               </div>
             </div>

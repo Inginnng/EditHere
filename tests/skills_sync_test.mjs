@@ -153,6 +153,13 @@ test('capture-web.mjs validates arguments cleanly and runs standalone outside th
   assert.equal(missingManifestRes.status, 1);
   assert.equal(JSON.parse(missingManifestRes.stderr).code, 'manifest_not_found');
 
+  // A parent of the OS temp folder may itself have Playwright installed.
+  // Shadow both package lookups with a missing local dependency in this fixture.
+  const modules = path.join(tempRoot, 'node_modules');
+  fs.mkdirSync(modules);
+  for (const name of ['playwright', 'playwright-core']) {
+    fs.writeFileSync(path.join(modules, `${name}.js`), "require('./missing-browser-dependency.cjs');\n");
+  }
   const noPwRes = spawnSync(
     process.execPath,
     [
@@ -163,7 +170,12 @@ test('capture-web.mjs validates arguments cleanly and runs standalone outside th
       '--manifest-name', 'Standalone Review',
       '--id', 'home',
     ],
-    { cwd: tempRoot, encoding: 'utf8', windowsHide: true }
+    {
+      cwd: tempRoot,
+      encoding: 'utf8',
+      windowsHide: true,
+      env: { ...process.env, EDITHERE_PLAYWRIGHT_MODULE: '', NODE_PATH: '' },
+    }
   );
   assert.equal(noPwRes.status, 1);
   const noPwJson = JSON.parse(noPwRes.stderr);

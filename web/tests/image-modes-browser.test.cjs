@@ -5,7 +5,7 @@ const {chromium}=require(process.env.EDITHERE_PLAYWRIGHT_MODULE||'E:/Project/Edi
 const output=path.join(__dirname,'output/image-modes-browser');fs.mkdirSync(output,{recursive:true});
 async function main(){
   const browser=await chromium.launch({executablePath:process.env.EDITHERE_BROWSER_PATH||'C:/Users/InGing/AppData/Local/ms-playwright/chromium-1228/chrome-win64/chrome.exe',headless:true}),context=await browser.newContext({acceptDownloads:true,offline:true,viewport:{width:1100,height:800}}),page=await context.newPage(),errors=[],requests=[];
-  page.on('pageerror',error=>errors.push(error.message));page.on('dialog',dialog=>dialog.accept());context.on('request',request=>{if(/^https?:/.test(request.url()))requests.push(request.url());});
+  page.on('pageerror',error=>errors.push(error.message));let declineReplacement=false;page.on('dialog',dialog=>declineReplacement&&dialog.type()==='confirm'?dialog.dismiss():dialog.accept());context.on('request',request=>{if(/^https?:/.test(request.url()))requests.push(request.url());});
   await page.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>window.copiedText=text}}));
   async function load(files){await page.locator('#file-input').setInputFiles(files);await page.waitForFunction(()=>document.body.dataset.busy!=='true');}
   async function download(){const pending=page.waitForEvent('download');await page.locator('#download-json').click();const result=await pending,stream=await result.createReadStream(),parts=[];for await(const chunk of stream)parts.push(chunk);return{name:result.suggestedFilename(),bytes:Buffer.concat(parts)};}
@@ -31,6 +31,21 @@ async function main(){
     // and existing JPEG previews may have been scaled down before export.
     const previews=await page.evaluate(async original=>{const image=new Image();image.src=original;await image.decode();return[['png',1400,900],['jpeg',550,350]].map(([format,width,height])=>{const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;const context=canvas.getContext('2d');context.fillStyle='white';context.fillRect(0,0,width,height);context.drawImage(image,0,0,Math.min(width,image.naturalWidth),Math.min(height,image.naturalHeight));return{format,data:canvas.toDataURL('image/'+format)};});},original);
     for(const preview of previews){const feedback=structuredClone(value),extension=preview.format==='jpeg'?'jpg':'png';feedback.image.preview='compat.annotated.'+extension;await load([file('compat.json',JSON.stringify(feedback),'application/json'),file(value.image.file,entries.get(value.image.file),'image/png'),file(feedback.image.preview,I.dataBytes(preview.data).bytes,'image/'+preview.format)]);assert.equal(await page.evaluate(()=>EditHereWeb.project().document.image),original);assert.equal(await page.locator('.note-card').count(),1);}
+    // Supplying the preview and the original on separate attempts must retain both.
+    const pair=structuredClone(value);pair.image.preview='pair.annotated.png';
+    const pairJson=file('pair.json',JSON.stringify(pair),'application/json'),source=file(value.image.file,entries.get(value.image.file),'image/png');
+    await load(pairJson);await load(file(pair.image.preview,I.dataBytes(previews[0].data).bytes,'image/png'));await load(source);
+    assert.equal(await page.evaluate(()=>EditHereWeb.project().name),'pair.json','multi-step companion recovery');
+    // A replacement decision made before a new edit cannot discard the edit.
+    await load(file('pending.json',entries.get(jsonName),'application/json'));
+    await page.locator('#global').click();await page.locator('#note-text').fill('Keep this new note');await page.locator('#note-form [type="submit"]').click();
+    declineReplacement=true;await load(source);declineReplacement=false;
+    assert.equal(await page.evaluate(()=>EditHereWeb.project().document.notes.at(-1).text),'Keep this new note');
+    await load(file('pending.json',entries.get(jsonName),'application/json'));await page.keyboard.press('Escape');await load(source);
+    assert.equal(await page.evaluate(()=>EditHereWeb.project().name),source.name,'Escape clears a pending import');
+    await load(pairJson);await load(file('invalid.json','{}','application/json'));await load({...source,name:'fresh.png'});
+    assert.equal(await page.evaluate(()=>EditHereWeb.project().name),'fresh.png','a new JSON supersedes an earlier request');
+    await load([file(jsonName,entries.get(jsonName),'application/json'),source]);
     const invalidPreview=structuredClone(value);invalidPreview.image.preview='wrong.annotated.png';const beforeInvalidPreview=await page.evaluate(()=>EditHereWeb.project().document);await load([file('wrong.json',JSON.stringify(invalidPreview),'application/json'),file(value.image.file,entries.get(value.image.file),'image/png'),file(invalidPreview.image.preview,I.dataBytes(previews[1].data).bytes,'image/png')]);assert.deepEqual(await page.evaluate(()=>EditHereWeb.project().document),beforeInvalidPreview);
     const project=await page.evaluate(()=>EditHereWeb.project()),frames=[0,1000000].map((timestampUs,index)=>({...project.document,id:'frame-'+index,timestampUs}));const video={...project,kind:'video',name:'clip.mp4',video:{source:'clip.mp4',durationMs:2000,width:1100,height:700},signature:null,frames};delete video.document;
     await load(file('video.json',JSON.stringify(video),'application/json'));await page.locator('#export').click();await page.locator('#embed-image').uncheck();const videoFiles=B.unzip((await download()).bytes),videoJson=JSON.parse(Buffer.from([...videoFiles].find(([name])=>name.endsWith('.json'))[1]));assert.equal(videoJson.frames.length,2);for(const frame of videoJson.frames){assert.equal(frame.feedback.image.file,'frame-'+frame.id+'.png');I.verify(frame.feedback.image,'data:image/png;base64,'+Buffer.from(videoFiles.get(frame.feedback.image.file)).toString('base64'));assert(!frame.feedback.image.preview);}

@@ -16,7 +16,7 @@ class LayoutCanvas final : public QWidget {
         return state_;
     }
     void setState(LayoutState state);
-    void setAnnotations(QVector<Note> notes);
+    void setAnnotations(QVector<Note> notes, QVector<EmbeddedImage> layers = {});
     void setAnnotationsVisible(bool visible);
     bool annotationsVisible() const { return annotationsVisible_; }
     void annotateSelection();
@@ -70,6 +70,7 @@ class LayoutCanvas final : public QWidget {
     QPointF noteAnchor(const Note &note) const;
     QVector<Note> displayedAnnotations() const;
     void updateHover(QPointF point);
+    void updateDragPreview(QPointF end);
     void updateHint();
     void rebuildMovements();
     void stopMiddlePan(bool suppressMouse = false);
@@ -82,6 +83,7 @@ class LayoutCanvas final : public QWidget {
     QImage original_;
     LayoutState state_, before_, annotationState_;
     QVector<Note> annotations_;
+    QVector<EmbeddedImage> embeddedImages_;
     QVector<LayoutState> undo_, redo_;
     QStringList selected_;
     QString hover_;

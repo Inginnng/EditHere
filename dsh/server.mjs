@@ -75,8 +75,8 @@ function safeSlug(name) {
   return String(name || 'page').trim().replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-')
     .replace(/\s+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'page';
 }
-function pageFileName(index, name, mime, annotated = false) {
-  return 'page-' + (index + 1) + '-' + safeSlug(name) + (annotated ? '-annotated' : '') + '.' + (MIME[mime] || 'png');
+function pageFileName(index, name, mime, annotated = false, suffix = '') {
+  return 'page-' + (index + 1) + '-' + safeSlug(name) + suffix + (annotated ? '-annotated' : '') + '.' + (MIME[mime] || 'png');
 }
 function writeFileSynced(file, data, flag = 'w') {
   fs.mkdirSync(path.dirname(file), {recursive:true});
@@ -332,20 +332,26 @@ class Store {
     if (fs.existsSync(output)) fail('Output already exists; feedback was not overwritten.', 409);
     const directory = path.dirname(output);
     const imagesDirectory = path.join(directory, 'images');
-    fs.mkdirSync(imagesDirectory, {recursive:true});
     const final = JSON.parse(JSON.stringify(normalized));
     const pageIndex = new Map(final.pageIndex.map(page => [page.id, page]));
-    const receiptPages = [];
+    const receiptPages = [], companions = [];
     for (const [offset, page] of final.pages.entries()) {
       const source = decodeDataUrl(page.feedback.image);
       const known=session.pages.find(item=>item.id===page.id);
       if(known&&digest(source.buffer)!==digest(fs.readFileSync(path.join(this.sessionDirectory(session.id),known.file))))fail('Submitted page does not match the reviewed original.');
       const annotatedImage = annotated.get(page.id);
       if (!annotatedImage) fail('Missing annotated image for page "' + page.name + '".');
-      const sourceName = pageFileName(offset, page.name, source.mime, false);
-      const annotatedName = pageFileName(offset, page.name, annotatedImage.mime, true);
-      writeFileSynced(path.join(imagesDirectory, sourceName), source.buffer);
-      writeFileSynced(path.join(imagesDirectory, annotatedName), annotatedImage.buffer);
+      // Keep the original names on first export. A later review in the same
+      // folder must get a fresh pair if either companion already exists.
+      let sourceName = pageFileName(offset, page.name, source.mime);
+      let annotatedName = pageFileName(offset, page.name, annotatedImage.mime, true);
+      if (fs.existsSync(path.join(imagesDirectory, sourceName)) || fs.existsSync(path.join(imagesDirectory, annotatedName))) {
+        const suffix = '-' + crypto.randomBytes(6).toString('hex');
+        sourceName = pageFileName(offset, page.name, source.mime, false, suffix);
+        annotatedName = pageFileName(offset, page.name, annotatedImage.mime, true, suffix);
+      }
+      companions.push({file:path.join(imagesDirectory, sourceName), data:source.buffer},
+        {file:path.join(imagesDirectory, annotatedName), data:annotatedImage.buffer});
       if(page.feedback.image&&typeof page.feedback.image==='object'){const {dataUrl,...descriptor}=page.feedback.image;page.feedback.image={...descriptor,mode:'none'};}
       else delete page.feedback.image;
       page.imageFile = 'images/' + sourceName;
@@ -362,7 +368,23 @@ class Store {
     final.dsh = {sessionId:session.id, name:session.name, output:path.resolve(output),
       instruction:'Only pages in pages[] are annotated. Read each annotatedImage and sourceImage; pageIndex lists context pages without images. Apply the feedback to the product and report which files changed.'};
     const serialized = JSON.stringify(final, null, 2) + '\n';
-    publishExclusive(output, serialized);
+    // Validate the entire set before creating any files. Publish JSON last so
+    // a reader never sees a feedback document with missing companions.
+    const created = [];
+    try {
+      for (const item of companions) {
+        publishExclusive(item.file, item.data);
+        created.push(item);
+      }
+      publishExclusive(output, serialized);
+    } catch (error) {
+      for (const {file, data} of created) {
+        try { if (fs.readFileSync(file).equals(data)) fs.unlinkSync(file); }
+        catch { /* Preserve the original write error. */ }
+      }
+      if (error.code === 'EEXIST') fail('An output appeared while saving; existing files were not overwritten. Retry the review.', 409);
+      throw error;
+    }
     session.state = 'completed';
     session.completedAt = nowIso();
     session.updatedAt = session.completedAt;

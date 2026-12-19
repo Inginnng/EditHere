@@ -92,12 +92,9 @@ QUrl B2AssetServer::indexUrl() const {
 QString B2AssetServer::registerImage(const QString &pageId, const QImage &image, const QByteArray &preencodedPng) {
     if (!isRunning() || pageId.isEmpty() || image.isNull()) return {};
     static constexpr char kPngMagic[8] = {'\x89', 'P', 'N', 'G', '\r', '\n', '\x1a', '\n'};
-    if (preencodedPng.size() >= 8 && std::memcmp(preencodedPng.constData(), kPngMagic, 8) == 0) {
-        images_[pageId] = preencodedPng;
-    } else {
-        images_[pageId] = encodePng(image);
-    }
+    const bool isPng = preencodedPng.size() >= 8 && std::memcmp(preencodedPng.constData(), kPngMagic, 8) == 0;
     const quint64 v = ++mediaVersion_;
+    images_.insert(pageId, Media{v, isPng ? preencodedPng : encodePng(image)});
     const QByteArray encodedId = QUrl::toPercentEncoding(pageId);
     return QString("http://127.0.0.1:%1/media/%2/%3.png?v=%4")
         .arg(server_->serverPort())
@@ -155,10 +152,12 @@ void B2AssetServer::processSocket(QTcpSocket *socket) {
 
     QString target = QString::fromUtf8(parts[1]);
     const int qIdx = target.indexOf('?');
-    if (qIdx >= 0) target = target.left(qIdx);
+    const auto query = qIdx < 0 ? QString() : target.mid(qIdx + 1);
+    if (qIdx >= 0) target.truncate(qIdx);
     if (target.isEmpty() || target == "/") target = "/index.html";
 
-    // In-memory lossless media route: /media/<token>/<pageId>.png
+    // An in-flight read of an old URL must never return pixels from a later
+    // crop or a different project that happens to reuse the same page ID.
     if (target.startsWith("/media/")) {
         const QString rest = target.mid(7);
         const int slash = rest.indexOf('/');
@@ -178,11 +177,12 @@ void B2AssetServer::processSocket(QTcpSocket *socket) {
         }
         encodedName.chop(4);
         const QString pageId = QUrl::fromPercentEncoding(encodedName.toUtf8());
-        if (!images_.contains(pageId)) {
+        const auto image = images_.constFind(pageId);
+        if (image == images_.cend() || query != QStringLiteral("v=") + QString::number(image->version)) {
             sendResponse(socket, 404, "Not Found", "text/plain", "Image not found", headOnly);
             return;
         }
-        sendResponse(socket, 200, "OK", "image/png", images_.value(pageId), headOnly);
+        sendResponse(socket, 200, "OK", "image/png", image->png, headOnly);
         return;
     }
 

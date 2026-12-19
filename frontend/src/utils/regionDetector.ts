@@ -1,14 +1,7 @@
 import type { ExplodeBlock, PixelRect } from '../bridge/types';
+import { clampRect } from './workspaceGeometry';
 
 const MAX_DETECTED_AREA_FRACTION = 0.60;
-
-function clampRect(r: PixelRect, width: number, height: number): PixelRect {
-  const x1 = Math.max(0, Math.min(width - 1, Math.round(r.x1)));
-  const y1 = Math.max(0, Math.min(height - 1, Math.round(r.y1)));
-  const x2 = Math.max(x1 + 1, Math.min(width, Math.round(r.x2)));
-  const y2 = Math.max(y1 + 1, Math.min(height, Math.round(r.y2)));
-  return { x1, y1, x2, y2 };
-}
 
 function areaOf(r: PixelRect): number {
   return Math.max(0, r.x2 - r.x1) * Math.max(0, r.y2 - r.y1);
@@ -33,8 +26,11 @@ export function detectImageRegions(
   naturalWidth: number,
   naturalHeight: number
 ): ExplodeBlock[] {
-  const width = Math.max(32, Math.round(naturalWidth || img.naturalWidth || 800));
-  const height = Math.max(32, Math.round(naturalHeight || img.naturalHeight || 480));
+  // Only the working canvas needs a minimum sample size. A thin crop can
+  // contain fewer pixels than that, so map every result to the actual image.
+  const width = Math.round(naturalWidth || img.naturalWidth);
+  const height = Math.round(naturalHeight || img.naturalHeight);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1) return [];
 
   try {
     const maxDim = 360;

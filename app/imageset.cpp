@@ -1,4 +1,5 @@
 #include "imageset.h"
+#include "feedbackpaths.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
@@ -28,11 +29,62 @@ QJsonObject metadata() {
             {"exportedAt", timestamp()}, {"annotationSpace", "result"}};
 }
 }
+int ImageSet::activePageIndex() const {
+    for (int i = 0; i < pages.size(); ++i)
+        if (pages[i].id == activeId) return i;
+    // Old manifests have no active ID. A CLI edit may also have removed that page.
+    return pages.isEmpty() ? -1 : 0;
+}
+void ImageSetSize::add(const Document &document) {
+    if (++pages > MaxImageSetPages)
+        throw std::runtime_error(QCoreApplication::translate("h2d", "组图最多允许 64 页，请减少页面数量。").toStdString());
+    pixels += qint64(document.image.width()) * document.image.height();
+    bytes += document.png.size();
+    for (const auto &layer : document.embeddedImages) {
+        pixels += qint64(layer.image.width()) * layer.image.height();
+        bytes += layer.bytes.size();
+    }
+    if (pixels > MaxSetPixels || bytes > MaxSetBytes * 3 / 4)
+        throw std::runtime_error(QCoreApplication::translate("h2d", "组图总像素超过 1.28 亿或图片总大小超过 384 MiB，请减少或缩小图片。").toStdString());
+}
 bool isImageSetFile(const QString &path) {
     if (!path.endsWith(".json", Qt::CaseInsensitive) && !path.endsWith(".edithere", Qt::CaseInsensitive)) return false;
     const auto json = root(path);
     return json["schemaVersion"] == ImageSetVersion || json["schemaVersion"] == ImageSetFeedbackVersion;
 }
+QJsonArray editableGroupNotes(const QJsonArray &notes) {
+    // Legacy projects may have only text. Reserve all existing identities first,
+    // so a generated ID cannot displace one authored further down the list.
+    QSet<QString> ids;
+    QSet<int> numbers;
+    QJsonArray result;
+    for (const auto &value : notes) {
+        auto note = value.toObject();
+        const auto id = note.value("id").toString();
+        const int number = note.value("number").toInt();
+        if (id.trimmed().isEmpty() || ids.contains(id)) note.remove("id");
+        else ids.insert(id);
+        if (number <= 0 || numbers.contains(number)) note.remove("number");
+        else numbers.insert(number);
+        result.append(note);
+    }
+    int nextId = 1, nextNumber = 1;
+    for (qsizetype i = 0; i < result.size(); ++i) {
+        auto note = result.at(i).toObject();
+        if (!note.contains("id")) {
+            QString id;
+            do { id = QStringLiteral("g-%1").arg(nextId++); } while (ids.contains(id));
+            note.insert("id", id);
+        }
+        if (!note.contains("number")) {
+            while (numbers.contains(nextNumber)) ++nextNumber;
+            note.insert("number", nextNumber++);
+        }
+        result[i] = note;
+    }
+    return result;
+}
+
 QVector<ValidationIssue> collectGroupNoteIssues(const QJsonArray &notes, bool ignoreBlank) {
     QVector<ValidationIssue> issues;
     int count = 0;
@@ -82,9 +134,9 @@ QVector<ValidationIssue> collectImageSetNoteIssues(const ImageSet &set, bool con
 }
 
 static void validateImageSetStructure(const ImageSet &set) {
-    if (set.name.trimmed().isEmpty() || set.name.size() > 200 || set.pages.isEmpty() || set.pages.size() > 64) fail("An image set needs a name and 1–64 pages.");
+    if (set.name.trimmed().isEmpty() || set.name.size() > 200 || set.pages.isEmpty() || set.pages.size() > MaxImageSetPages) fail("An image set needs a name and 1–64 pages.");
     QSet<QString> ids;
-    qint64 pixels = 0, bytes = 0;
+    ImageSetSize size;
     for (const auto &page : set.pages) {
         if (page.id.isEmpty() || page.id.size() > 128 || ids.contains(page.id) || QRegularExpression("[^a-zA-Z0-9._-]").match(page.id).hasMatch() || page.name.trimmed().isEmpty() || page.name.size() > 200) fail("Invalid or duplicate image set page.");
         ids.insert(page.id);
@@ -98,13 +150,7 @@ static void validateImageSetStructure(const ImageSet &set) {
             }
             throw;
         }
-        pixels += qint64(page.document.image.width()) * page.document.image.height();
-        bytes += page.document.png.size();
-        for (const auto &layer : page.document.embeddedImages) {
-            pixels += qint64(layer.image.width()) * layer.image.height();
-            bytes += layer.bytes.size();
-        }
-        if (pixels > MaxSetPixels || bytes > MaxSetBytes * 3 / 4) fail("Image set exceeds 128 million pixels or 384 MiB of images.");
+        size.add(page.document);
     }
 }
 
@@ -125,12 +171,12 @@ ImageSet loadImageSet(const QString &path) {
     const auto json = root(path);
     const bool feedback = json["schemaVersion"] == ImageSetFeedbackVersion;
     if (!feedback && json["schemaVersion"] != ImageSetVersion) fail("Unsupported image set version.");
-    if (!json["pages"].isArray() || json["pages"].toArray().size() > 64) fail("Invalid image set pages.");
+    if (!json["pages"].isArray() || json["pages"].toArray().size() > MaxImageSetPages) fail("Invalid image set pages.");
     ImageSet set;
     set.name = feedback ? json["set"].toObject()["name"].toString() : json["name"].toString();
     if (json.contains("groupNotes") && !json["groupNotes"].isArray()) fail("Invalid group notes.");
     set.groupNotes = json["groupNotes"].toArray();
-    qint64 pixels = 0;
+    ImageSetSize size;
     for (const auto &value : json["pages"].toArray()) {
         const auto page = value.toObject();
         Document document;
@@ -165,20 +211,22 @@ ImageSet loadImageSet(const QString &path) {
             if (!page["favorite"].isBool()) fail("Invalid page favorite.");
             document.favorite = page["favorite"].toBool();
         }
-        pixels += qint64(document.image.width()) * document.image.height();
-        for (const auto &layer : document.embeddedImages) pixels += qint64(layer.image.width()) * layer.image.height();
-        if (pixels > MaxSetPixels) fail("Image set exceeds 128 million pixels.");
+        size.add(document);
         document.title = page["name"].toString();
         set.pages.append({page["id"].toString(), page["name"].toString(), std::move(document)});
     }
     validateImageSet(set);
+    if (!feedback) set.activeId = json["activeId"].toString();
+    set.activeId = set.pages.at(set.activePageIndex()).id;
     return set;
 }
 QByteArray serializeImageSet(const ImageSet &set) {
     validateImageSet(set);
     QJsonArray pages;
     for (const auto &page : set.pages) pages.append(QJsonObject{{"id", page.id}, {"name", page.name}, {"document", embeddedProjectObject(page.document)}});
-    const auto result = QJsonDocument(QJsonObject{{"schemaVersion", ImageSetVersion}, {"name", set.name}, {"pages", pages}, {"groupNotes", set.groupNotes}}).toJson(QJsonDocument::Indented);
+    const auto result = QJsonDocument(QJsonObject{{"schemaVersion", ImageSetVersion}, {"name", set.name},
+        {"activeId", set.pages.at(set.activePageIndex()).id}, {"pages", pages},
+        {"groupNotes", set.groupNotes}}).toJson(QJsonDocument::Indented);
     if (result.size() > MaxSetBytes) fail("Image set project exceeds 512 MiB.");
     return result;
 }
@@ -188,27 +236,27 @@ FeedbackBundle buildImageSetFeedbackBundle(const ImageSet &set, const FeedbackEx
     QJsonArray index, pages, notes;
     for (int i = 0; i < set.pages.size(); ++i) {
         const auto &page = set.pages[i];
-        const bool included = hasPageFeedback(page.document, options.includeRecognizedText);
+        const auto pageOptions = imageSetPageOptions(options, i + 1, page.id);
+        const auto feedback = appendFeedbackPage(page.document, pageOptions, bundle);
+        const bool included = !feedback.isEmpty();
         QJsonObject item{{"id", page.id}, {"name", page.name}, {"index", i + 1},
                          {"width", page.document.image.width()}, {"height", page.document.image.height()}};
         if (included) {
-            auto pageOptions = options;
-            const auto prefix = QFileInfo(options.imageFile).completeBaseName().left(60);
-            pageOptions.imageFile = QString("page-%1-%2-%3.png").arg(i + 1).arg(page.id.left(80), prefix);
-            pageOptions.previewFile = pageOptions.imageFile.chopped(4) + ".annotated.png";
             item["imageFile"] = pageOptions.imageFile;
             auto output = item;
-            output["feedback"] = appendFeedbackPage(page.document, pageOptions, bundle);
+            output["feedback"] = feedback;
             pages.append(output);
         }
         item["annotated"] = included;
         index.append(item);
     }
     for (const auto &note : set.groupNotes) notes.append(QJsonObject{{"number", notes.size() + 1}, {"text", note.toObject()["text"]}});
+    bundle.annotationCount += int(notes.size());
     auto output = metadata();
     output["set"] = QJsonObject{{"name", set.name}, {"pageCount", set.pages.size()}, {"annotatedPageCount", pages.size()}};
     output["pageIndex"] = index; output["pages"] = pages; output["groupNotes"] = notes;
     bundle.json = QJsonDocument(output).toJson(QJsonDocument::Indented);
+    if (bundle.json.size() > MaxSetBytes) fail("Image set feedback exceeds 512 MiB.");
     return bundle;
 }
 QByteArray serializeImageSetFeedback(const ImageSet &set, bool embed, bool compress, bool includeRecognizedText) {
@@ -221,10 +269,8 @@ QByteArray serializeImageSetFeedback(const ImageSet &set, bool embed, bool compr
 }
 int imageSetAnnotationCount(const ImageSet &set) {
     int count = set.groupNotes.size();
-    for (const auto &page : set.pages) {
-        count += page.document.notes.size();
-        if (page.document.layout) for (const auto &marker : movementMarkers(*page.document.layout, page.document.notes)) if (marker.noteIndex < 0) ++count;
-    }
+    for (const auto &page : set.pages)
+        count += documentAnnotationCount(page.document);
     return count;
 }
 } // namespace h2d

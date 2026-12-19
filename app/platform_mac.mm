@@ -185,13 +185,17 @@ SCContentFilter *displayFilter(SCShareableContent *content, SCDisplay *display, 
                              excludingApplications:excluded
                                   exceptingWindows:@[]];
 }
-QSize nativeDisplaySize(SCContentFilter *filter, CGRect bounds) {
-    const double scale = filter.pointPixelScale;
-    if (!std::isfinite(scale) || scale <= 0 ||
-        bounds.size.width * scale > std::numeric_limits<int>::max() ||
-        bounds.size.height * scale > std::numeric_limits<int>::max())
+QSize nativeCaptureSize(CGRect bounds, double scale) {
+    const double width = bounds.size.width * scale;
+    const double height = bounds.size.height * scale;
+    if (!std::isfinite(width) || !std::isfinite(height) || scale <= 0 ||
+        width < 1 || height < 1 || width > MaxImageSide || height > MaxImageSide)
         return {};
-    return {qRound(bounds.size.width * scale), qRound(bounds.size.height * scale)};
+    const QSize size(qRound(width), qRound(height));
+    return qint64(size.width()) * size.height() <= MaxPixels ? size : QSize();
+}
+QSize nativeDisplaySize(SCContentFilter *filter, CGRect bounds) {
+    return nativeCaptureSize(bounds, filter.pointPixelScale);
 }
 QRect logicalDisplayGeometry(CGRect bounds) {
     QRect logical(qRound(bounds.origin.x), qRound(bounds.origin.y),
@@ -694,7 +698,7 @@ void captureScreens(CaptureCallback callback) {
                 const QSize size = nativeDisplaySize(filter, bounds);
                 const QRect native(logical.topLeft(), size);
                 const QString name = QString::number(display.displayID);
-                if (size.isEmpty() || qint64(size.width()) * size.height() > MaxPixels) {
+                if (size.isEmpty()) {
                     state->addFrame(name, logical, native, {});
                     continue;
                 }
@@ -753,6 +757,28 @@ QVector<HeadlessWindowInfo> listHeadlessCaptureWindows() {
 }
 
 namespace {
+SCDisplay *headlessDisplay(NSArray<SCDisplay *> *displays, int index, CGDirectDisplayID primary) {
+    if (index >= 0)
+        return NSUInteger(index) < displays.count ? displays[NSUInteger(index)] : nil;
+    if (index == -1) {
+        // Enumeration order can differ from the main display after a monitor change.
+        for (SCDisplay *display in displays)
+            if (display.displayID == primary) return display;
+    }
+    return nil;
+}
+SCStreamConfiguration *headlessConfiguration(CGRect bounds, double scale, bool window) {
+    const QSize size = nativeCaptureSize(bounds, scale);
+    if (size.isEmpty()) return nil;
+    SCStreamConfiguration *cfg = [SCStreamConfiguration new];
+    cfg.width = size.width();
+    cfg.height = size.height();
+    cfg.showsCursor = NO;
+    cfg.colorSpaceName = kCGColorSpaceSRGB;
+    // Window shadows extend beyond the content rectangle used for pixel coordinates.
+    if (window) cfg.ignoreShadowsSingleWindow = YES;
+    return cfg;
+}
 // Only the synchronous caller owns the request. Native callbacks carry a weak
 // reference and access the request only after returning to the Qt GUI thread.
 struct HeadlessCaptureRequest {
@@ -803,21 +829,22 @@ HeadlessCaptureResult captureHeadlessScreen(int screenIndex) {
                 active->fail("capture_failed", "Unable to enumerate displays.");
                 return;
             }
-            const NSInteger idx = screenIndex < 0 ? 0 : screenIndex;
-            if (idx >= NSInteger(content.displays.count)) {
-                active->fail("invalid_arguments", QString("Screen index %1 out of range.").arg(screenIndex));
+            SCDisplay *display = headlessDisplay(content.displays, screenIndex, CGMainDisplayID());
+            if (!display) {
+                if (screenIndex == -1)
+                    active->fail("capture_failed", "The main display is unavailable.");
+                else
+                    active->fail("invalid_arguments", QString("Screen index %1 out of range.").arg(screenIndex));
                 return;
             }
-            SCDisplay *display = content.displays[idx];
             const CGRect bounds = CGDisplayBounds(display.displayID);
             const QRect logical = logicalDisplayGeometry(bounds);
             SCContentFilter *filter = displayFilter(content, display, nullptr);
-            const QSize size = nativeDisplaySize(filter, bounds);
-            SCStreamConfiguration *cfg = [SCStreamConfiguration new];
-            cfg.width = size.width();
-            cfg.height = size.height();
-            cfg.showsCursor = NO;
-            cfg.colorSpaceName = kCGColorSpaceSRGB;
+            SCStreamConfiguration *cfg = headlessConfiguration(bounds, filter.pointPixelScale, false);
+            if (!cfg) {
+                active->fail("capture_failed", "Invalid or unsupported display dimensions.");
+                return;
+            }
             [SCScreenshotManager captureImageWithFilter:filter
                                          configuration:cfg
                                      completionHandler:^(CGImageRef image, NSError *capErr) {
@@ -917,9 +944,12 @@ HeadlessCaptureResult captureHeadlessWindow(const QString &titleQuery, quint64 w
                 return;
             }
             SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:targetWin];
-            SCStreamConfiguration *cfg = [SCStreamConfiguration new];
-            cfg.showsCursor = NO;
-            cfg.colorSpaceName = kCGColorSpaceSRGB;
+            SCStreamConfiguration *cfg = filter
+                ? headlessConfiguration(filter.contentRect, filter.pointPixelScale, true) : nil;
+            if (!cfg) {
+                active->fail("capture_failed", "Invalid or unsupported window dimensions.");
+                return;
+            }
             [SCScreenshotManager captureImageWithFilter:filter
                                          configuration:cfg
                                      completionHandler:^(CGImageRef image, NSError *capErr) {

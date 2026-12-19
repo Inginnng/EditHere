@@ -2,6 +2,7 @@
 #include "controller.h"
 #include "capturetoolbar.h"
 #include "editor.h"
+#include "videoplayback.h"
 #include "ocr.h"
 #include "explosion.h"
 #include "overlay.h"
@@ -221,6 +222,18 @@ class UiTests : public QObject {
         document.candidates = candidates;
         return document;
     }
+    Document documentWithSticker() {
+        auto doc = gridDocument();
+        QImage badge(16, 12, QImage::Format_ARGB32);
+        badge.fill(Qt::red);
+        QPainter painter(&badge);
+        painter.fillRect(0, 0, 8, 12, Qt::green);
+        painter.end();
+        doc.embeddedImages.append({"badge", "badge.png", {}, QRectF(320.25, 110.5, 120, 80), QRectF(8, 0, 8, 12),
+                                   badge, "image/png", encodePng(badge), 90});
+        synchronizeEmbeddedImageNotes(doc);
+        return doc;
+    }
     QPoint canvasPoint(LayoutCanvas *canvas, QPointF imagePoint) {
         return {qRound(imagePoint.x() * canvas->zoom()), qRound(imagePoint.y() * canvas->zoom())};
     }
@@ -342,6 +355,50 @@ class UiTests : public QObject {
             editor->hide();
         }
     }
+    void restoringRecognizedTextKeepsMetadataAndRedo() {
+        auto doc = gridDocument();
+        Note note;
+        note.isPoint = false;
+        note.rect = {20, 20, 100, 60};
+        note.comment = "Keep this";
+        note.recognizedText = {{"text", "Title"}, {"engine", "windows-ocr"}, {"confidence", 0.9}};
+        doc.notes = {note};
+        Editor editor;
+        editor.setDocument(doc);
+        auto *input = editor.findChild<QPlainTextEdit *>("recognizedText_" + note.id);
+        auto *undo = toolButton(editor, "撤销"), *redo = toolButton(editor, "重做");
+        QVERIFY(input && undo && redo);
+        input->setPlainText("Future title");
+        undo->click();
+        editor.markFeedbackSubmitted();
+        QVERIFY(redo->isEnabled());
+        input->setPlainText("Temporary title");
+        input->setPlainText("Title");
+        QVERIFY(!editor.hasUnsavedChanges());
+        QCOMPARE(editor.document().notes, doc.notes);
+        QVERIFY(!undo->isEnabled() && redo->isEnabled());
+        redo->click();
+        QCOMPARE(editor.document().notes.first().recognizedText["text"].toString(), QString("Future title"));
+    }
+    void emptyManualCutDoesNotDirtyProjectOrBreakHistory() {
+        Editor editor;
+        auto doc = gridDocument();
+        editor.setDocument(doc);
+        auto *undo = toolButton(editor, "撤销"), *redo = toolButton(editor, "重做");
+        QVERIFY(undo && redo);
+        editor.canvas()->regionRequested({40, 30, 80, 60});
+        QVERIFY(!editor.hasUnsavedChanges());
+        QVERIFY(editor.document().notes.isEmpty());
+        QVERIFY(editor.document().layout && undo->isEnabled());
+        undo->click();
+        QVERIFY(!editor.hasUnsavedChanges() && redo->isEnabled());
+        // A pointer released outside the image can leave a degenerate cut.
+        editor.canvas()->regionRequested({});
+        QVERIFY(editor.document().notes.isEmpty());
+        QVERIFY(redo->isEnabled());
+        redo->click();
+        QVERIFY(!editor.hasUnsavedChanges());
+    }
     void recognizedTextEditingAndDeletionApplyToGroupedMovements() {
         auto document = gridDocument();
         document.layout = createLayout(document.image.size(), {{{20, 20, 100, 60}, manualTarget()}});
@@ -351,25 +408,84 @@ class UiTests : public QObject {
         Note first; first.isPoint = false; first.movementSource = QRectF(20, 20, 100, 60); first.rect = {220, 20, 100, 60};
         first.recognizedText = {{"text", "Original title"}, {"engine", "windows-ocr"}, {"confidence", 0.8}};
         auto second = first; second.id = uniqueId(); second.comment = "Keep aligned";
+        second.recognizedText.remove("confidence");
         document.notes = {first, second};
         Editor editor; editor.setDocument(document); QTest::qWait(20);
         auto text = editor.findChild<QPlainTextEdit *>("recognizedText_" + first.id); QVERIFY(text && text->isVisible());
-        text->setFocus(); text->setPlainText("Edited title");
+        text->setFocus();
+        text->setPlainText("Temporary title");
+        text->setPlainText("Original title");
+        QVERIFY(!editor.hasUnsavedChanges());
+        QCOMPARE(editor.document().notes, document.notes);
+        text->clear();
+        text->setPlainText("Edited title");
         auto feedback = QJsonDocument::fromJson(editor.agentFeedback(true)).object();
         QCOMPARE(feedback["objects"].toArray()[0].toObject()["ocrtext"].toString(), QString("Edited title"));
         for (const auto &note : editor.document().notes) {
             QCOMPARE(note.recognizedText["text"].toString(), QString("Edited title"));
+            QCOMPARE(note.recognizedText["engine"].toString(), QString("windows-ocr"));
             QVERIFY(note.recognizedText["edited"] == true); QVERIFY(!note.recognizedText.contains("confidence"));
         }
         const auto cards = editor.findChildren<QWidget *>("noteCard");
-        QWidget *firstCard = nullptr;
-        for (auto card : cards) if (card->property("noteId").toString() == first.id) firstCard = card;
-        QVERIFY(firstCard); auto clear = firstCard->findChild<QPushButton *>("clearRecognizedText"); QVERIFY(clear);
+        QWidget *firstCard = nullptr, *secondCard = nullptr;
+        for (auto card : cards) {
+            if (card->property("noteId").toString() == first.id) firstCard = card;
+            if (card->property("noteId").toString() == second.id) secondCard = card;
+        }
+        QVERIFY(firstCard && secondCard);
+        auto secondText = secondCard->findChild<QPlainTextEdit *>("noteText_" + second.id);
+        QVERIFY(secondText);
+        QTest::mouseClick(secondCard->findChild<QLabel *>("noteCoordinates"), Qt::LeftButton);
+        QTRY_VERIFY(secondText->hasFocus());
+        auto clear = firstCard->findChild<QPushButton *>("clearRecognizedText"); QVERIFY(clear);
         QTest::mouseClick(clear, Qt::LeftButton);
         feedback = QJsonDocument::fromJson(editor.agentFeedback(true)).object();
         QVERIFY(!feedback["objects"].toArray()[0].toObject().contains("ocrtext"));
         for (const auto &note : editor.document().notes) QCOMPARE(note.recognizedText, (QJsonObject{{"text", ""}, {"edited", true}}));
         artifact(editor, "recognized-text-deleted.png");
+    }
+    void agentExportRespectsRequestAndUserPrivacyIndependently() {
+        auto document = gridDocument();
+        document.capture["windowTitle"] = "Private window";
+        Note note; note.isPoint = false; note.rect = {20, 20, 100, 60}; note.comment = "Shorten";
+        note.recognizedText = {{"text", "Private text"}, {"engine", "windows-ocr"}};
+        document.notes = {note};
+        Editor editor;
+        auto settings = defaultSettings();
+        editor.setPreferences(settings);
+        editor.setDocument(document);
+        FeedbackExportOptions options;
+        options.mode = ImageExportMode::None;
+        auto check = [&](bool text, bool title) {
+            const auto feedback = QJsonDocument::fromJson(editor.agentFeedbackBundle(options).json).object();
+            QCOMPARE(feedback["objects"].toArray().size(), 1);
+            QCOMPARE(feedback["objects"].toArray().first().toObject().contains("ocrtext"), text);
+            QCOMPARE(feedback["capture"].toObject().contains("windowTitle"), title);
+        };
+        check(true, true);
+        options.includeRecognizedText = false;
+        check(false, true);
+        options.includeWindowTitle = false;
+        check(false, false);
+        options.includeRecognizedText = true;
+        settings.includeRecognizedText = false;
+        editor.setPreferences(settings);
+        check(false, false);
+        options.includeWindowTitle = true;
+        check(false, true);
+    }
+    void commentLimitDoesNotSplitAnEmoji() {
+        auto document = gridDocument();
+        Note note; note.isGlobal = true; note.comment = "Edit me";
+        document.notes = {note};
+        Editor editor;
+        editor.setDocument(document);
+        auto text = editor.findChild<QPlainTextEdit *>("noteText_" + note.id);
+        QVERIFY(text);
+        const auto prefix = QString(9999, 'a');
+        text->setPlainText(prefix + QString::fromUcs4(U"\U0001F642"));
+        QCOMPARE(text->toPlainText(), prefix);
+        QCOMPARE(editor.document().notes.first().comment, prefix);
     }
     void recognizedTextExportPreferenceIncludesAgentClipboardAndProject() {
         auto document = gridDocument();
@@ -517,6 +633,12 @@ class UiTests : public QObject {
         QCOMPARE(project["capture"].toObject()["windowTitle"].toString(), QString("private@example.com - Editor"));
         const auto path = temporary.filePath("page.edithere"); saveBytes(path, editor.projectBytes());
         QCOMPARE(loadDocument(path).capture, editor.document().capture);
+        editor.markFeedbackSubmitted();
+        editor.openEmpty();
+        QVERIFY(label->text().isEmpty());
+        QVERIFY(label->toolTip().isEmpty());
+        QVERIFY(label->property("pageContext").toString().isEmpty());
+        QVERIFY(!editor.findChild<QPushButton *>("explodeButton")->isEnabled());
         editor.hide();
     }
     void settingsAreAvailableFromTrayWithoutAScreenshot() {
@@ -751,8 +873,12 @@ class UiTests : public QObject {
         const QString family = qApp->font().family();
         QVERIFY2(family.isEmpty() || installed.contains(family, Qt::CaseInsensitive),
                  "the application font names an installed family or leaves it to the platform");
-        QVERIFY2(!latinFontFamily().isEmpty() || !installed.isEmpty(),
-                 "the Latin face either resolves or is left to the platform default");
+#ifdef Q_OS_LINUX
+        if (!QFontDatabase::systemFont(QFontDatabase::GeneralFont).family().isEmpty()) {
+            QVERIFY(!latinFontFamily().isEmpty());
+            QVERIFY(!cjkFontFamily().isEmpty());
+        }
+#endif
     }
     void nativePixelZoomMatchesDisplayDensity_data() {
         QTest::addColumn<bool>("exploded");
@@ -789,6 +915,79 @@ class UiTests : public QObject {
         QCOMPARE(zoom->text(), QString("100%"));
         QCOMPARE(editor.document().image, original);
         QCOMPARE(editor.document().png, png);
+    }
+    void immediateZoomSurvivesOpeningTheDocument() {
+        for (bool fitOnOpen : {true, false}) {
+            Editor editor;
+            auto preferences = defaultSettings();
+            preferences.fitImageOnOpen = fitOnOpen;
+            editor.setPreferences(preferences);
+            editor.setDocument(gridDocument());
+            editor.canvas()->zoomRequested(1.4, {120, 100});
+            const auto origin = editor.canvas()->pos();
+            QCoreApplication::processEvents();
+            QCOMPARE(editor.canvas()->zoom(), 1.4);
+            QCOMPARE(editor.canvas()->pos(), origin);
+        }
+    }
+    void fittedCanvasTracksTheActualViewport() {
+        Editor editor;
+        editor.setDocument(gridDocument());
+        editor.resize(1100, 720);
+        auto well = editor.findChild<QScrollArea *>("imageWell");
+        auto collapse = editor.findChild<QPushButton *>("collapseNotes");
+        auto add = editor.findChild<QPushButton *>("addGlobalNote");
+        QVERIFY(well && collapse && add);
+        const auto centered = [well] {
+            const auto rect = well->widget()->geometry();
+            const auto view = well->viewport()->rect();
+            const auto delta = rect.center() - view.center();
+            return view.contains(rect) && qAbs(delta.x()) <= 1 && qAbs(delta.y()) <= 1;
+        };
+        QTRY_VERIFY(centered());
+        const int initialWidth = well->viewport()->width();
+        collapse->click();
+        QTRY_VERIFY(well->viewport()->width() > initialWidth);
+        QTRY_VERIFY(centered());
+        // Adding a note reopens the inspector without resizing the top-level window.
+        add->click();
+        QTRY_COMPARE(well->viewport()->width(), initialWidth);
+        QTRY_VERIFY_WITH_TIMEOUT(centered(), 1000);
+        const int initialHeight = well->viewport()->height();
+        editor.setAgentSession(true);
+        QTRY_VERIFY(well->viewport()->height() < initialHeight);
+        QTRY_VERIFY_WITH_TIMEOUT(centered(), 1000);
+        // A manual zoom must survive the next layout pass, including a queued panel toggle.
+        collapse->click();
+        editor.canvas()->zoomRequested(1.4, {120, 100});
+        const auto origin = editor.canvas()->pos();
+        QTRY_VERIFY(well->viewport()->width() > initialWidth);
+        QCoreApplication::processEvents();
+        QCOMPARE(editor.canvas()->zoom(), 1.4);
+        QCOMPARE(editor.canvas()->pos(), origin);
+    }
+    void fitIncludesBothEndsOfLongScreenshots() {
+        QImage image(300, 30000, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        auto document = fromImage(image, "demo", "long page");
+        document.layout = createLayout(image.size(), {});
+        Editor editor;
+        editor.setDocument(document);
+        editor.resize(1080, 600);
+        auto well = editor.findChild<QScrollArea *>("imageWell");
+        QVERIFY(well);
+        QCoreApplication::processEvents();
+        editor.fit();
+        QVERIFY(well->viewport()->rect().contains(editor.canvas()->geometry()));
+        QVERIFY(editor.canvas()->height() >= well->viewport()->height() - 40);
+        editor.explode();
+        QVERIFY(editor.layoutCanvas());
+        QCOMPARE(editor.layoutCanvas()->zoom(), editor.canvas()->zoom());
+        QVERIFY(well->viewport()->rect().contains(editor.layoutCanvas()->geometry()));
+        editor.findChild<QPushButton *>("zoomIn")->click();
+        QVERIFY(editor.canvas()->height() > well->viewport()->height());
+        editor.fit();
+        QVERIFY(well->viewport()->rect().contains(editor.layoutCanvas()->geometry()));
     }
     void defaultPreferencesApplyToNextImageAndExport() {
         Editor editor;
@@ -1811,6 +2010,246 @@ class UiTests : public QObject {
         QCOMPARE(hiddenToTray.count(), 0);
         editor->hide();
     }
+    void existingNoteHistoryTracksRealChangesOnly() {
+        auto document = gridDocument();
+        Note note;
+        note.isGlobal = true;
+        note.comment = "Original";
+        note.updatedAt = "2025-01-01T00:00:00.000Z";
+        document.notes = {note};
+        Editor editor;
+        editor.setDocument(document);
+        auto *input = editor.findChild<QPlainTextEdit *>("noteText_" + note.id);
+        auto *undo = toolButton(editor, "撤销"), *redo = toolButton(editor, "重做");
+        QVERIFY(input && undo && redo);
+        QVERIFY(!undo->isEnabled() && !redo->isEnabled());
+        input->setFocus();
+        input->setPlainText("New comment");
+        QVERIFY(undo->isEnabled());
+        undo->click();
+        QCOMPARE(editor.document().notes, document.notes);
+        QCOMPARE(input->toPlainText(), note.comment);
+        QVERIFY(redo->isEnabled());
+        editor.markFeedbackSubmitted();
+
+        input->setPlainText("Temporary text");
+        QVERIFY(undo->isEnabled() && !redo->isEnabled());
+        input->setPlainText("  Original  ");
+        QVERIFY(!undo->isEnabled() && redo->isEnabled());
+        QVERIFY(!editor.hasUnsavedChanges());
+        QCOMPARE(editor.document().notes, document.notes);
+        redo->click();
+        QCOMPARE(editor.document().notes.first().comment, "New comment");
+        QCOMPARE(input->toPlainText(), QString("New comment"));
+        QVERIFY(editor.document().notes.first().updatedAt != note.updatedAt);
+    }
+    void deletingStickerRemovesLayerFromSavedProjectAndUndoRestoresIt() {
+        const auto doc = documentWithSticker();
+        Editor editor;
+        editor.setDocument(doc);
+        auto *remove = editor.findChild<QShortcut *>("shortcutAction_delete");
+        auto *undo = toolButton(editor, "撤销"), *redo = toolButton(editor, "重做");
+        QVERIFY(remove && undo && redo);
+        editor.canvas()->select(doc.notes.first().id);
+        remove->activated();
+        QVERIFY(editor.document().notes.isEmpty());
+        QVERIFY(editor.document().embeddedImages.isEmpty());
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        const auto path = folder.filePath("without-sticker.edithere");
+        saveBytes(path, editor.projectBytes());
+        const auto reopened = loadDocument(path);
+        QVERIFY(reopened.notes.isEmpty());
+        QVERIFY(reopened.embeddedImages.isEmpty());
+
+        undo->click();
+        QCOMPARE(editor.document().notes, doc.notes);
+        QCOMPARE(editor.document().embeddedImages.size(), 1);
+        const auto &layer = editor.document().embeddedImages.first();
+        QCOMPARE(layer.rect, doc.embeddedImages.first().rect);
+        QCOMPARE(layer.sourceRect, doc.embeddedImages.first().sourceRect);
+        QCOMPARE(layer.rotation, 90.);
+        QCOMPARE(layer.image.cacheKey(), doc.embeddedImages.first().image.cacheKey());
+        redo->click();
+        QVERIFY(editor.document().notes.isEmpty());
+        QVERIFY(editor.document().embeddedImages.isEmpty());
+    }
+    void stickerIsPaintedAndMovesWithItsAnnotation() {
+        const auto doc = documentWithSticker();
+        Editor editor;
+        editor.setDocument(doc);
+        auto *canvas = editor.canvas();
+        auto *undo = toolButton(editor, "撤销"), *redo = toolButton(editor, "重做");
+        QVERIFY(canvas && undo && redo);
+        canvas->setMode(Canvas::Adjust);
+        canvas->setZoom(1);
+        const QPoint center(380, 150), delta(100, 60);
+        const auto sample = [](QWidget *widget, QPointF pos) {
+            const auto shot = widget->grab();
+            return shot.toImage().pixelColor((pos * shot.devicePixelRatio()).toPoint());
+        };
+        // The red source crop rotates into this strip outside the unrotated rect.
+        const QPoint strip = center + QPoint(-12, 50);
+        QCOMPARE(sample(canvas, strip), QColor(Qt::red));
+        QTest::mousePress(canvas, Qt::LeftButton, Qt::NoModifier, center);
+        QMouseEvent move(QEvent::MouseMove, center + delta, canvas->mapToGlobal(center + delta),
+                         Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(canvas, &move);
+        const auto preview = sample(canvas, strip + delta);
+        QVERIFY(preview.red() > 220 && preview.green() < 40);
+        QTest::mouseRelease(canvas, Qt::LeftButton, Qt::NoModifier, center + delta);
+        QCOMPARE(editor.document().embeddedImages.first().rect, doc.embeddedImages.first().rect.translated(delta));
+        QCOMPARE(editor.document().notes.first().rect, doc.notes.first().rect.translated(delta));
+        canvas->setAnnotationsVisible(false);
+        QCOMPARE(sample(canvas, strip + delta), QColor(Qt::red));
+        QCOMPARE(sample(canvas, strip), doc.image.pixelColor(strip));
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        const auto path = folder.filePath("moved-sticker.edithere");
+        saveBytes(path, editor.projectBytes());
+        const auto reopened = loadDocument(path);
+        QCOMPARE(reopened.notes, editor.document().notes);
+        QCOMPARE(reopened.embeddedImages.first().rect, editor.document().embeddedImages.first().rect);
+        QCOMPARE(renderDocumentResult(reopened).pixelColor(strip + delta), QColor(Qt::red));
+        undo->click();
+        QCOMPARE(editor.document().notes, doc.notes);
+        QCOMPARE(editor.document().embeddedImages.first().rect, doc.embeddedImages.first().rect);
+        redo->click();
+        QCOMPARE(editor.document().notes, reopened.notes);
+        QCOMPARE(editor.document().embeddedImages.first().rect, reopened.embeddedImages.first().rect);
+        editor.explode();
+        auto *layout = editor.layoutCanvas();
+        QVERIFY(layout);
+        layout->setAnnotationsVisible(false);
+        QCOMPARE(sample(layout, QPointF(strip + delta) * layout->zoom()), QColor(Qt::red));
+    }
+    void resizingRotatedStickerKeepsOppositeCornerAndCrop() {
+        auto doc = documentWithSticker();
+        doc.notes.clear(); // A layer-only document still needs one editable card.
+        Editor editor;
+        editor.setDocument(doc);
+        QCOMPARE(editor.document().notes.size(), 1);
+        auto *canvas = editor.canvas();
+        canvas->setZoom(1);
+        canvas->setMode(Canvas::Adjust);
+        canvas->select(editor.document().notes.first().id);
+        // A 90-degree rotation maps the local bottom-right to the lower left.
+        const QPoint handle(340, 211), end = handle + QPoint(-20, 30);
+        QTest::mousePress(canvas, Qt::LeftButton, Qt::NoModifier, handle);
+        QMouseEvent move(QEvent::MouseMove, end, canvas->mapToGlobal(end),
+                         Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(canvas, &move);
+        QTest::mouseRelease(canvas, Qt::LeftButton, Qt::NoModifier, end);
+        const auto &resized = editor.document().embeddedImages.first();
+        QCOMPARE(resized.rect.size(), QSizeF(150, 100));
+        QCOMPARE(resized.rect.center(), QPointF(370.25, 165.5));
+        QCOMPARE(resized.rotation, 90.);
+        QCOMPARE(resized.sourceRect, doc.embeddedImages.first().sourceRect);
+        QCOMPARE(editor.document().notes.first().rect, QRect(320, 90, 101, 151));
+    }
+    void videoHistorySurvivesRecaptureAfterDeletingLastNote() {
+        auto frame = gridDocument();
+        Note note;
+        note.isGlobal = true;
+        note.comment = "Reconsider this frame";
+        frame.notes = {note};
+        VideoProject project;
+        project.source = "D:/missing/recapture.mp4";
+        project.durationMs = 10000;
+        project.frames = {{1000000, frame}};
+        Editor editor;
+        editor.setVideoProject(project);
+        auto *player = editor.findChild<VideoPlayback *>();
+        auto *remove = editor.findChild<QShortcut *>("shortcutAction_delete");
+        auto *undo = toolButton(editor, "撤销"), *redo = toolButton(editor, "重做");
+        QVERIFY(player && remove && undo && redo);
+        editor.canvas()->select(note.id);
+        remove->activated();
+        QVERIFY(editor.videoProject().frames.isEmpty());
+        editor.markFeedbackSubmitted();
+        player->framePaused(frame.image.size(), 2000000);
+        QVERIFY(!undo->isEnabled() && !redo->isEnabled());
+        player->frameCaptured(frame.image, 2000000);
+        QVERIFY(!undo->isEnabled() && !redo->isEnabled());
+        player->frameCaptured(frame.image, 1000000);
+        QVERIFY(!editor.hasUnsavedChanges());
+        QVERIFY(undo->isEnabled());
+        undo->click();
+        QCOMPARE(editor.document().notes, frame.notes);
+        QCOMPARE(editor.videoProject().frames.size(), 1);
+        QCOMPARE(editor.videoProject().frames.first().document.id, frame.id);
+        redo->click();
+        QVERIFY(editor.videoProject().frames.isEmpty());
+        player->framePaused(frame.image.size(), 2000000);
+        auto different = frame.image;
+        different.fill(Qt::black);
+        player->frameCaptured(different, 1000000);
+        QVERIFY(!undo->isEnabled() && !redo->isEnabled());
+    }
+    void videoReviewPreservesImageOnlyFrameOnSave() {
+        auto frame = gridDocument();
+        QImage badge(12, 8, QImage::Format_ARGB32);
+        badge.fill(Qt::red);
+        frame.embeddedImages.append({"badge", "badge.png", {}, QRectF(30, 50, 36, 24), {},
+                                     badge, "image/png", encodePng(badge)});
+        synchronizeEmbeddedImageNotes(frame);
+        VideoProject project;
+        project.source = "D:/missing/overlay-review.mp4";
+        project.durationMs = 10000;
+        project.frames = {{1000000, frame}};
+        Editor editor;
+        editor.setVideoProject(project);
+        const auto saved = editor.videoProject();
+        QCOMPARE(saved.frames.size(), 1);
+        QCOMPARE(saved.frames.first().document.embeddedImages.size(), 1);
+        const auto frames = QJsonDocument::fromJson(editor.projectBytes()).object()["frames"].toArray();
+        QCOMPARE(frames.size(), 1);
+        const auto images = frames.first().toObject()["document"].toObject()["embeddedImages"].toArray();
+        QCOMPARE(images.size(), 1);
+        QCOMPARE(images.first().toObject()["id"].toString(), QString("badge"));
+    }
+    void videoReviewKeepsHistoryPerFrameAndClearsItForANewProject() {
+        auto first = gridDocument(), second = gridDocument();
+        Note initial;
+        initial.isGlobal = true;
+        initial.comment = "First frame";
+        first.notes = {initial};
+        Note other;
+        other.isGlobal = true;
+        other.comment = "Second frame";
+        second.notes = {other};
+        VideoProject project;
+        project.source = "D:/missing/history-review.mp4";
+        project.durationMs = 10000;
+        project.frames = {{1000000, first}, {2000000, second}};
+        Editor editor;
+        editor.setVideoProject(project);
+        auto *frames = editor.findChild<QComboBox *>("videoAnnotatedFrames");
+        auto *undo = toolButton(editor, "撤销"), *redo = toolButton(editor, "重做");
+        auto *input = editor.findChild<QPlainTextEdit *>("noteText_" + initial.id);
+        QVERIFY(frames && undo && redo && input);
+        input->setPlainText("Revised");
+        frames->activated(1);
+        QCOMPARE(editor.document().id, first.id);
+        QVERIFY(undo->isEnabled());
+        frames->activated(2);
+        QCOMPARE(editor.document().id, second.id);
+        QVERIFY(!undo->isEnabled() && !redo->isEnabled());
+        frames->activated(1);
+        QCOMPARE(editor.document().notes.first().comment, "Revised");
+        QVERIFY(undo->isEnabled());
+        undo->click();
+        QCOMPARE(editor.document().notes, first.notes);
+        frames->activated(2);
+        QVERIFY(!redo->isEnabled());
+        frames->activated(1);
+        QVERIFY(redo->isEnabled());
+        redo->click();
+        QCOMPARE(editor.document().notes.first().comment, "Revised");
+        editor.setVideoProject(project);
+        QCOMPARE(editor.document().notes, first.notes);
+        QVERIFY(!undo->isEnabled() && !redo->isEnabled());
+    }
     void inlineNotesCommitOnBlurAndCancelEmptyDraft() {
         Editor editor;
         editor.setDocument(gridDocument());
@@ -2358,6 +2797,53 @@ class UiTests : public QObject {
             QCOMPARE(editor.findChild<QPushButton *>(definition.id)->isVisible(),
                      visibleByDefault.contains(definition.id));
         editor.hide();
+    }
+    void importedNoteIdCannotReuseAMovementPlaceholder() {
+        auto doc = gridDocument();
+        doc.layout = createLayout(doc.image.size(), doc.candidates);
+        const auto group = doc.layout->groups.first();
+        transformLayoutGroup(*doc.layout, group.id, group.originalBounds.translated(20, 10));
+        Editor editor;
+        editor.setDocument(doc);
+        auto placeholder = editor.findChild<QWidget *>("noteCard");
+        QVERIFY(placeholder && placeholder->property("orphanMovement").toBool());
+        const int expected = editor.totalAnnotationCount() + 1;
+        Note note;
+        note.id = placeholder->property("noteId").toString();
+        note.isGlobal = true;
+        note.comment = "Imported note";
+        doc.id = uniqueId();
+        doc.notes = {note};
+        editor.setDocument(doc);
+        auto text = editor.findChild<QPlainTextEdit *>("noteText_" + note.id);
+        QVERIFY(text);
+        QCOMPARE(text->toPlainText(), note.comment);
+        QCOMPARE(editor.totalAnnotationCount(), expected);
+        const auto visibleCards = [&editor] {
+            int count = 0;
+            for (auto card : editor.findChildren<QWidget *>("noteCard"))
+                if (card->isVisible()) ++count;
+            return count;
+        };
+        QTRY_COMPARE(visibleCards(), expected);
+    }
+    void queuedMovementClickDoesNotAnnotateTheNextDocument() {
+        auto doc = gridDocument();
+        doc.layout = createLayout(doc.image.size(), doc.candidates);
+        const auto group = doc.layout->groups.first();
+        transformLayoutGroup(*doc.layout, group.id, group.originalBounds.translated(20, 10));
+        Editor editor;
+        editor.setDocument(doc);
+        auto card = editor.findChild<QWidget *>("noteCard");
+        QVERIFY(card && card->property("orphanMovement").toBool());
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(2, 2), QPointF(card->mapToGlobal(QPoint(2, 2))),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(card, &press);
+        // A second page can even have the same movement and sidebar card ID.
+        doc.id = uniqueId();
+        editor.setDocument(doc);
+        QCoreApplication::processEvents();
+        QVERIFY(editor.document().notes.isEmpty());
     }
     void movementCardsCountAndOpenTextFromSidebar() {
         auto doc = gridDocument();
@@ -3326,6 +3812,41 @@ class UiTests : public QObject {
         QCOMPARE(editor.document().notes.first().comment, QString("保留意见"));
         QCOMPARE(editor.document().notes.first().rect, QRect(150, 150, 130, 60));
     }
+    void fastCanvasDragsUseReleaseCoordinates() {
+        auto document = gridDocument();
+        Note note;
+        note.isPoint = false;
+        note.rect = {60, 60, 120, 90};
+        note.comment = "Move this";
+        document.notes = {note};
+        const QPoint start(120, 105), end(155, 140);
+        const auto destination = note.rect.translated(end - start);
+        // Deliver only press and release, without synthesising a move in between.
+        auto drag = [&](QWidget &canvas) {
+            QMouseEvent press(QEvent::MouseButtonPress, QPointF(start), QPointF(canvas.mapToGlobal(start)),
+                              Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(&canvas, &press);
+            QMouseEvent release(QEvent::MouseButtonRelease, QPointF(end), QPointF(canvas.mapToGlobal(end)),
+                                Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(&canvas, &release);
+        };
+        Canvas annotations;
+        annotations.setDocument(&document);
+        annotations.setMode(Canvas::Adjust);
+        QSignalSpy geometry(&annotations, &Canvas::geometryChanged);
+        drag(annotations);
+        QCOMPARE(geometry.size(), 1);
+        QCOMPARE(qvariant_cast<Note>(geometry.first().first()).rect, destination);
+
+        const auto baseline = createLayout(document.image.size(), {{note.rect, manualTarget()}});
+        LayoutCanvas layout(document.image, baseline);
+        QSignalSpy changes(&layout, &LayoutCanvas::changed);
+        drag(layout);
+        QCOMPARE(changes.size(), 1);
+        QCOMPARE(layout.selectionBounds(), QRectF(destination));
+        layout.undo();
+        QCOMPARE(layout.state(), baseline);
+    }
     void explosionCancelsInterruptedGesturesAndPreservesSelectionOnFocusChange() {
         auto document = gridDocument();
         const auto baseline = createLayout(document.image.size(), document.candidates);
@@ -4146,6 +4667,34 @@ class UiTests : public QObject {
         });
         QTimer::singleShot(5000, &editor, [] { if (auto dialog = QApplication::activeModalWidget()) dialog->close(); });
         editor.exportJson(); QVERIFY(exported); QVERIFY(editor.document().dirty); editor.hide();
+    }
+    void oldSaveDialogCannotWriteAReplacementProject() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Editor editor;
+        auto first = gridDocument();
+        first.dirty = true;
+        editor.setDocument(first);
+        const auto path = dir.filePath("first.edithere");
+        bool selected = false;
+        QTimer::singleShot(0, &editor, [&] {
+            auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            QTimer::singleShot(3000, dialog, &QDialog::reject);
+            auto *filename = dialog->findChild<QLineEdit *>("fileNameEdit");
+            QVERIFY(filename);
+            filename->setText(path);
+            auto replacement = first; // An imported copy can reuse every ID.
+            replacement.title = "Second";
+            editor.setDocument(replacement);
+            selected = QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
+        });
+        const bool saved = editor.saveProject();
+        QVERIFY(selected);
+        QVERIFY(!saved);
+        QCOMPARE(editor.document().title, QString("Second"));
+        QVERIFY(editor.hasUnsavedChanges());
+        QVERIFY(!QFileInfo::exists(path));
     }
     void invalidExportKeepsUnsavedWork() {
         QTemporaryDir dir;

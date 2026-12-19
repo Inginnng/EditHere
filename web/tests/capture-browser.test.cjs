@@ -24,6 +24,18 @@ async function main(){
     const completed=await fresh();await completed.evaluate(value=>EditHereWeb.loadAgentFeedback(value),{image,name:'当前批注任务',capture,feedback:submission.feedback,imageMode:'none'});assert.deepEqual(await completed.evaluate(()=>EditHereWeb.feedback().capture),capture);assert.deepEqual(await completed.evaluate(()=>EditHereWeb.project().document.capture),capture);
     const videoCapture={...capture,source:'video',fileName:'game.mp4',page:'游戏流程'},other={...capture,page:'游戏暂停页'},frames=[{...project.document,id:'frame-a',timestampUs:0},{...project.document,id:'frame-b',timestampUs:1000000,capture:other}],video={...project,kind:'video',name:'game.mp4',capture:videoCapture,video:{source:'game.mp4',durationMs:2000,width:200,height:100},signature:null,frames};delete video.document;
     await load(page,video);const vf=await page.evaluate(()=>EditHereWeb.feedback());assert.deepEqual(vf.capture,videoCapture);assert.deepEqual(vf.frames.map(frame=>frame.feedback.capture),[capture,other]);await page.locator('[data-frame="frame-b"]').click();assert.equal(await page.locator('#page-description').textContent(),other.page);await load(page,await page.evaluate(()=>EditHereWeb.project()),'video-project.json');assert.deepEqual((await page.evaluate(()=>EditHereWeb.project())).frames.map(frame=>frame.capture),[capture,other]);
+    for(const [width,height] of [[640,360],[480,320],[320,280],[560,200]]){
+      await page.setViewportSize({width,height});
+      if(await page.locator('body').getAttribute('data-inspector-open')!=='true')await page.locator('#inspect-toggle').click();
+      const area=await page.evaluate(async()=>{
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        const box=selector=>document.querySelector(selector).getBoundingClientRect().toJSON();
+        return {stage:box('#stage'),panel:box('.sidebar'),caption:box('#page-context'),timeline:box('#video-controls')};
+      });
+      assert(area.stage.height>10&&area.stage.top>=area.caption.bottom&&area.stage.right<=area.panel.left&&area.stage.bottom<=area.timeline.top,
+        'a short video viewport must keep the active frame clear of all controls: '+JSON.stringify(area));
+    }
+    await page.setViewportSize({width:1100,height:800});
     // A project-level description is inherited by future frames after linking
     // a real video; existing frame descriptions remain independent.
     const videoPath=process.env.EDITHERE_TEST_VIDEO||'E:/Project/EditHere总包/EditHere宣传/短片-视频修改/out/EditHere-视频改一帧-zh-clean.mp4';

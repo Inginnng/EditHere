@@ -9,13 +9,22 @@ QString resolveFontFamily(const QStringList &candidates) {
                 return family;
     return QString();
 }
+static QString interfaceFamily(const QStringList &candidates) {
+    const QString family = resolveFontFamily(candidates);
+#ifdef Q_OS_LINUX
+    // An empty family can select a math font with oversized line metrics.
+    if (family.isEmpty())
+        return QFontDatabase::systemFont(QFontDatabase::GeneralFont).family();
+#endif
+    return family;
+}
 QString latinFontFamily() {
     static const QString family =
-        resolveFontFamily({"Segoe UI", "Tahoma", "Arial", "Helvetica", "Noto Sans"});
+        interfaceFamily({"Segoe UI", "Tahoma", "Arial", "Helvetica", "Noto Sans"});
     return family;
 }
 QString cjkFontFamily() {
-    static const QString family = resolveFontFamily({"Microsoft YaHei UI", "Microsoft YaHei",
+    static const QString family = interfaceFamily({"Microsoft YaHei UI", "Microsoft YaHei",
                                                      "PingFang SC", "Noto Sans CJK SC", "SimHei",
                                                      "SimSun"});
     return family;

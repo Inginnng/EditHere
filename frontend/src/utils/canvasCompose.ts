@@ -1,4 +1,4 @@
-import { containsRect, isBlockTransformed, mapRectBetween, rectArea, resolveAnnotationRect } from './workspaceGeometry';
+import { clampRect, rectsIntersect, containsRect, isBlockTransformed, mapRectBetween, rectArea, resolveAnnotationRect } from './workspaceGeometry';
 import embeddedImages from '../../../shared/embedded-images.mjs';
 import type { Translate } from '../i18n';
 import type { BrushStroke, ExplodeBlock, GalleryPage, GroupNote, MosaicRegion, PixelRect } from '../bridge/types';
@@ -121,10 +121,7 @@ export function cropPageBitmap(
   pageHeight: number,
   cropRect: PixelRect
 ): { dataUrl: string; pngBase64: string; width: number; height: number } {
-  const x1 = Math.max(0, Math.min(pageWidth - 1, Math.round(cropRect.x1)));
-  const y1 = Math.max(0, Math.min(pageHeight - 1, Math.round(cropRect.y1)));
-  const x2 = Math.max(x1 + 1, Math.min(pageWidth, Math.round(cropRect.x2)));
-  const y2 = Math.max(y1 + 1, Math.min(pageHeight, Math.round(cropRect.y2)));
+  const { x1, y1, x2, y2 } = clampRect(cropRect, pageWidth, pageHeight);
   const width = x2 - x1;
   const height = y2 - y1;
 
@@ -212,13 +209,21 @@ export function paintRedactedSource(
 
 // A detached child owns its pixels. Do not paint a second copy in the parent
 // or bake edits from the exposed background into that child's source.
-function clipDetachedSlices(ctx: CanvasRenderingContext2D, parent: ExplodeBlock, blocks: ExplodeBlock[]) {
+function detachedSlices(parent: ExplodeBlock, blocks: ExplodeBlock[]) {
+  const holes: PixelRect[] = [];
   for (const child of blocks) {
     if (child === parent || !containsRect(parent.source, child.source) ||
         rectArea(child.source) >= rectArea(parent.source)) continue;
+    holes.push(mapRectBetween(child.source, parent.source, parent.dest));
+  }
+  return holes;
+}
+
+function clipDetachedSlices(ctx: CanvasRenderingContext2D, dest: PixelRect, holes: PixelRect[]) {
+  for (const hole of holes) {
     ctx.beginPath();
-    traceRect(ctx, parent.dest);
-    traceRect(ctx, mapRectBetween(child.source, parent.source, parent.dest));
+    traceRect(ctx, dest);
+    traceRect(ctx, hole);
     ctx.clip('evenodd');
   }
 }
@@ -265,16 +270,12 @@ export function paintExplodedComposite(
     const { source: src, dest } = block;
     if (!affected(dest)) continue;
     ctx.save();
-    clipDetachedSlices(ctx, block, blocks);
+    clipDetachedSlices(ctx, dest, detachedSlices(block, blocks));
     ctx.drawImage(source, src.x1, src.y1, src.x2 - src.x1, src.y2 - src.y1,
       dest.x1, dest.y1, dest.x2 - dest.x1, dest.y2 - dest.y1);
     ctx.restore();
   }
   ctx.restore();
-}
-
-export function rectsIntersect(a: PixelRect, b: PixelRect, pad = 0) {
-  return a.x1 - pad < b.x2 && a.x2 + pad > b.x1 && a.y1 - pad < b.y2 && a.y2 + pad > b.y1;
 }
 
 export function paintResult(
@@ -292,14 +293,20 @@ export function paintResult(
   ctx.restore();
 }
 
-export function composePageLayers(page: GalleryPage, bitmap: Bitmap) {
-  const { width, height, mosaics = [], brushStrokes = [] } = page;
-  const blocks = page.blocks.filter(isBlockTransformed);
-  const postMosaics = mosaics.filter((edit) => edit.layer === 'post-explode');
-  const postStrokes = brushStrokes.filter((edit) => edit.layer === 'post-explode');
-  const source = createRedactedSource(bitmap, width, height,
-    mosaics.filter((edit) => edit.layer !== 'post-explode'),
-    brushStrokes.filter((edit) => edit.layer !== 'post-explode'));
+export function splitPageEdits({ blocks, mosaics = [], brushStrokes = [] }: GalleryPage) {
+  return {
+    blocks: blocks.filter(isBlockTransformed),
+    preMosaics: mosaics.filter((edit) => edit.layer !== 'post-explode'),
+    preStrokes: brushStrokes.filter((edit) => edit.layer !== 'post-explode'),
+    postMosaics: mosaics.filter((edit) => edit.layer === 'post-explode'),
+    postStrokes: brushStrokes.filter((edit) => edit.layer === 'post-explode'),
+  };
+}
+
+export function composePageLayers(page: GalleryPage, bitmap: Bitmap, edits = splitPageEdits(page)) {
+  const { width, height } = page;
+  const { blocks, preMosaics, preStrokes, postMosaics, postStrokes } = edits;
+  const source = createRedactedSource(bitmap, width, height, preMosaics, preStrokes);
   const composite = blocks.length ? makeCanvas(width, height) : source;
   if (blocks.length) paintExplodedComposite(composite, source, blocks);
   return { source, composite, blocks, postMosaics, postStrokes };
@@ -443,37 +450,45 @@ function composeSourceForProject(page: GalleryPage, bitmap: Bitmap): string {
     drawBrushStrokesOnContext(edits, postStrokes, width, height);
 
     const ctx = source.getContext('2d')!;
-    const clipOutside = (rect: PixelRect) => {
+    const layers = blocks.map((block) => ({ ...block, holes: detachedSlices(block, blocks) }));
+    const clipOutside = (rect: PixelRect, holes?: PixelRect[]) => {
       ctx.beginPath();
       ctx.rect(0, 0, width, height);
-      traceRect(ctx, rect);
-      ctx.clip('evenodd');
+      // Wind the occluder backwards. Each hole restores visibility, including
+      // where several cuts overlap or a grandchild sits inside a child.
+      ctx.rect(rect.x2, rect.y1, rect.x1 - rect.x2, rect.y2 - rect.y1);
+      if (holes) for (const hole of holes) traceRect(ctx, hole);
+      ctx.clip('nonzero');
     };
     ctx.save();
     // Source cavities are regenerated by the project layout. Persist only visible background.
-    for (const block of blocks) {
-      clipOutside(block.source);
-      clipOutside(block.dest);
+    for (const { source: src, dest, holes } of layers) {
+      clipOutside(src);
+      clipOutside(dest, holes);
     }
     ctx.drawImage(overlay, 0, 0);
     ctx.restore();
 
     // Only the topmost destination owns each edited pixel. Map it back to that slice.
-    const topFirst = [...blocks].reverse();
-    for (const [index, { source: src, dest }] of topFirst.entries()) {
+    const topFirst = layers.reverse();
+    for (const [index, { source: src, dest, holes }] of topFirst.entries()) {
       ctx.save();
       ctx.translate(src.x1, src.y1);
       ctx.scale((src.x2 - src.x1) / (dest.x2 - dest.x1), (src.y2 - src.y1) / (dest.y2 - dest.y1));
       ctx.translate(-dest.x1, -dest.y1);
       clipToRects(ctx, [dest]);
-      clipDetachedSlices(ctx, topFirst[index], blocks);
-      for (let i = 0; i < index; i++) clipOutside(topFirst[i].dest);
+      clipDetachedSlices(ctx, dest, holes);
+      for (let i = 0; i < index; i++) clipOutside(topFirst[i].dest, topFirst[i].holes);
       ctx.drawImage(overlay, 0, 0);
       ctx.restore();
     }
   }
   return source.toDataURL('image/png').split(',')[1] ?? '';
 }
+
+export type PrepareWorkspaceSnapshot = (media?: HTMLElement | null) => Promise<
+  Awaited<ReturnType<typeof attachRedactedPagesToPayload>> & { generation: number; changedSinceSnapshot: boolean }
+>;
 
 export async function attachRedactedPagesToPayload(
   pages: GalleryPage[], groupNotes: GroupNote[], t: Translate, mediaContainer?: HTMLElement | null,
@@ -484,6 +499,7 @@ export async function attachRedactedPagesToPayload(
     const edited = page.mosaics?.length || page.brushStrokes?.length;
     // The host already has the source. Never echo a cropped data URL or unused detection guides.
     const snapshot = { ...page, blocks: page.blocks.filter(isBlockTransformed),
+      embeddedImages: page.embeddedImages ?? [],
       imageUrl: !edited && !page.imageUrl?.startsWith('data:') ? page.imageUrl : undefined };
     if (!edited) {
       serializedPages.push(snapshot);

@@ -70,23 +70,34 @@ import type {
   ToolMode,
 } from '../bridge/types';
 import {
-  attachRedactedPagesToPayload,
+  type PrepareWorkspaceSnapshot,
   composePageLayers,
+  splitPageEdits,
   createRedactedSource,
   composePageToPng,
   cropPageBitmap,
   paintExplodedComposite,
   paintResult,
-  rectsIntersect,
   loadBitmapForPage,
   sampleLoupeGrid,
   paintRedactedSource,
   drawBrushStrokesOnContext,
 } from '../utils/canvasCompose';
-import { blocksAtPoint, containsRect, hasBlockTransform, isBlockTransformed, mapRectBetween, rectArea, resolveAnnotationRect, sliceSource, smartSelectionBlocks } from '../utils/workspaceGeometry';
+import {
+  blocksAtPoint, clampPoint, clampRect, isBlockTransformed, moveRect, rectArea, rectsIntersect,
+  resizeRect, resolveAnnotationRect, sameRect, sliceSource, smartSelectionBlocks, type ResizeHandle,
+} from '../utils/workspaceGeometry';
+import {
+  applyCanvasEdit, cropPageEdits, dragCanvasEdit, moveBlock, nextNoteNumber, noteParent, reindexNotes,
+  removeOutline, unusedNoteId, withEmbeddedImages, type CanvasEdit,
+} from '../utils/workspaceEdits';
+import {
+  type CanvasHistory, type CanvasNoteEdit, editCanvasPage, recordCanvasStep, restoreCanvasStep,
+} from '../utils/canvasHistory';
+import { outputImage, type ImageOutput } from '../utils/workspaceImageOutput';
 import { detectImageRegions } from '../utils/regionDetector';
+import { type CanvasPointer, releasePointer, useCanvasDrag } from '../utils/useCanvasDrag';
 
-type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 type CropRatio = 'free' | '16:9' | '4:3' | '1:1';
 
 const RESIZE_HANDLES: Array<{ id: ResizeHandle; cursor: string }> = [
@@ -143,35 +154,11 @@ function EmbeddedGif({ image, style }: { image: EmbeddedImage; style: CSSPropert
     role="img" aria-label={image.name} />;
 }
 
-function clampZoom(zoom: number) {
-  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom));
-}
-
-interface ExplodeDragSession {
-  kind: 'move' | 'resize';
-  handle?: ResizeHandle;
-  blockId: string;
-  pageId: string;
-  pointerId: number;
-  capture: HTMLElement;
-  startClientX: number;
-  startClientY: number;
-  origDest: PixelRect;
-  dest: PixelRect;
-  source: PixelRect;
-  pageW: number;
-  pageH: number;
-  scaleX: number;
-  scaleY: number;
-  snapshot: GalleryPage;
-  origSelectedNoteId: string;
-  touched: boolean;
-}
-
-interface CanvasPointer {
-  pageId: string;
-  pointerId: number;
-  capture: HTMLElement;
+function clampZoom(zoom: number, pixelFitScale: number) {
+  // The transform is relative to Fit. Keep both Fit and 1:1 within the zoom range.
+  const min = MIN_ZOOM / Math.max(1, pixelFitScale);
+  const max = MAX_ZOOM / Math.min(1, pixelFitScale);
+  return Math.max(min, Math.min(max, zoom));
 }
 
 interface DrawSession extends CanvasPointer {
@@ -187,39 +174,6 @@ function rectBetween(start: PixelPoint, end: PixelPoint): PixelRect {
     x2: Math.max(start.x, end.x), y2: Math.max(start.y, end.y) };
 }
 
-function releasePointer({ capture, pointerId }: Pick<CanvasPointer, 'capture' | 'pointerId'>) {
-  if (capture.hasPointerCapture(pointerId)) capture.releasePointerCapture(pointerId);
-}
-
-interface AnnotationDragSession extends CanvasPointer {
-  kind: 'region' | 'point';
-  noteId: string;
-  startClientX: number;
-  startClientY: number;
-  origRect?: PixelRect;
-  resize?: { handle: ResizeHandle; rect: PixelRect };
-  origPoint?: PixelPoint;
-  pageW: number;
-  pageH: number;
-  scaleX: number;
-  scaleY: number;
-  snapshot: GalleryPage;
-  moved: boolean;
-}
-
-interface CropDragSession extends CanvasPointer {
-  sessionId: number;
-  kind: 'move' | 'resize';
-  handle?: ResizeHandle;
-  startClientX: number;
-  startClientY: number;
-  origRect: PixelRect;
-  pageW: number;
-  pageH: number;
-  scaleX: number;
-  scaleY: number;
-}
-
 interface LoupeState {
   px: number;
   py: number;
@@ -231,17 +185,14 @@ interface LoupeState {
 }
 
 import {
-  collectPreviewIssues, resolveValidationTarget, validationMessage,
+  collectPreviewIssues, resolveValidationTarget, samePageContent, validationMessage,
   type ValidationErrorHandler, type ValidationIssue, type ValidationTarget,
 } from '../utils/annotationValidation';
 
-export interface CanvasHistory {
-  undo: GalleryPage[][];
-  redo: GalleryPage[][];
-}
-
 interface WorkspaceViewProps {
   history: CanvasHistory;
+  pendingCropPageId: string | null;
+  setPendingCropPageId: (pageId: string | null) => void;
   captureValidationContext: () => ValidationErrorHandler;
   checkPreviewValidation: (confirmParents?: boolean) => boolean;
   validationIssues: ValidationIssue[];
@@ -263,9 +214,7 @@ interface WorkspaceViewProps {
   onFavoritePage: (pageId: string, favorite: boolean) => Promise<void>;
   onChangePage: (pageId: string, change: { name: string } | { offset: -1 | 1 }) => Promise<void>;
   onReorderPage: (pageId: string, targetIndex: number) => void;
-  prepareWorkspaceSnapshot: (media: HTMLElement | null) => Promise<
-    Awaited<ReturnType<typeof attachRedactedPagesToPayload>> & { generation: number; changedSinceSnapshot: boolean }
-  >;
+  prepareWorkspaceSnapshot: PrepareWorkspaceSnapshot;
   getWorkspaceGeneration: () => number;
   embeddedDropRef: MutableRefObject<EmbeddedDropTarget | null>;
   onUpdatePages: (updater: (prev: GalleryPage[]) => GalleryPage[]) => void;
@@ -275,10 +224,6 @@ interface WorkspaceViewProps {
   onViewShortcut: (event: KeyboardEvent) => void;
   onAnalyze?: () => void;
   onToast: (message: string) => void;
-}
-
-function sameRect(a: PixelRect, b: PixelRect) {
-  return a.x1 === b.x1 && a.y1 === b.y1 && a.x2 === b.x2 && a.y2 === b.y2;
 }
 
 function movedDestinations(before: ExplodeBlock[], after: ExplodeBlock[]): PixelRect[] | undefined {
@@ -296,131 +241,6 @@ function movedDestinations(before: ExplodeBlock[], after: ExplodeBlock[]): Pixel
   return dirty;
 }
 
-function reindexNotes(notes: AnnotationItem[]) {
-  return notes.map((note, index) => note.number === index + 1 ? note : { ...note, number: index + 1 });
-}
-
-function withEmbeddedImages(page: GalleryPage, images: EmbeddedImage[]) {
-  const byId = new Map(images.map((image) => [image.id, image]));
-  const annotations = page.annotations.flatMap((note) => {
-    if (!note.embeddedImageId) return [note];
-    const image = byId.get(note.embeddedImageId);
-    byId.delete(note.embeddedImageId);
-    return image ? [{ ...note, rect: embeddedImages.annotationRect(image, page) }] : [];
-  });
-  for (const image of byId.values()) annotations.push({
-    id: `embed-${image.id}`, number: 0, text: '', kind: 'region',
-    embeddedImageId: image.id, rect: embeddedImages.annotationRect(image, page),
-  });
-  return { ...page, embeddedImages: images, annotations: reindexNotes(annotations) };
-}
-
-function moveBlock(page: GalleryPage, block: ExplodeBlock, dest: PixelRect, originalNotes: AnnotationItem[]) {
-  const { source, dest: from } = block;
-  const dx = dest.x1 - source.x1;
-  const dy = dest.y1 - source.y1;
-  const scaleX = (dest.x2 - dest.x1) / (source.x2 - source.x1);
-  const scaleY = (dest.y2 - dest.y1) / (source.y2 - source.y1);
-  const movement = hasBlockTransform(source, dest) ? { source, rect: dest, dx, dy, scaleX, scaleY } : undefined;
-  const moveNoteId = 'move-' + block.id;
-  const originalById = new Map(originalNotes.map((note) => [note.id, note]));
-  const originalLinked = originalNotes.filter((note) => note.blockId === block.id);
-  const touched = new Set<string>();
-  const updateLinked = (note: AnnotationItem): AnnotationItem[] => {
-    touched.add(note.id);
-    if (!movement && !note.text.trim()) return [];
-    return [{ ...note, rect: dest, movement, blockId: movement || block.manual ? block.id : undefined }];
-  };
-  const annotations = page.annotations.flatMap((note): AnnotationItem[] => {
-    if (note.blockId === block.id || originalById.get(note.id)?.blockId === block.id) return updateLinked(note);
-    if (note.parent?.confirmed && sameRect(note.parent.source, source)) {
-      const rect = originalById.get(note.id)?.rect;
-      if (rect) return [{ ...note, rect: mapRectBetween(rect, from, dest) }];
-    }
-    return [note];
-  });
-  if (movement) {
-    for (const note of originalLinked) {
-      if (!touched.has(note.id)) annotations.push(...updateLinked(note));
-    }
-    if (!annotations.some((note) => note.blockId === block.id)) {
-      annotations.push({ id: moveNoteId, number: annotations.reduce((max, note) => Math.max(max, note.number), 0) + 1,
-        kind: 'region', text: '', blockId: block.id, rect: dest, movement });
-    }
-  }
-  return { ...page, blocks: page.blocks.map((item) => item.id === block.id ? { ...item, source, dest } : item),
-    annotations: page.embeddedImages?.length ? reindexNotes(annotations) : annotations };
-}
-
-function removeOutline(page: GalleryPage, block: ExplodeBlock): GalleryPage {
-  const blocks = page.blocks.filter((item) => item.id !== block.id);
-  const moved = isBlockTransformed(block);
-  // A detached cut returns to its nearest still-moved parent, just as it does in the composite.
-  const owner = moved && blocks.filter((item) => isBlockTransformed(item) &&
-    rectArea(item.source) > rectArea(block.source) && containsRect(item.source, block.source))
-    .sort((a, b) => rectArea(a.source) - rectArea(b.source))[0];
-  const restored = owner ? mapRectBetween(block.source, owner.source, owner.dest) : block.source;
-  const annotations = page.annotations.flatMap((note): AnnotationItem[] => {
-    const linked = note.blockId === block.id;
-    if (!linked && !(moved && note.parent && sameRect(note.parent.source, block.source))) return [note];
-    if (linked && !note.text.trim()) return [];
-    const rect = linked ? restored : note.parent?.confirmed && note.rect
-      ? mapRectBetween(note.rect, block.dest, restored) : note.rect;
-    const parent = rect && (linked || note.parent?.confirmed) ? noteParent(rect, blocks) : null;
-    return [{ ...note, rect, parent: parent?.confirmed ? parent : null,
-      ...(linked ? { blockId: undefined, movement: undefined } : {}) }];
-  });
-  return { ...page, blocks, blocksDetected: true,
-    annotations: page.embeddedImages?.length ? reindexNotes(annotations) : annotations };
-}
-
-function restoreCanvasStates(current: GalleryPage[], byId: Map<string, GalleryPage>) {
-  return current.map((page) => {
-    const saved = byId.get(page.id);
-    if (!saved) return page;
-    const { width, height, imageUrl, imageBytes, sceneId, blocks, annotations, mosaics, brushStrokes, embeddedImages } = saved;
-    return { ...page, width, height, imageUrl, imageBytes, sceneId, blocks, blocksDetected: saved.blocksDetected,
-      annotations, mosaics, brushStrokes, embeddedImages };
-  });
-}
-
-function noteParent(rect: PixelRect, blocks: ExplodeBlock[]): AnnotationItem['parent'] {
-  let candidate: AnnotationItem['parent'] = null;
-  let bestArea = 0;
-  for (const { source, dest } of blocks.filter(isBlockTransformed)) {
-    const width = Math.min(rect.x2, dest.x2) - Math.max(rect.x1, dest.x1);
-    const height = Math.min(rect.y2, dest.y2) - Math.max(rect.y1, dest.y1);
-    if (width <= 0 || height <= 0) continue;
-    const confirmed = width === rect.x2 - rect.x1 && height === rect.y2 - rect.y1;
-    const area = confirmed ? (dest.x2 - dest.x1) * (dest.y2 - dest.y1) : width * height;
-    if (!candidate || (confirmed && (!candidate.confirmed || area < bestArea)) ||
-        (!confirmed && !candidate.confirmed && area > bestArea)) {
-      candidate = { source, confirmed };
-      bestArea = area;
-    }
-  }
-  return candidate;
-}
-
-function clampRect(r: PixelRect, maxW: number, maxH: number): PixelRect {
-  const x1 = Math.max(0, Math.min(maxW - 1, Math.round(r.x1)));
-  const y1 = Math.max(0, Math.min(maxH - 1, Math.round(r.y1)));
-  const x2 = Math.max(x1 + 1, Math.min(maxW, Math.round(r.x2)));
-  const y2 = Math.max(y1 + 1, Math.min(maxH, Math.round(r.y2)));
-  return { x1, y1, x2, y2 };
-}
-
-function shiftRectAfterCrop(r: PixelRect, crop: PixelRect): PixelRect | null {
-  const cw = crop.x2 - crop.x1;
-  const ch = crop.y2 - crop.y1;
-  const x1 = Math.max(0, Math.min(cw, r.x1 - crop.x1));
-  const y1 = Math.max(0, Math.min(ch, r.y1 - crop.y1));
-  const x2 = Math.max(0, Math.min(cw, r.x2 - crop.x1));
-  const y2 = Math.max(0, Math.min(ch, r.y2 - crop.y1));
-  if (x2 - x1 < 8 || y2 - y1 < 8) return null;
-  return { x1, y1, x2, y2 };
-}
-
 function ratioValue(ratio: CropRatio): number | null {
   if (ratio === '16:9') return 16 / 9;
   if (ratio === '4:3') return 4 / 3;
@@ -433,6 +253,8 @@ export default function WorkspaceView({
   onChangeExportAction,
   pages,
   history,
+  pendingCropPageId,
+  setPendingCropPageId,
   captureValidationContext,
   checkPreviewValidation,
   validationIssues,
@@ -467,7 +289,11 @@ export default function WorkspaceView({
     const keys = shortcuts[id];
     return keys ? t("workspace.shortcutTooltip", { label, keys }) : label;
   };
-  const activePage = pages.find((p) => p.id === activePageId) ?? pages[0];
+  const currentPage = pages.find((p) => p.id === activePageId) ?? pages[0];
+  // Pointer samples are view state. Save, history and host notifications see only completed edits.
+  const [canvasPreview, setCanvasPreview] = useState<CanvasEdit | null>(null);
+  const activePage = useMemo(() => canvasPreview ? applyCanvasEdit(currentPage, canvasPreview) : currentPage,
+    [currentPage, canvasPreview]);
   const [selectedEmbed, setSelectedEmbed] = useState<{ pageId: string; id: string } | null>(null);
   const [embedPreview, setEmbedPreview] = useState<EmbeddedImage | null>(null);
   const embedDragRef = useRef<EmbeddedDrag | null>(null);
@@ -520,7 +346,7 @@ export default function WorkspaceView({
     return index;
   };
   const startCardDrag = (event: React.PointerEvent<HTMLDivElement>, pageId: string, index: number) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || !event.isPrimary) return;
     const target = event.target as Element;
     if (target.closest('.gallery-favorite-btn, .gallery-remove-btn, [role="menu"]')) return;
     dragSortRef.current = { pageId, pointerId: event.pointerId, startX: event.clientX,
@@ -537,9 +363,19 @@ export default function WorkspaceView({
     }
     setDragSort({ pageId: session.pageId, fromIndex: session.index, overIndex: computeOverIndex(event.clientX, session.pageId) });
   };
+  const cancelCardDrag = () => {
+    if (!dragSortRef.current) return false;
+    dragSortRef.current = null;
+    setDragSort(null);
+    return true;
+  };
   const endCardDrag = (event: PointerEvent) => {
     const session = dragSortRef.current;
     if (!session || session.pointerId !== event.pointerId) return;
+    if (event.type === 'pointercancel') {
+      cancelCardDrag();
+      return;
+    }
     dragSortRef.current = null;
     if (!session.dragging) return;
     const overIndex = computeOverIndex(event.clientX, session.pageId);
@@ -569,8 +405,10 @@ export default function WorkspaceView({
   const toolBeforeExplodeRef = useRef<ToolMode>('box');
   const explodeInteractive = explodeActive && tool === 'explode';
   const drawingSlice = explodeActive && tool === 'box';
-  const activePageIdRef = useRef(activePage?.id);
-  activePageIdRef.current = activePage?.id;
+  const currentPageRef = useRef(currentPage);
+  currentPageRef.current = currentPage;
+  const activePageRef = useRef(activePage);
+  activePageRef.current = activePage;
   const mountedRef = useRef(false);
   useLayoutEffect(() => {
     mountedRef.current = true;
@@ -585,9 +423,6 @@ export default function WorkspaceView({
   const [spacePressed, setSpacePressed] = useState(false);
 
   const [selectedNoteId, setSelectedNoteId] = useState<string>(activePage?.annotations[0]?.id ?? '');
-  const [annotationResizePreview, setAnnotationResizePreview] = useState<{
-    pageId: string; noteId: string; rect: PixelRect;
-  } | null>(null);
   const [hoveredNoteId, setHoveredNoteId] = useState<string | null>(null);
   const [inlineEditNoteId, setInlineEditNoteId] = useState<string | null>(null);
   const [selectedMosaicId, setSelectedMosaicId] = useState<string | null>(null);
@@ -640,12 +475,10 @@ export default function WorkspaceView({
   const [cropRect, setCropRect] = useState<PixelRect | null>(null);
   const [cropRatio, setCropRatio] = useState<CropRatio>('free');
   const cropSessionIdRef = useRef(0);
-  const pendingCropRef = useRef<{ pageId: string; sessionId: number } | null>(null);
-  const [pendingCropPageId, setPendingCropPageId] = useState<string | null>(null);
+  const pendingCropRef = useRef(pendingCropPageId);
+  pendingCropRef.current = pendingCropPageId;
   const cropLocked = pendingCropPageId === activePage?.id;
-  const isCropLocked = (pageId: string) => pendingCropRef.current?.pageId === pageId;
-  const cropRatioRef = useRef<CropRatio>(cropRatio);
-  cropRatioRef.current = cropRatio;
+  const isCropLocked = (pageId: string) => pendingCropRef.current === pageId;
 
   // Loupe hover state
   const [loupe, setLoupe] = useState<LoupeState | null>(null);
@@ -656,15 +489,10 @@ export default function WorkspaceView({
   const [draftBox, setDraftBox] = useState<PixelRect | null>(null);
   const drawSessionRef = useRef<DrawSession | null>(null);
 
-  const [, setHistoryTick] = useState(0);
+  const restoringActivePage = history.restoring?.page.id === activePage?.id;
+  const noteEditRef = useRef<CanvasNoteEdit | null>(null);
 
-  // Window-tracked drag sessions
-  const explodeDragRef = useRef<ExplodeDragSession | null>(null);
-  const annDragRef = useRef<AnnotationDragSession | null>(null);
-  const cropDragRef = useRef<CropDragSession | null>(null);
-  const panDragRef = useRef<(Omit<CanvasPointer, 'pageId'> & {
-    startClientX: number; startClientY: number; origX: number; origY: number;
-  }) | null>(null);
+  const { active: dragRef, begin: beginDrag, finish: finishDrag } = useCanvasDrag();
   const updatePagesRef = useRef(onUpdatePages);
   updatePagesRef.current = onUpdatePages;
 
@@ -791,46 +619,30 @@ export default function WorkspaceView({
     }, 260);
   };
 
-  const pushUndoSnapshot = (snapshot: GalleryPage[]) => {
-    history.undo.push(snapshot);
-    if (history.undo.length > 40) history.undo.shift();
-    history.redo.length = 0;
-    setHistoryTick((t) => t + 1);
-  };
-
-  const finishExplodeDrag = (pointerId?: number) => {
-    const drag = explodeDragRef.current;
-    if (!drag || (pointerId !== undefined && drag.pointerId !== pointerId)) return;
-    explodeDragRef.current = null;
-    if (hasBlockTransform(drag.origDest, drag.dest)) pushUndoSnapshot([drag.snapshot]);
-    releasePointer(drag);
-  };
-
-  const cancelExplodeDrag = () => {
-    const drag = explodeDragRef.current;
-    if (!drag) return false;
-    explodeDragRef.current = null;
-    if (drag.touched) {
-      const original = drag.snapshot.annotations;
-      const affectedIds = new Set(original.filter((note) => note.blockId === drag.blockId ||
-        (note.parent?.confirmed && sameRect(note.parent.source, drag.source))).map((note) => note.id));
-      const originalIds = new Set(original.map((note) => note.id));
-      const createdMoveId = originalIds.has('move-' + drag.blockId) ? null : 'move-' + drag.blockId;
-      updatePagesRef.current((prev) => prev.map((page) => {
-        if (page.id !== drag.pageId) return page;
-        const current = new Map(page.annotations.map((note) => [note.id, note]));
-        const restored = original.flatMap((note) => affectedIds.has(note.id) ? [note] :
-          current.has(note.id) ? [current.get(note.id)!] : []);
-        return {
-          ...page,
-          blocks: drag.snapshot.blocks,
-          annotations: [...restored, ...page.annotations.filter((note) => !originalIds.has(note.id) && note.id !== createdMoveId)],
-        };
-      }));
-    }
-    setSelectedNoteId(drag.origSelectedNoteId);
-    releasePointer(drag);
-    return true;
+  const startCanvasDrag = (event: React.PointerEvent<HTMLElement>, board: HTMLElement, start: CanvasEdit,
+      handle?: ResizeHandle) => {
+    let preview = start;
+    beginDrag(event, activePage, {
+      kind: start.kind,
+      move: (dx, dy) => {
+        preview = dragCanvasEdit(start, dx, dy, activePage.width, activePage.height, handle);
+        setCanvasPreview(preview);
+      },
+      finish: (commit) => {
+        setCanvasPreview(null);
+        if (!commit) {
+          if (start.kind === 'block') setSelectedNoteId(selectedNoteId);
+          return;
+        }
+        const edit = preview;
+        commitPage(edit.pageId, (page) => {
+          const next = applyCanvasEdit(page, edit);
+          if (edit.kind === 'block' && next !== page)
+            setSelectedNoteId(next.annotations.find(note => note.blockId === edit.block.id)?.id ?? '');
+          return next;
+        });
+      },
+    }, board);
   };
 
   const cancelBoxDraw = (pointerId?: number) => {
@@ -852,36 +664,17 @@ export default function WorkspaceView({
     return true;
   };
 
-  const endPanDrag = (pointerId?: number, restore = false) => {
-    const drag = panDragRef.current;
-    if (!drag || (pointerId !== undefined && drag.pointerId !== pointerId)) return false;
-    panDragRef.current = null;
-    setIsPanning(false);
-    if (restore) setCanvasView((view) => ({ ...view, panOffset: { x: drag.origX, y: drag.origY } }));
-    releasePointer(drag);
-    return true;
-  };
-
-  const endCropDrag = (pointerId?: number) => {
-    const drag = cropDragRef.current;
-    if (!drag || (pointerId !== undefined && drag.pointerId !== pointerId)) return;
-    cropDragRef.current = null;
-    releasePointer(drag);
-  };
-
   const selectTool = (next: ToolMode) => {
     const previous = toolRef.current;
     if (previous === next) return;
+    finishDrag(dragRef.current?.kind === 'block');
     if (previous === 'explode') {
-      finishExplodeDrag();
       setSelectedBlockId(null);
     }
     if (previous === 'crop') {
-      endCropDrag();
       setCropRect(null);
       cropSessionIdRef.current += 1;
     }
-    cancelAnnotationDrag();
     cancelBoxDraw();
     cancelBrushStroke();
     cancelEmbeddedDrag();
@@ -894,14 +687,8 @@ export default function WorkspaceView({
 
   const returnToCanvasTool = () => selectTool(explodeActiveRef.current ? 'explode' : 'box');
 
-  const commitPages = (updater: (prev: GalleryPage[]) => GalleryPage[]) => {
-    updatePagesRef.current((prev) => {
-      const next = updater(prev);
-      const snapshot = prev.filter((page, index) => next[index] !== page);
-      if (!snapshot.length) return prev;
-      pushUndoSnapshot(snapshot);
-      return next;
-    });
+  const commitPage = (pageId: string, edit: (page: GalleryPage) => GalleryPage, note?: CanvasNoteEdit) => {
+    updatePagesRef.current((pages) => editCanvasPage(history, pages, pageId, edit, note));
   };
 
   const cancelEmbeddedDrag = (pointerId?: number) => {
@@ -984,9 +771,9 @@ export default function WorkspaceView({
           : Promise.resolve<string[]>([]);
         void Promise.all([embeddedImages.readFiles(files, activePage.embeddedImages, originalLength), paths]).then(([images, sourcePaths]) => {
           if (!canvas.isConnected || generation !== getWorkspaceGeneration() || isCropLocked(activePage.id)) return;
-          let added = false;
-          commitPages((prev) => prev.map((page) => {
-            if (page.id !== activePage.id || page.imageUrl !== activePage.imageUrl || page.isVideo) return page;
+          let addedNoteId: string | undefined;
+          commitPage(activePage.id, (page) => {
+            if (page.imageUrl !== activePage.imageUrl || page.isVideo) return page;
             const rects = embeddedImages.placements(images, point, page);
             const placed = images.map((image, i): EmbeddedImage => ({
               ...image,
@@ -997,13 +784,13 @@ export default function WorkspaceView({
             if (page.annotations.length + placed.length > 1000)
               throw { code: 'too_many_notes' };
             embeddedImages.checkBudget(next, originalLength);
-            added = true;
-            return withEmbeddedImages(page, next);
-          }));
-          if (added && activePageIdRef.current === activePage.id) {
+            const updated = withEmbeddedImages(page, next);
+            addedNoteId = updated.annotations.find(note => note.embeddedImageId === images.at(-1)?.id)?.id;
+            return updated;
+          });
+          if (addedNoteId && activePageRef.current?.id === activePage.id) {
             selectTool('select');
-            const id = images.at(-1)!.id;
-            selectEmbedded(id, `embed-${id}`);
+            selectEmbedded(images.at(-1)!.id, addedNoteId);
           }
         }).catch((error: { code?: EmbedErrorCode | 'too_many_notes' }) => onToast(t(`workspace.embedError.${error.code ?? 'decode_failed'}`)));
       },
@@ -1012,40 +799,61 @@ export default function WorkspaceView({
     return () => { embeddedDropRef.current = null; };
   });
 
-  const syncDesktopPageAfterUndoRedo = (snapshot: Map<string, GalleryPage>, affected: GalleryPage[]) => {
-    if (!isDesktopWebView()) return;
-    for (const current of affected) {
-      const restored = snapshot.get(current.id)!;
-      if (restored.imageUrl === current.imageUrl || !restored.imageUrl?.startsWith('data:image/png;base64,')) continue;
-      const pngBase64 = restored.imageUrl.split(',')[1];
-      const { blocks, annotations } = restored;
-      void desktopRpc('image.updatePage', { pageId: restored.id, pngBase64, layoutPage: { blocks, annotations } })
-        .catch((err) => onToast(err instanceof Error ? err.message : t("workspace.couldNotUpdateThePage")));
+  const restoreHistory = async (undo: boolean) => {
+    if (pendingCropRef.current || history.restoring) return;
+    const step = (undo ? history.undo : history.redo).at(-1);
+    if (!step) return;
+    const { page } = step;
+    const generation = getWorkspaceGeneration();
+    const sameWorkspace = () => generation === getWorkspaceGeneration();
+    const native = step.bitmap && isDesktopWebView() && !page.sceneId;
+    finishDrag(false);
+    cancelEmbeddedDrag();
+    cancelBoxDraw();
+    cancelBrushStroke();
+    noteEditRef.current = null;
+
+    try {
+      // Keep both the canvas and its history unchanged until the host accepts the PNG.
+      if (native) {
+        const { imageUrl, blocks, annotations, embeddedImages = [] } = page;
+        if (!imageUrl?.startsWith('data:image/png;base64,')) throw new Error(t("workspace.couldNotUpdateThePage"));
+        history.restoring = step;
+        pendingCropRef.current = page.id;
+        setPendingCropPageId(page.id);
+        await desktopRpc('image.updatePage', {
+          generation, pageId: page.id, pngBase64: imageUrl.split(',')[1], layoutPage: { blocks, annotations, embeddedImages },
+        });
+        if (!sameWorkspace()) return;
+      }
+      let committed = false;
+      updatePagesRef.current((prev) => {
+        const next = restoreCanvasStep(history, prev, undo, step);
+        committed = next !== prev;
+        return next;
+      });
+      if (committed && mountedRef.current) {
+        // The crop window belongs to the previous bitmap coordinate system.
+        if (step.bitmap && currentPageRef.current.id === page.id && toolRef.current === 'crop')
+          returnToCanvasTool();
+        onToast(undo ? t("workspace.undone") : t("workspace.redone"));
+      }
+    } catch (err) {
+      if (mountedRef.current && sameWorkspace())
+        onToast(err instanceof Error ? err.message : t("workspace.couldNotUpdateThePage"));
+    } finally {
+      if (history.restoring === step) {
+        history.restoring = undefined;
+        if (sameWorkspace()) {
+          pendingCropRef.current = null;
+          setPendingCropPageId(null);
+        }
+      }
     }
   };
 
-  const restoreHistory = (undo: boolean) => {
-    if (pendingCropRef.current) return;
-    const from = undo ? history.undo : history.redo;
-    const to = undo ? history.redo : history.undo;
-    const snapshot = from.pop();
-    if (!snapshot) return;
-    cancelAnnotationDrag();
-    cancelEmbeddedDrag();
-    const saved = new Map(snapshot.map((page) => [page.id, page]));
-    updatePagesRef.current((prev) => {
-      const affected = prev.filter((page) => saved.has(page.id));
-      if (!affected.length) return prev;
-      to.push(affected);
-      const restored = restoreCanvasStates(prev, saved);
-      syncDesktopPageAfterUndoRedo(saved, affected);
-      onToast(undo ? t("workspace.undone") : t("workspace.redone"));
-      return restored;
-    });
-  };
-
-  const handleUndo = () => restoreHistory(true);
-  const handleRedo = () => restoreHistory(false);
+  const handleUndo = () => void restoreHistory(true);
+  const handleRedo = () => void restoreHistory(false);
 
   useLayoutEffect(() => {
     let cancelled = false;
@@ -1066,9 +874,9 @@ export default function WorkspaceView({
     const bitmap = sourceBitmapRef.current;
     const media = artboardMediaRef.current;
     if (!canvas || !media || !activePage) return;
-    const { width, height, mosaics = [], brushStrokes = [] } = activePage;
-    const blocks = activePage.blocks.filter(isBlockTransformed);
-    const hasComposition = Boolean(blocks.length || mosaics.length || brushStrokes.length);
+    const { width, height } = activePage;
+    const { blocks, preMosaics, preStrokes, postMosaics, postStrokes } = splitPageEdits(activePage);
+    const hasComposition = blocks.length || preMosaics.length || preStrokes.length || postMosaics.length || postStrokes.length;
     if (!bitmap || !hasComposition) {
       canvas.hidden = true;
       media.style.visibility = '';
@@ -1076,10 +884,6 @@ export default function WorkspaceView({
       return;
     }
 
-    const preMosaics = mosaics.filter((edit) => edit.layer !== 'post-explode');
-    const preStrokes = brushStrokes.filter((edit) => edit.layer !== 'post-explode');
-    const postMosaics = mosaics.filter((edit) => edit.layer === 'post-explode');
-    const postStrokes = brushStrokes.filter((edit) => edit.layer === 'post-explode');
     const sameItems = <T,>(a: T[], b: T[]) => a.length === b.length && a.every((item, i) => item === b[i]);
     const cached = compositionRef.current;
     const sameBase = cached && cached.bitmap === bitmap && cached.source.width === width &&
@@ -1123,7 +927,11 @@ export default function WorkspaceView({
 
 
   useEffect(() => {
+    finishDrag(false);
+    cancelEmbeddedDrag();
+    setSelectedEmbed(null);
     newEmptyRegion.current = null;
+    noteEditRef.current = null;
     setEditingNoteIndex(null);
     setSelectedNoteIndex(null);
     setSelectedNoteId(activePage?.annotations[0]?.id ?? '');
@@ -1138,11 +946,8 @@ export default function WorkspaceView({
     setCropRect(null);
     setCanvasView((view) => ({ ...view, panOffset: FIT_VIEW.panOffset }));
     setVideoMode(false);
-    finishExplodeDrag();
-    cancelAnnotationDrag();
     cancelBoxDraw();
     cancelBrushStroke();
-    endPanDrag();
     if (toolRef.current === 'crop') returnToCanvasTool();
   }, [activePage?.id, activePage?.isVideo]);
 
@@ -1261,20 +1066,22 @@ export default function WorkspaceView({
   const confirmCrop = async () => {
     if (!activePage || !cropRect || pendingCropRef.current) return;
     const target = activePage;
-    const crop = cropRect;
+    const crop = clampRect(cropRect, target.width, target.height);
     const generation = getWorkspaceGeneration();
-    const session = { pageId: target.id, sessionId: cropSessionIdRef.current };
-    const sameWorkspace = () => mountedRef.current && getWorkspaceGeneration() === generation;
-    const sameCropSession = () => activePageIdRef.current === target.id &&
-      toolRef.current === 'crop' && cropSessionIdRef.current === session.sessionId;
-    const preBaked = target.blocks.some(isBlockTransformed) ||
-      target.mosaics?.some((edit) => edit.layer === 'post-explode') ||
-      target.brushStrokes?.some((edit) => edit.layer === 'post-explode');
-    const bakedMosaicIds = new Set(preBaked ? target.mosaics?.filter((edit) => edit.layer !== 'post-explode').map(({ id }) => id) : []);
-    const bakedStrokeIds = new Set(preBaked ? target.brushStrokes?.filter((edit) => edit.layer !== 'post-explode').map(({ id }) => id) : []);
-    pendingCropRef.current = session;
+    const sessionId = cropSessionIdRef.current;
+    const native = isDesktopWebView() && !target.sceneId;
+    const sameWorkspace = () => getWorkspaceGeneration() === generation;
+    const sameImage = (page: GalleryPage) => page.id === target.id && page.imageUrl === target.imageUrl &&
+      page.sceneId === target.sceneId && page.width === target.width && page.height === target.height;
+    const sameCropSession = () => mountedRef.current && sameImage(activePageRef.current) &&
+      toolRef.current === 'crop' && cropSessionIdRef.current === sessionId;
+    const edits = splitPageEdits(target);
+    const preBaked = edits.blocks.length || edits.postMosaics.length || edits.postStrokes.length;
+    const bakedMosaicIds = new Set(preBaked ? edits.preMosaics.map(({ id }) => id) : []);
+    const bakedStrokeIds = new Set(preBaked ? edits.preStrokes.map(({ id }) => id) : []);
+    pendingCropRef.current = target.id;
     setPendingCropPageId(target.id);
-    endCropDrag();
+    if (dragRef.current?.kind === 'crop') finishDrag(true);
 
     try {
       const bmp = await loadBitmapForPage(target, artboardMediaRef.current);
@@ -1283,18 +1090,18 @@ export default function WorkspaceView({
         onToast(t("workspace.thisImageIsStillLoadingTryAgain"));
         return;
       }
-      const source = preBaked ? composePageLayers(target, bmp).composite : bmp;
+      const source = preBaked ? composePageLayers(target, bmp, edits).composite : bmp;
       const cropped = cropPageBitmap(source, target.width, target.height, crop);
-      // The native server replaces the bytes for the same page and media URL.
+      // Keep the original PNG for undo before the native server retires its media URL.
       const previousImageUrl = target.imageUrl?.startsWith('data:image/png;base64,') || target.sceneId
         ? target.imageUrl : cropPageBitmap(bmp, target.width, target.height,
           { x1: 0, y1: 0, x2: target.width, y2: target.height }).dataUrl;
       if (!cropped.pngBase64 || (!previousImageUrl && !target.sceneId))
         throw new Error(t("workspace.thisCanvasImageCouldnTBeEncoded"));
       let blocks: ExplodeBlock[] = [];
-      if (isDesktopWebView() && !target.sceneId) {
+      if (native) {
         const result = await desktopRpc<{ blocks?: ExplodeBlock[] }>(
-          'image.updatePage', { pageId: target.id, pngBase64: cropped.pngBase64 });
+          'image.updatePage', { generation, pageId: target.id, pngBase64: cropped.pngBase64 });
         if (Array.isArray(result?.blocks)) blocks = result.blocks;
       } else {
         const image = new Image();
@@ -1302,87 +1109,48 @@ export default function WorkspaceView({
         await image.decode();
         blocks = detectImageRegions(image, cropped.width, cropped.height);
       }
-      if (!sameWorkspace()) return;
-
-      const annotationDrag = takeAnnotationDrag(undefined, target.id);
-      if (drawSessionRef.current?.pageId === target.id) cancelBoxDraw();
-      if (brushSessionRef.current?.pageId === target.id) cancelBrushStroke();
-      if (explodeDragRef.current?.pageId === target.id) cancelExplodeDrag();
-      if (cropDragRef.current?.sessionId === session.sessionId) endCropDrag();
+      // Once the native host accepts the PNG, the workspace must follow it even if
+      // this view unmounted. Only the originating view may touch its drag state.
+      if (!sameWorkspace() || (!native && !mountedRef.current)) return;
+      if (mountedRef.current) {
+        if (dragRef.current?.pageId === target.id) finishDrag(false);
+        if (drawSessionRef.current?.pageId === target.id) cancelBoxDraw();
+        if (brushSessionRef.current?.pageId === target.id) cancelBrushStroke();
+      }
 
       const stillSameCropSession = sameCropSession();
       let committed = false;
-      if (!sameWorkspace()) return;
       updatePagesRef.current((prev) => {
-        const page = prev.find(({ id }) => id === target.id);
+        const page = prev.find(sameImage);
         if (!page) return prev;
-        const base = annotationDrag?.moved && !annotationDrag.resize ? restoreAnnotationGeometry(page, annotationDrag) : page;
-        const annotations = base.annotations
-          .map((note): AnnotationItem | null => {
-            if (note.embeddedImageId) return note;
-            if (note.movement && !note.text.trim()) return null;
-            if (note.kind === 'point' && note.point) {
-              const x = note.point.x - crop.x1;
-              const y = note.point.y - crop.y1;
-              if (x < 0 || y < 0 || x >= cropped.width || y >= cropped.height) return null;
-              return { ...note, point: { x: Math.round(x), y: Math.round(y) } };
-            }
-            const rect = note.kind === 'region' && resolveAnnotationRect(note, base.blocks);
-            if (!rect) return note;
-            const shifted = shiftRectAfterCrop(rect, crop);
-            return shifted ? { ...note, rect: shifted, blockId: undefined, movement: undefined, parent: null } : null;
-          })
-          .filter((note): note is AnnotationItem => note !== null)
-          .map((note, i) => ({ ...note, number: i + 1 }));
-        const mosaics = (base.mosaics ?? []).flatMap((edit): MosaicRegion[] => {
-          if (bakedMosaicIds.has(edit.id)) return [];
-          const rect = shiftRectAfterCrop(edit.rect, crop);
-          return rect ? [{ ...edit, rect, layer: 'pre-explode' }] : [];
-        });
-        const brushStrokes = (base.brushStrokes ?? []).filter((stroke) => {
-          if (bakedStrokeIds.has(stroke.id)) return false;
-          const xs = stroke.points.map(({ x }) => x);
-          const ys = stroke.points.map(({ y }) => y);
-          return rectsIntersect({ x1: Math.min(...xs), y1: Math.min(...ys),
-            x2: Math.max(...xs), y2: Math.max(...ys) }, crop, stroke.width / 2);
-        }).map((stroke): BrushStroke => ({
-          ...stroke, layer: 'pre-explode',
-          points: stroke.points.map(({ x, y }) => ({ x: x - crop.x1, y: y - crop.y1 })),
-        }));
-        if (!stillSameCropSession && activePageIdRef.current === target.id &&
-            (base.width !== cropped.width || base.height !== cropped.height)) {
+        const next = cropPageEdits(page, crop, cropped, blocks, bakedMosaicIds, bakedStrokeIds);
+        if (mountedRef.current && !stillSameCropSession && activePageRef.current?.id === target.id &&
+            (page.width !== cropped.width || page.height !== cropped.height)) {
           skipViewResetRef.current = { pageId: target.id, width: cropped.width, height: cropped.height };
         }
         committed = true;
-        pushUndoSnapshot([{ ...base, imageUrl: previousImageUrl }]);
-        return prev.map((item) => {
-          if (item !== page) return item;
-          const next = { ...base, width: cropped.width, height: cropped.height, imageUrl: cropped.dataUrl,
-            sceneId: undefined, blocks, blocksDetected: true, annotations, mosaics, brushStrokes };
-          return base.embeddedImages?.length
-            ? withEmbeddedImages(next, base.embeddedImages.flatMap((image) => embeddedImages.cropImage(image, crop)))
-            : next;
-        });
+        recordCanvasStep(history, { ...page, imageUrl: previousImageUrl }, true);
+        return prev.map(item => item === page ? next : item);
       });
-      if (!committed) return;
+      if (!committed || !mountedRef.current) return;
       if (stillSameCropSession) {
         setCanvasView((view) => ({ ...view, panOffset: FIT_VIEW.panOffset }));
         returnToCanvasTool();
       }
       onToast(t("workspace.canvasCroppedTo", { width: cropped.width, height: cropped.height }));
     } catch (err) {
-      if (sameWorkspace()) onToast(err instanceof Error ? err.message : t("workspace.couldNotUpdateThePage"));
+      if (mountedRef.current && sameWorkspace()) onToast(err instanceof Error ? err.message : t("workspace.couldNotUpdateThePage"));
     } finally {
-      if (pendingCropRef.current === session) {
+      if (sameWorkspace()) {
         pendingCropRef.current = null;
-        if (mountedRef.current) setPendingCropPageId(null);
+        setPendingCropPageId(null);
       }
     }
   };
 
   const stepZoom = (factor: number) => {
     actualSizeRef.current = false;
-    setCanvasView((view) => ({ ...view, zoom: clampZoom(view.zoom * factor) }));
+    setCanvasView((view) => ({ ...view, zoom: clampZoom(view.zoom * factor, pixelFitScale) }));
   };
 
   const resetCanvasView = () => {
@@ -1512,7 +1280,7 @@ export default function WorkspaceView({
 
     const onWheel = (event: WheelEvent) => {
       if (!event.ctrlKey && !event.metaKey) {
-        if (tool !== 'smart' || spacePressed || drawSessionRef.current || panDragRef.current ||
+        if (tool !== 'smart' || spacePressed || drawSessionRef.current || dragRef.current ||
             !event.deltaY || !(event.target instanceof Element) || !artboard.contains(event.target) ||
             event.target.closest('.inline-note-popover')) return;
         const candidates = smartCandidatesAt(clientToPixel(event.clientX, event.clientY));
@@ -1523,6 +1291,7 @@ export default function WorkspaceView({
         return;
       }
       event.preventDefault();
+      if (dragRef.current || embedDragRef.current || drawSessionRef.current || brushSessionRef.current) return;
 
       const bounds = inner.getBoundingClientRect();
       const x = event.clientX - (bounds.left + bounds.width / 2);
@@ -1534,7 +1303,7 @@ export default function WorkspaceView({
       actualSizeRef.current = false;
 
       setCanvasView((view) => {
-        const nextZoom = clampZoom(view.zoom * factor);
+        const nextZoom = clampZoom(view.zoom * factor, pixelFitScale);
         if (nextZoom === view.zoom) return view;
         const ratio = nextZoom / view.zoom;
         return {
@@ -1549,7 +1318,7 @@ export default function WorkspaceView({
 
     stage.addEventListener('wheel', onWheel, { passive: false });
     return () => stage.removeEventListener('wheel', onWheel);
-  }, [activePage, tool, spacePressed, smartBlocks]);
+  }, [activePage, tool, spacePressed, smartBlocks, pixelFitScale]);
 
   useEffect(() => {
     if (!videoMode || !videoPlaying) return;
@@ -1558,233 +1327,6 @@ export default function WorkspaceView({
     }, 120);
     return () => clearInterval(id);
   }, [videoMode, videoPlaying]);
-
-  const nextNoteNumber = (annotations: AnnotationItem[]) =>
-    annotations.reduce((max, item) => Math.max(max, item.number), 0) + 1;
-
-  const restoreAnnotationGeometry = (page: GalleryPage, drag: AnnotationDragSession) => ({
-    ...page,
-    annotations: page.annotations.map((note) => {
-      if (note.id !== drag.noteId) return note;
-      return drag.origRect ? { ...note, rect: drag.origRect } : { ...note, point: drag.origPoint };
-    }),
-  });
-
-  const takeAnnotationDrag = (pointerId?: number, pageId?: string) => {
-    const drag = annDragRef.current;
-    if (!drag || (pointerId !== undefined && drag.pointerId !== pointerId) ||
-        (pageId !== undefined && drag.pageId !== pageId)) return null;
-    annDragRef.current = null;
-    setAnnotationResizePreview(null);
-    releasePointer(drag);
-    return drag;
-  };
-
-  const cancelAnnotationDrag = (pointerId?: number) => {
-    const drag = takeAnnotationDrag(pointerId);
-    if (!drag) return false;
-    if (!drag.resize && drag.moved) {
-      updatePagesRef.current((prev) => prev.map((page) => page.id === drag.pageId ? restoreAnnotationGeometry(page, drag) : page));
-    }
-    return true;
-  };
-
-  // Window-level pointermove / pointerup for Explode, Select/Move, Crop, and Canvas Pan drags
-  useEffect(() => {
-    const computeResizeRect = (
-      o: PixelRect,
-      handle: ResizeHandle,
-      dxRaw: number,
-      dyRaw: number,
-      pageW: number,
-      pageH: number,
-      minSize: number,
-      lockedRatio: number | null = null
-    ): PixelRect => {
-      let { x1, y1, x2, y2 } = o;
-      const dx = Math.round(dxRaw);
-      const dy = Math.round(dyRaw);
-      if (handle.includes('w')) x1 = Math.max(0, Math.min(x2 - minSize, o.x1 + dx));
-      if (handle.includes('e')) x2 = Math.min(pageW, Math.max(x1 + minSize, o.x2 + dx));
-      if (handle.includes('n')) y1 = Math.max(0, Math.min(y2 - minSize, o.y1 + dy));
-      if (handle.includes('s')) y2 = Math.min(pageH, Math.max(y1 + minSize, o.y2 + dy));
-
-      if (lockedRatio) {
-        let w = Math.max(minSize, x2 - x1);
-        let h = Math.round(w / lockedRatio);
-        if (handle.includes('n') && !handle.includes('s')) {
-          y1 = Math.max(0, y2 - h);
-          h = y2 - y1;
-          w = Math.round(h * lockedRatio);
-          if (handle.includes('w')) x1 = Math.max(0, x2 - w);
-          else x2 = Math.min(pageW, x1 + w);
-        } else {
-          if (y1 + h > pageH) {
-            h = pageH - y1;
-            w = Math.round(h * lockedRatio);
-          }
-          if (handle.includes('w') && !handle.includes('e')) x1 = Math.max(0, x2 - w);
-          else x2 = Math.min(pageW, x1 + w);
-          y2 = Math.min(pageH, y1 + h);
-        }
-      }
-      return { x1, y1, x2, y2 };
-    };
-
-    const onWindowPointerMove = (event: PointerEvent) => {
-      const pd = panDragRef.current;
-      if (pd?.pointerId === event.pointerId) {
-        setCanvasView((view) => ({
-          ...view,
-          panOffset: {
-            x: pd.origX + event.clientX - pd.startClientX,
-            y: pd.origY + event.clientY - pd.startClientY,
-          },
-        }));
-        return;
-      }
-
-      const ex = explodeDragRef.current;
-      if (ex && ex.pointerId === event.pointerId) {
-        const dxRaw = (event.clientX - ex.startClientX) * ex.scaleX;
-        const dyRaw = (event.clientY - ex.startClientY) * ex.scaleY;
-        let nextDest: PixelRect;
-        if (ex.kind === 'move') {
-          const w = ex.origDest.x2 - ex.origDest.x1;
-          const h = ex.origDest.y2 - ex.origDest.y1;
-          const x1 = Math.max(0, Math.min(ex.pageW - w, ex.origDest.x1 + Math.round(dxRaw)));
-          const y1 = Math.max(0, Math.min(ex.pageH - h, ex.origDest.y1 + Math.round(dyRaw)));
-          nextDest = { x1, y1, x2: x1 + w, y2: y1 + h };
-        } else {
-          const minimum = Math.min(18, ex.origDest.x2 - ex.origDest.x1, ex.origDest.y2 - ex.origDest.y1);
-          nextDest = computeResizeRect(ex.origDest, ex.handle ?? 'se', dxRaw, dyRaw, ex.pageW, ex.pageH, minimum);
-        }
-        if (!hasBlockTransform(ex.origDest, nextDest)) nextDest = ex.origDest;
-        if (!hasBlockTransform(ex.source, nextDest) && hasBlockTransform(ex.source, ex.origDest)) nextDest = ex.source;
-        if (sameRect(nextDest, ex.dest)) return;
-        ex.dest = nextDest;
-        ex.touched = true;
-        const original = ex.snapshot;
-        const block = original.blocks.find((candidate) => candidate.id === ex.blockId);
-        if (!block) return;
-        const moving = nextDest === ex.origDest ? block : { ...block, source: ex.source };
-        updatePagesRef.current((prev) => prev.map((page) =>
-          page.id === ex.pageId ? moveBlock(page, moving, nextDest, original.annotations) : page));
-        if (hasBlockTransform(ex.source, nextDest)) {
-          setSelectedNoteId(original.annotations.find((note) => note.blockId === ex.blockId)?.id ?? 'move-' + ex.blockId);
-        }
-        return;
-      }
-
-      const ad = annDragRef.current;
-      if (ad) {
-        if (event.pointerId !== ad.pointerId) return;
-        const dx = Math.round((event.clientX - ad.startClientX) * ad.scaleX);
-        const dy = Math.round((event.clientY - ad.startClientY) * ad.scaleY);
-        if (ad.resize && ad.origRect) {
-          const original = ad.origRect;
-          const rect = computeResizeRect(original, ad.resize.handle, dx, dy, ad.pageW, ad.pageH, 1);
-          const previous = ad.resize.rect;
-          if (rect.x1 === previous.x1 && rect.y1 === previous.y1 && rect.x2 === previous.x2 && rect.y2 === previous.y2) return;
-          ad.resize.rect = rect;
-          ad.moved = rect.x1 !== original.x1 || rect.y1 !== original.y1 || rect.x2 !== original.x2 || rect.y2 !== original.y2;
-          setAnnotationResizePreview({ pageId: ad.pageId, noteId: ad.noteId, rect });
-          return;
-        }
-        if (dx === 0 && dy === 0 && !ad.moved) return;
-        ad.moved = true;
-
-        updatePagesRef.current((prev) =>
-          prev.map((page) => {
-            if (page.id !== ad.pageId) return page;
-            return {
-              ...page,
-              annotations: page.annotations.map((note) => {
-                if (note.id !== ad.noteId) return note;
-                if (ad.kind === 'region' && ad.origRect) {
-                  const w = ad.origRect.x2 - ad.origRect.x1;
-                  const h = ad.origRect.y2 - ad.origRect.y1;
-                  const nx1 = Math.max(0, Math.min(ad.pageW - w, ad.origRect.x1 + dx));
-                  const ny1 = Math.max(0, Math.min(ad.pageH - h, ad.origRect.y1 + dy));
-                  return { ...note, rect: { x1: nx1, y1: ny1, x2: nx1 + w, y2: ny1 + h } };
-                }
-                if (ad.kind === 'point' && ad.origPoint) {
-                  const nx = Math.max(0, Math.min(ad.pageW, ad.origPoint.x + dx));
-                  const ny = Math.max(0, Math.min(ad.pageH, ad.origPoint.y + dy));
-                  return { ...note, point: { x: nx, y: ny } };
-                }
-                return note;
-              }),
-            };
-          })
-        );
-        return;
-      }
-
-      const cd = cropDragRef.current;
-      if (cd?.pointerId === event.pointerId) {
-        const dxRaw = (event.clientX - cd.startClientX) * cd.scaleX;
-        const dyRaw = (event.clientY - cd.startClientY) * cd.scaleY;
-        if (cd.kind === 'move') {
-          const w = cd.origRect.x2 - cd.origRect.x1;
-          const h = cd.origRect.y2 - cd.origRect.y1;
-          const x1 = Math.round(Math.max(0, Math.min(cd.pageW - w, cd.origRect.x1 + dxRaw)));
-          const y1 = Math.round(Math.max(0, Math.min(cd.pageH - h, cd.origRect.y1 + dyRaw)));
-          setCropRect({ x1, y1, x2: x1 + w, y2: y1 + h });
-        } else {
-          setCropRect(
-            computeResizeRect(
-              cd.origRect,
-              cd.handle ?? 'se',
-              dxRaw,
-              dyRaw,
-              cd.pageW,
-              cd.pageH,
-              32,
-              ratioValue(cropRatioRef.current)
-            )
-          );
-        }
-      }
-    };
-
-    const onWindowPointerUp = (event: PointerEvent) => {
-      endPanDrag(event.pointerId);
-      finishExplodeDrag(event.pointerId);
-      const drag = takeAnnotationDrag(event.pointerId);
-      if (drag?.moved) {
-        if (drag.resize) {
-          const rect = drag.resize.rect;
-          commitPages((prev) => prev.map((page) => page.id !== drag.pageId ? page : {
-            ...page,
-            annotations: page.annotations.map((note) => note.id === drag.noteId ? { ...note, rect } : note),
-          }));
-        } else {
-          pushUndoSnapshot([drag.snapshot]);
-        }
-      }
-      endCropDrag(event.pointerId);
-    };
-
-    const onPointerInterrupted = (event: PointerEvent) => {
-      const matches = (session: Pick<CanvasPointer, 'capture'> | null) =>
-        event.type !== 'lostpointercapture' || session?.capture === event.target;
-      if (matches(annDragRef.current)) cancelAnnotationDrag(event.pointerId);
-      if (matches(explodeDragRef.current)) finishExplodeDrag(event.pointerId);
-      if (matches(panDragRef.current)) endPanDrag(event.pointerId);
-      if (matches(cropDragRef.current)) endCropDrag(event.pointerId);
-    };
-    window.addEventListener('pointermove', onWindowPointerMove);
-    window.addEventListener('pointerup', onWindowPointerUp);
-    window.addEventListener('pointercancel', onPointerInterrupted);
-    window.addEventListener('lostpointercapture', onPointerInterrupted);
-    return () => {
-      window.removeEventListener('pointermove', onWindowPointerMove);
-      window.removeEventListener('pointerup', onWindowPointerUp);
-      window.removeEventListener('pointercancel', onPointerInterrupted);
-      window.removeEventListener('lostpointercapture', onPointerInterrupted);
-    };
-  }, []);
 
   const selectNote = (note: AnnotationItem, index: number) => {
     setSelectedNoteId(note.id);
@@ -1799,17 +1341,15 @@ export default function WorkspaceView({
   };
 
   const appendAnnotation = (partial: Omit<AnnotationItem, 'id' | 'number'>) => {
-    const targetPageId = activePage.id;
+    if (restoringActivePage) return;
     const newId = `n-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    commitPages((prev) =>
-      prev.map((page) => {
-        if (page.id !== targetPageId) return page;
-        const number = nextNoteNumber(page.annotations);
-        const parent = partial.rect && !partial.blockId ? noteParent(partial.rect, page.blocks) : null;
-        const created: AnnotationItem = { id: newId, number, ...partial, parent };
-        return { ...page, annotations: [...page.annotations, created] };
-      })
-    );
+    noteEditRef.current = { id: newId, index: activePage.annotations.length };
+    commitPage(activePage.id, (page) => {
+      const number = nextNoteNumber(page.annotations);
+      const parent = partial.rect && !partial.blockId ? noteParent(partial.rect, page.blocks) : null;
+      const created: AnnotationItem = { id: newId, number, ...partial, parent };
+      return { ...page, annotations: [...page.annotations, created] };
+    }, noteEditRef.current);
     newEmptyRegion.current = partial.kind === 'region' && !partial.text.trim() ? newId : null;
     setEditingNoteIndex(null);
     setSelectedNoteIndex(null);
@@ -1825,16 +1365,16 @@ export default function WorkspaceView({
   };
 
   const startPan = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!event.isPrimary || panDragRef.current) return;
-    event.currentTarget.setPointerCapture(event.pointerId);
-    panDragRef.current = {
-      pointerId: event.pointerId,
-      capture: event.currentTarget,
-      startClientX: event.clientX,
-      startClientY: event.clientY,
-      origX: panOffset.x,
-      origY: panOffset.y,
-    };
+    if (!event.isPrimary || dragRef.current || embedDragRef.current || drawSessionRef.current || brushSessionRef.current) return;
+    const origin = panOffset;
+    beginDrag(event, activePage, {
+      kind: 'pan',
+      move: (dx, dy) => setCanvasView((view) => ({ ...view, panOffset: { x: origin.x + dx, y: origin.y + dy } })),
+      finish: (commit) => {
+        setIsPanning(false);
+        if (!commit) setCanvasView((view) => ({ ...view, panOffset: origin }));
+      },
+    });
     setIsPanning(true);
   };
 
@@ -1869,7 +1409,7 @@ export default function WorkspaceView({
   };
 
   const handleArtboardPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!activePage || tool === 'crop' || !event.isPrimary) return;
+    if (!activePage || restoringActivePage || tool === 'crop' || !event.isPrimary || dragRef.current) return;
     if (tool === 'pan' || spacePressed || event.button === 1) {
       return; // handled by parent stage-wrap pan handler
     }
@@ -1907,12 +1447,12 @@ export default function WorkspaceView({
     }
 
     if (tool === 'point') {
-      appendAnnotation({ kind: 'point', text: '', point: pt });
+      appendAnnotation({ kind: 'point', text: '', point: clampPoint(pt.x, pt.y, activePage.width, activePage.height) });
       return;
     }
 
     if (tool === 'box' || tool === 'mosaic' || tool === 'smart' || tool === 'explode') {
-      if (drawSessionRef.current || explodeDragRef.current) return;
+      if (drawSessionRef.current) return;
       const mode = tool === 'explode' || drawingSlice ? 'cut' : tool;
       if (mode === 'cut') {
         if (isCropLocked(activePage.id)) return;
@@ -1963,7 +1503,7 @@ export default function WorkspaceView({
   };
 
   const handleArtboardPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!activePage || panDragRef.current) return;
+    if (!activePage || dragRef.current?.kind === 'pan') return;
     const embed = embedDragRef.current;
     if (embed?.pointerId === event.pointerId) {
       if (embed.pageId === activePage.id) setEmbedPreview(previewEmbeddedDrag(embed, event));
@@ -2019,8 +1559,8 @@ export default function WorkspaceView({
       if (embed.pageId !== activePage?.id || isCropLocked(embed.pageId)) return;
       const updated = previewEmbeddedDrag(embed, event);
       if (!sameRect(updated.rect, embed.image.rect) || (updated.rotation ?? 0) !== (embed.image.rotation ?? 0)) {
-        commitPages((prev) => prev.map((page) => page.id !== embed.pageId || !page.embeddedImages ? page :
-          withEmbeddedImages(page, page.embeddedImages.map((image) => image.id === embed.image.id ? updated : image))));
+        commitPage(embed.pageId, (page) => !page.embeddedImages ? page :
+          withEmbeddedImages(page, page.embeddedImages.map((image) => image.id === embed.image.id ? updated : image)));
       }
       return;
     }
@@ -2031,8 +1571,7 @@ export default function WorkspaceView({
         const end = clientToPixel(event.clientX, event.clientY);
         const last = brush.stroke.points.at(-1)!;
         if (Math.hypot(end.x - last.x, end.y - last.y) >= 2) brush.stroke.points.push(end);
-        commitPages((prev) => prev.map((page) => page.id !== brush.pageId ? page :
-          { ...page, brushStrokes: [...(page.brushStrokes ?? []), brush.stroke] }));
+        commitPage(brush.pageId, (page) => ({ ...page, brushStrokes: [...(page.brushStrokes ?? []), brush.stroke] }));
       }
       return;
     }
@@ -2063,8 +1602,7 @@ export default function WorkspaceView({
       }
       const id = 'manual-' + Date.now();
       const block: ExplodeBlock = { id, source: rect, dest: { ...rect }, manual: true };
-      commitPages((prev) => prev.map((page) => page.id !== draw.pageId ? page :
-        { ...page, blocks: [...page.blocks, block] }));
+      commitPage(draw.pageId, (page) => ({ ...page, blocks: [...page.blocks, block] }));
       selectTool('explode');
       setSelectedBlockId(id);
       onToast(t("workspace.regionSplitDragItToMoveIt"));
@@ -2090,8 +1628,7 @@ export default function WorkspaceView({
         id, rect: clampRect(rect, activePage.width, activePage.height), style: mosaicStyle, strength: mosaicStrength,
         layer: hasTransformedBlocks ? 'post-explode' : 'pre-explode',
       };
-      commitPages((prev) => prev.map((page) => page.id !== draw.pageId ? page :
-        { ...page, mosaics: [...(page.mosaics ?? []), region] }));
+      commitPage(draw.pageId, (page) => ({ ...page, mosaics: [...(page.mosaics ?? []), region] }));
       setSelectedMosaicId(id);
     } else {
       const { x, y } = draw.startPt;
@@ -2108,128 +1645,61 @@ export default function WorkspaceView({
     cancelBrushStroke(event.pointerId);
   };
 
-  const startExplodeSession = (
-    event: React.PointerEvent<HTMLElement>,
-    block: ExplodeBlock,
-    kind: 'move' | 'resize',
-    handle?: ResizeHandle
-  ) => {
-    if (!explodeInteractive || spacePressed || event.button !== 0 || !event.isPrimary ||
-        explodeDragRef.current || !activePage || isCropLocked(activePage.id)) return;
+  const startExplodeSession = (event: React.PointerEvent<HTMLElement>, block: ExplodeBlock, handle?: ResizeHandle) => {
+    const board = artboardRef.current;
+    if (!board || !explodeInteractive || spacePressed || event.button !== 0 || !event.isPrimary ||
+        dragRef.current || isCropLocked(activePage.id)) return;
     event.stopPropagation();
-    const el = artboardRef.current;
-    if (!el || !activePage) return;
-    const rect = el.getBoundingClientRect();
     setSelectedBlockId(block.id);
     setSelectedMosaicId(null);
     setSelectedNoteId(notesByBlock.get(block.id)?.id ?? '');
     setSelectedNoteIndex(null);
-
-    event.currentTarget.setPointerCapture(event.pointerId);
-    explodeDragRef.current = {
-      pointerId: event.pointerId,
-      capture: event.currentTarget,
-      kind,
-      handle,
-      blockId: block.id,
-      pageId: activePage.id,
-      startClientX: event.clientX,
-      startClientY: event.clientY,
-      origDest: block.dest,
-      dest: block.dest,
-      source: sliceSource(block, activePage.blocks),
-      pageW: activePage.width,
-      pageH: activePage.height,
-      scaleX: activePage.width / rect.width,
-      scaleY: activePage.height / rect.height,
-      snapshot: activePage,
-      origSelectedNoteId: selectedNoteId,
-      touched: false,
-    };
+    const start: CanvasEdit = { kind: 'block', pageId: activePage.id, dest: block.dest,
+      block: { ...block, source: sliceSource(block, activePage.blocks) } };
+    startCanvasDrag(event, board, start, handle);
   };
 
-  const startAnnotationDrag = (event: React.PointerEvent<HTMLElement>, note: AnnotationItem, handle?: ResizeHandle) => {
-    if (tool !== 'select' || spacePressed || event.button !== 0 || !event.isPrimary || annDragRef.current) return;
+  const startAnnotationDrag = (event: React.PointerEvent<HTMLElement>, note: AnnotationItem, index: number, handle?: ResizeHandle) => {
+    const board = artboardRef.current;
+    if (!board || restoringActivePage || tool !== 'select' || spacePressed || event.button !== 0 || !event.isPrimary || dragRef.current) return;
     event.stopPropagation();
-    const el = artboardRef.current;
-    if (!el || !activePage) return;
-    const rect = el.getBoundingClientRect();
     setSelectedNoteId(note.id);
+    setSelectedNoteIndex(index);
     setSelectedEmbed(null);
     setSelectedMosaicId(null);
     setInspectorTab('page');
     if (note.blockId || note.movement) return;
+    const target = { pageId: activePage.id, index, id: note.id };
+    let start: CanvasEdit;
     if (note.kind === 'region' && note.rect) {
       clearTimeout(hoverCloseTimerRef.current);
       setHoveredNoteId(null);
       setInlineEditNoteId(null);
-      event.currentTarget.setPointerCapture(event.pointerId);
-      annDragRef.current = {
-        kind: 'region',
-        noteId: note.id,
-        pageId: activePage.id,
-        pointerId: event.pointerId,
-        capture: event.currentTarget,
-        startClientX: event.clientX,
-        startClientY: event.clientY,
-        origRect: { ...note.rect },
-        resize: handle ? { handle, rect: note.rect } : undefined,
-        pageW: activePage.width,
-        pageH: activePage.height,
-        scaleX: activePage.width / rect.width,
-        scaleY: activePage.height / rect.height,
-        snapshot: activePage,
-        moved: false,
-      };
+      start = { ...target, kind: 'region', rect: note.rect };
     } else if (note.kind === 'point' && note.point) {
-      event.currentTarget.setPointerCapture(event.pointerId);
-      annDragRef.current = {
-        kind: 'point',
-        noteId: note.id,
-        pageId: activePage.id,
-        pointerId: event.pointerId,
-        capture: event.currentTarget,
-        startClientX: event.clientX,
-        startClientY: event.clientY,
-        origPoint: { ...note.point },
-        pageW: activePage.width,
-        pageH: activePage.height,
-        scaleX: activePage.width / rect.width,
-        scaleY: activePage.height / rect.height,
-        snapshot: activePage,
-        moved: false,
-      };
-    }
+      start = { ...target, kind: 'point', point: note.point };
+    } else return;
+    startCanvasDrag(event, board, start, handle);
   };
 
-  const startCropSession = (event: React.PointerEvent<HTMLElement>, kind: 'move' | 'resize', handle?: ResizeHandle) => {
-    if (spacePressed || event.button !== 0 || !event.isPrimary || cropDragRef.current ||
-        !activePage || isCropLocked(activePage.id)) return;
+  const startCropSession = (event: React.PointerEvent<HTMLElement>, handle?: ResizeHandle) => {
+    const board = artboardRef.current;
+    if (!board || !cropRect || spacePressed || event.button !== 0 || !event.isPrimary || dragRef.current ||
+        isCropLocked(activePage.id)) return;
     event.stopPropagation();
-    const el = artboardRef.current;
-    if (!el || !activePage || !cropRect) return;
-    const rect = el.getBoundingClientRect();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    cropDragRef.current = {
-      pointerId: event.pointerId,
-      capture: event.currentTarget,
-      pageId: activePage.id,
-      sessionId: cropSessionIdRef.current,
-      kind,
-      handle,
-      startClientX: event.clientX,
-      startClientY: event.clientY,
-      origRect: { ...cropRect },
-      pageW: activePage.width,
-      pageH: activePage.height,
-      scaleX: activePage.width / rect.width,
-      scaleY: activePage.height / rect.height,
-    };
+    const { width, height } = activePage;
+    const ratio = ratioValue(cropRatio);
+    beginDrag(event, activePage, {
+      kind: 'crop',
+      move: (dx, dy) => setCropRect(handle ? resizeRect(cropRect, handle, dx, dy, width, height, 32, ratio)
+        : moveRect(cropRect, dx, dy, width, height)),
+      finish: (commit) => { if (!commit) setCropRect(cropRect); },
+    }, board);
   };
 
   const dismissSelectedBlock = () => {
-    if (!selectedBlock || isCropLocked(activePage.id) || explodeDragRef.current) return;
-    commitPages((prev) => prev.map((page) => page.id === activePage.id ? removeOutline(page, selectedBlock) : page));
+    if (!selectedBlock || isCropLocked(activePage.id) || dragRef.current) return;
+    commitPage(activePage.id, (page) => removeOutline(page, selectedBlock));
     clearBlockSelection();
     setHoverBlockId(null);
     setInlineEditNoteId(null);
@@ -2240,19 +1710,17 @@ export default function WorkspaceView({
 
   const resetBlockMovement = (blockId: string) => {
     if (isCropLocked(activePage.id)) return;
-    commitPages((prev) => prev.map((page) => {
-      if (page.id !== activePage.id) return page;
+    commitPage(activePage.id, (page) => {
       const block = page.blocks.find((item) => item.id === blockId);
-      return block ? moveBlock(page, block, block.source, page.annotations) : page;
-    }));
+      return block ? moveBlock(page, block, block.source) : page;
+    });
     onToast(t("workspace.componentPositionReset"));
   };
 
   const resetAllExplodeBlocks = () => {
     if (isCropLocked(activePage.id)) return;
-    commitPages((prev) => prev.map((page) => page.id !== activePage.id ? page :
-      page.blocks.filter(isBlockTransformed).reduce((current, block) =>
-        moveBlock(current, block, block.source, current.annotations), page)));
+    commitPage(activePage.id, (page) => page.blocks.filter(isBlockTransformed).reduce((current, block) =>
+      moveBlock(current, block, block.source), page));
     onToast(t("workspace.allComponentsOnThisPageReset"));
   };
 
@@ -2265,8 +1733,8 @@ export default function WorkspaceView({
     }
     if (inlineEditNoteId === note.id) setInlineEditNoteId(null);
     if (hoveredNoteId === note.id) setHoveredNoteId(null);
-    commitPages((prev) => prev.map((page) => {
-      if (page.id !== activePage.id) return page;
+    commitPage(activePage.id, (page) => {
+      if (!page.annotations.includes(note)) return page;
       if (note.embeddedImageId) return withEmbeddedImages(page,
         (page.embeddedImages ?? []).filter((image) => image.id !== note.embeddedImageId));
       const remaining = page.annotations.filter((item) => item !== note);
@@ -2274,36 +1742,42 @@ export default function WorkspaceView({
       const next = { ...page, annotations };
       const block = page.blocks.find((item) => item.id === note.blockId);
       if (block && !annotations.some((item) => item.blockId === block.id))
-        return moveBlock(next, block, block.source, page.annotations);
+        return moveBlock(next, block, block.source);
       return next;
-    }));
+    });
   };
 
   const updateNoteText = (note: AnnotationItem, val: string) => {
     const index = activePage.annotations.indexOf(note);
-    if (index < 0) return;
-    onUpdatePages((prev) => prev.map((page) => {
-      if (page.id !== activePage.id || page.annotations[index]?.id !== note.id) return page;
+    if (index < 0 || restoringActivePage || note.text === val) return;
+    if (noteEditRef.current?.id !== note.id || noteEditRef.current.index !== index)
+      noteEditRef.current = { id: note.id, index };
+    commitPage(activePage.id, (page) => {
+      if (page.annotations[index]?.id !== note.id) return page;
       const annotations = page.annotations.slice();
       annotations[index] = { ...annotations[index], text: val };
       return { ...page, annotations };
-    }));
+    }, noteEditRef.current);
   };
 
   const closeNoteEditor = (note: AnnotationItem, cancel = false) => {
-    if (newEmptyRegion.current === note.id) {
-      newEmptyRegion.current = null;
-      if (cancel && !note.text.trim()) deleteNote(note);
-    }
+    const edit = noteEditRef.current;
+    noteEditRef.current = null;
+    const cancelDraft = newEmptyRegion.current === note.id && cancel && !note.text.trim();
+    if (newEmptyRegion.current === note.id) newEmptyRegion.current = null;
+    const step = edit?.step;
+    if (edit?.id === note.id && step && step === history.undo.at(-1) &&
+        (cancelDraft ? !step.page.annotations[edit.index] : step.page.annotations[edit.index]?.text === note.text)) {
+      updatePagesRef.current((pages) => restoreCanvasStep(history, pages, true, step, edit));
+    } else if (cancelDraft) deleteNote(note);
     setInlineEditNoteId(null);
     setEditingNoteId(null);
     setEditingNoteIndex(null);
   };
 
   const addGlobalGroupNote = () => {
-    const id = `g-${Date.now()}`;
-    const nextNum = groupNotes.reduce((m, g) => Math.max(m, g.number), 0) + 1;
-    onUpdateGroupNotes((prev) => [...prev, { id, number: nextNum, text: '' }]);
+    const id = unusedNoteId(groupNotes, `g-${Date.now()}`);
+    onUpdateGroupNotes((prev) => [...prev, { id, number: nextNoteNumber(prev), text: '' }]);
     setInspectorTab('group');
     setEditingNoteIndex(null);
     setEditingNoteId(id);
@@ -2324,7 +1798,7 @@ export default function WorkspaceView({
       onToast(t("workspace.explodedViewEnabled"));
       return;
     }
-    finishExplodeDrag();
+    if (dragRef.current?.kind === 'block') finishDrag(true);
     if (drawSessionRef.current?.mode === 'cut') cancelBoxDraw();
     explodeActiveRef.current = false;
     setExplodeActive(false);
@@ -2333,92 +1807,19 @@ export default function WorkspaceView({
     if (toolRef.current === 'explode') selectTool(toolBeforeExplodeRef.current);
   };
 
-  const buildRenderedPngForActivePage = async (includeAnnotations = !hideAnnotations): Promise<{ dataUrl: string; pngBase64: string } | null> => {
-    if (!activePage) return null;
-    const bmp = sourceBitmapRef.current ?? (await loadBitmapForPage(activePage, artboardMediaRef.current));
-    if (!bmp) return null;
-    return composePageToPng(activePage, bmp, includeAnnotations).catch(() => null);
-  };
-
-  const handleCopyAnnotatedImage = async (includeNotesPanel = false) => {
-    if (includeNotesPanel && isDesktopWebView()) {
-      try {
-        const { pages: [page] } = await attachRedactedPagesToPayload([activePage], [], t, artboardMediaRef.current);
-        await desktopRpc('clipboard.copyImage', { page });
-        onToast(t("workspace.annotatedImageCopied"));
-      } catch (err) {
-        onToast(err instanceof Error ? err.message : t("workspace.couldNotCopyTheImage"));
-      }
+  const handleImageOutput = async (kind: ImageOutput) => {
+    if (isCropLocked(currentPage.id)) {
+      onToast(t('workspace.thisImageIsStillLoadingTryAgain'));
       return;
     }
-    const rendered = await buildRenderedPngForActivePage(includeNotesPanel || !hideAnnotations);
-    if (!rendered || !rendered.pngBase64) {
-      onToast(t("workspace.thisCanvasImageCouldnTBeEncoded"));
-      return;
-    }
-    if (isDesktopWebView()) {
-      try {
-        await desktopRpc('clipboard.copyImage', { pngBase64: rendered.pngBase64 });
-        onToast(t("workspace.annotatedImageCopied"));
-      } catch (err) {
-        onToast(err instanceof Error ? err.message : t("workspace.couldNotCopyTheImage"));
-      }
-      return;
-    }
-    try {
-      const res = await fetch(rendered.dataUrl);
-      const blob = await res.blob();
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-      onToast(t("workspace.compositedImageCopiedToTheClipboard"));
-    } catch {
-      const a = document.createElement('a');
-      a.href = rendered.dataUrl;
-      a.download = `${activePage.name || 'edithere'}-annotated.png`;
-      a.click();
-      onToast(t("workspace.compositedPngDownloaded"));
-    }
-  };
-
-  const handleSaveAnnotatedImage = async () => {
-    const rendered = await buildRenderedPngForActivePage();
-    if (!rendered || !rendered.pngBase64) {
-      onToast(t("workspace.noImageToSave"));
-      return;
-    }
-    const defaultName = `${activePage.name || 'edithere'}-annotated.png`;
-    if (isDesktopWebView()) {
-      try {
-        const res = await desktopRpc<{ saved?: boolean }>(
-          'file.saveImage',
-          { defaultName, pngBase64: rendered.pngBase64 },
-          0
-        );
-        if (res.saved) onToast(t("workspace.annotatedPngSaved"));
-      } catch (err) {
-        onToast(err instanceof Error ? err.message : t("workspace.couldNotSaveTheImage"));
-      }
-      return;
-    }
-    const a = document.createElement('a');
-    a.href = rendered.dataUrl;
-    a.download = defaultName;
-    a.click();
-    onToast(t("workspace.compositedPngExported"));
-  };
-
-  const handlePinCurrentPage = async () => {
-    if (!isDesktopWebView()) {
-      onToast(t("workspace.pinningImagesIsAvailableInTheWindows"));
-      return;
-    }
-    try {
-      const rendered = await buildRenderedPngForActivePage();
-      if (!rendered?.pngBase64) throw new Error(t("workspace.thisCanvasImageCouldnTBeEncoded"));
-      await desktopRpc('pin.page', { pageId: activePage.id, pngBase64: rendered.pngBase64 });
-      onToast(t("workspace.imagePinnedInAFloatingWindow"));
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : t("workspace.couldNotPinThisPage"));
-    }
+    const generation = getWorkspaceGeneration();
+    const isCurrent = () => mountedRef.current && generation === getWorkspaceGeneration() &&
+      !isCropLocked(currentPage.id) && samePageContent(currentPage, currentPageRef.current);
+    const message = await outputImage(kind, {
+      page: currentPage, generation, bitmap: sourceBitmapRef.current, media: artboardMediaRef.current,
+      hideAnnotations, isCurrent,
+    }, t);
+    if (message && isCurrent()) onToast(message);
   };
 
   const handleSaveProject = async () => {
@@ -2489,11 +1890,8 @@ export default function WorkspaceView({
       return;
     }
     try {
-      const redactedPayload = await attachRedactedPagesToPayload(pages, groupNotes, t, artboardMediaRef.current);
-      const res = await desktopRpc<{ files?: number }>(
-        'clipboard.copyFeedbackBundle',
-        { payload: redactedPayload }
-      );
+      const payload = await prepareWorkspaceSnapshot(artboardMediaRef.current);
+      const res = await desktopRpc<{ files?: number }>('clipboard.copyFeedbackBundle', { payload });
       onToast(t("workspace.copiedJsonImageItems", { count: res.files ?? 2 }));
     } catch (err) {
       if (handleValidation(err)) return;
@@ -2533,7 +1931,7 @@ export default function WorkspaceView({
   };
 
   const exportActions = {
-    annotated: { label: t("preview.copyAnnotatedImage"), Icon: CopyImageIcon, run: () => void handleCopyAnnotatedImage(true) },
+    annotated: { label: t("preview.copyAnnotatedImage"), Icon: CopyImageIcon, run: () => void handleImageOutput('copyWithNotes') },
     original: { label: t("workspace.copyJsonImage"), Icon: CopyBundleIcon, run: () => void handleCopyFeedbackBundle() },
     text: { label: t("workspace.copyJsonText"), Icon: CopyTextIcon, run: () => void copyJson() },
     project: { label: t("preview.saveProject"), Icon: SaveProjectIcon, run: () => void handleSaveProject() },
@@ -2590,15 +1988,33 @@ export default function WorkspaceView({
     </>;
   };
 
+  const changeMosaicStyle = (style: MosaicRegion['style']) => {
+    setMosaicStyle(style);
+    if (!selectedMosaicId || isCropLocked(activePage.id)) return;
+    commitPage(activePage.id, (page) => {
+      if (!page.mosaics?.some((m) => m.id === selectedMosaicId && m.style !== style)) return page;
+      return { ...page, mosaics: page.mosaics.map((m) => m.id === selectedMosaicId ? { ...m, style } : m) };
+    });
+  };
+
+  const deleteSelectedMosaic = () => {
+    if (!selectedMosaicId || isCropLocked(activePage.id)) return;
+    commitPage(activePage.id, (page) => {
+      if (!page.mosaics?.some((m) => m.id === selectedMosaicId)) return page;
+      return { ...page, mosaics: page.mosaics.filter((m) => m.id !== selectedMosaicId) };
+    });
+    setSelectedMosaicId(null);
+  };
+
   const shortcutActions: Record<(typeof WORKSPACE_SHORTCUT_IDS)[number], () => void> = {
     open: onOpenFiles,
     paste: onPasteImage,
     save: () => void handleSaveProject(),
     export: () => setJsonOpen(true),
-    copy: () => void handleCopyAnnotatedImage(),
+    copy: () => void handleImageOutput('copy'),
     copyJson: () => void handleCopyFeedbackBundle(),
-    saveImage: () => void handleSaveAnnotatedImage(),
-    pinImage: () => void handlePinCurrentPage(),
+    saveImage: () => void handleImageOutput('save'),
+    pinImage: () => void handleImageOutput('pin'),
     hideAnnotations: () => setHideAnnotations((hidden) => !hidden),
     addGlobalNote: addGlobalGroupNote,
     undo: handleUndo,
@@ -2607,24 +2023,18 @@ export default function WorkspaceView({
     delete: () => {
       if (selectedBlock) return dismissSelectedBlock();
       if (selectedMosaicId) {
-        if (isCropLocked(activePage.id)) return;
-        commitPages((prev) => prev.map((page) => page.id === activePage.id
-          ? { ...page, mosaics: (page.mosaics ?? []).filter((mosaic) => mosaic.id !== selectedMosaicId) }
-          : page));
-        setSelectedMosaicId(null);
+        deleteSelectedMosaic();
         return;
       }
       const note = activePage.annotations.find((item) => item.id === selectedNoteId);
       if (note) deleteNote(note);
     },
     close: () => {
-      if (cancelEmbeddedDrag()) return;
+      if (cancelCardDrag() || cancelEmbeddedDrag() || finishDrag(false) || cancelBoxDraw() || cancelBrushStroke()) return;
       if (selectedImage && !inlineEditNoteId && !editingNoteId) {
         setSelectedEmbed(null);
         return;
       }
-      if (cancelAnnotationDrag() || cancelExplodeDrag() ||
-          cancelBoxDraw() || cancelBrushStroke() || endPanDrag(undefined, true)) return;
       if (jsonOpen) {
         setJsonOpen(false);
       } else if (inlineEditNoteId || hoveredNoteId || editingNoteId) {
@@ -2715,13 +2125,11 @@ export default function WorkspaceView({
       if (event.code === 'Space') setSpacePressed(false);
     };
     const onBlur = () => {
-      cancelAnnotationDrag();
+      cancelCardDrag();
+      finishDrag(false);
       cancelEmbeddedDrag();
-      finishExplodeDrag();
       cancelBoxDraw();
       cancelBrushStroke();
-      endPanDrag();
-      endCropDrag();
       setSpacePressed(false);
     };
     window.addEventListener('keydown', onKeyDown, true);
@@ -2745,11 +2153,11 @@ export default function WorkspaceView({
 
   const parentControls = (note: AnnotationItem) => {
     if (!note.parent || note.parent.confirmed) return null;
-    const update = (keep: boolean) => commitPages((previous) => previous.map((page) => page.id !== activePage.id
-      ? page
-      : { ...page, annotations: page.annotations.map((item) => item.id === note.id
+    const update = (keep: boolean) => commitPage(activePage.id, (page) => ({
+      ...page, annotations: page.annotations.map((item) => item === note
         ? { ...item, parent: keep && note.parent ? { ...note.parent, confirmed: true } : null }
-        : item) }));
+        : item),
+    }));
     return <div className="note-parent-choice">
       <span>{t("workspace.confirmParentNote")}</span>
       <button className="button secondary sm" onMouseDown={(e) => e.preventDefault()} onClick={() => update(true)}>{t("workspace.keepChildNote")}</button>
@@ -2759,7 +2167,8 @@ export default function WorkspaceView({
 
   const notePlaceholder = (note: AnnotationItem) =>
     t(note.embeddedImageId ? 'workspace.embeddedImageNotePlaceholder' :
-      note.movement ? 'workspace.clickToAddANoteAPosition' : 'validation.requiredText');
+      note.movement ? 'workspace.clickToAddANoteAPosition' :
+      note.movementCard ? 'workspace.clickToEnterFeedback' : 'validation.requiredText');
   const localIssues = useMemo(
     () => collectPreviewIssues([activePage], groupNotes, false),
     [activePage.annotations, activePage.embeddedImages, activePage.id, activePage.width, activePage.height, groupNotes],
@@ -2846,6 +2255,7 @@ export default function WorkspaceView({
             style={{ minHeight: 58 }}
             placeholder={notePlaceholder(note)}
             value={note.text}
+            readOnly={restoringActivePage}
             onChange={(e) => updateNoteText(note, e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
@@ -3018,7 +2428,7 @@ export default function WorkspaceView({
                 onPointerMove={handleArtboardPointerMove}
                 onPointerUp={handleArtboardPointerUp}
                 onPointerCancel={handleArtboardPointerInterrupted}
-                 onLostPointerCapture={handleArtboardPointerInterrupted}
+                onLostPointerCapture={handleArtboardPointerInterrupted}
                 onPointerLeave={() => {
                   smartLevelRef.current = 0;
                   setHoverBlockId(null);
@@ -3134,7 +2544,7 @@ export default function WorkspaceView({
                             onPointerLeave={() =>
                               setHoverBlockId((cur) => (cur === block.id ? null : cur))
                             }
-                            onPointerDown={(e) => startExplodeSession(e, block, 'move')}
+                            onPointerDown={(e) => startExplodeSession(e, block)}
                             onDoubleClick={(e) => {
                               e.stopPropagation();
                               if (transformed && explodeInteractive) resetBlockMovement(block.id);
@@ -3147,7 +2557,7 @@ export default function WorkspaceView({
                                   className={`explode-handle handle-${h.id}`}
                                   style={{ cursor: h.cursor, transform: `translate(-50%, -50%) scale(${handleScale})`,
                                     ...(h.id === 'nw' && offset ? { left: offset, top: offset } : {}) }}
-                                  onPointerDown={(e) => startExplodeSession(e, block, 'resize', h.id)}
+                                  onPointerDown={(e) => startExplodeSession(e, block, h.id)}
                                 />
                               ))}
                           </div>
@@ -3250,9 +2660,7 @@ export default function WorkspaceView({
                       </div>
                     );
                   }
-                  const preview = annotationResizePreview?.pageId === activePage.id && annotationResizePreview.noteId === note.id
-                    ? annotationResizePreview.rect : undefined;
-                  const rect = note.kind === 'region' ? resolveAnnotationRect(note, activePage.blocks, preview) : undefined;
+                  const rect = note.kind === 'region' ? resolveAnnotationRect(note, activePage.blocks) : undefined;
                   const point = note.kind === 'point' ? note.point : undefined;
                   if (!rect && !point) return null;
 
@@ -3277,7 +2685,7 @@ export default function WorkspaceView({
                           className={`box-annotation-rect ${invalid} ${note.parent && !note.parent.confirmed ? 'pending-parent' : ''} ${selected ? 'selected' : ''} ${canResize ? 'draggable' : ''} ${showHandles ? 'resizable' : ''}`}
                           data-note-id={note.id}
                           style={rectStyle(rect)}
-                          onPointerDown={(e) => startAnnotationDrag(e, note)}
+                          onPointerDown={(e) => startAnnotationDrag(e, note, index)}
                           onClick={(e) => {
                             e.stopPropagation();
                             selectNote(note, index);
@@ -3292,7 +2700,7 @@ export default function WorkspaceView({
                                   className={`explode-handle handle-${h.id}`}
                                   style={{ cursor: h.cursor, transform: `translate(-50%, -50%) scale(${handleScale})`,
                                     ...(h.id === 'nw' ? { left: nwOffset, top: nwOffset } : {}) }}
-                                  onPointerDown={(e) => startAnnotationDrag(e, note, h.id)}
+                                  onPointerDown={(e) => startAnnotationDrag(e, note, index, h.id)}
                                   onClick={(e) => e.stopPropagation()}
                                 />
                               ))}
@@ -3313,7 +2721,7 @@ export default function WorkspaceView({
                             if (!inspectorOpen && inlineEditNoteId !== note.id) scheduleHoverClose(note.id);
                           }}
                           onPointerDown={(e) => {
-                            if (point) startAnnotationDrag(e, note);
+                            if (point) startAnnotationDrag(e, note, index);
                             e.stopPropagation();
                           }}
                           onClick={(e) => {
@@ -3357,7 +2765,7 @@ export default function WorkspaceView({
                     <div
                       className="crop-window"
                       style={rectStyle(cropRect)}
-                      onPointerDown={(e) => startCropSession(e, 'move')}
+                      onPointerDown={(e) => startCropSession(e)}
                     >
                       <div className="crop-thirds-grid" />
                       <span className="crop-size-tag">
@@ -3368,7 +2776,7 @@ export default function WorkspaceView({
                           key={h.id}
                           className={`explode-handle handle-${h.id}`}
                           style={{ cursor: h.cursor }}
-                          onPointerDown={(e) => startCropSession(e, 'resize', h.id)}
+                          onPointerDown={(e) => startCropSession(e, h.id)}
                         />
                       ))}
                     </div>
@@ -3462,13 +2870,7 @@ export default function WorkspaceView({
                     disabled={cropLocked}
                     onClick={() => {
                       if (isCropLocked(activePage.id)) return;
-                      commitPages((prev) =>
-                        prev.map((p) =>
-                          p.id !== activePage.id
-                            ? p
-                            : { ...p, brushStrokes: (p.brushStrokes ?? []).slice(0, -1) }
-                        )
-                      );
+                      commitPage(activePage.id, (page) => ({ ...page, brushStrokes: page.brushStrokes?.slice(0, -1) }));
                     }}
                   >{t("workspace.undoLastStroke")}</button>
                   <button
@@ -3476,9 +2878,7 @@ export default function WorkspaceView({
                     disabled={cropLocked}
                     onClick={() => {
                       if (isCropLocked(activePage.id)) return;
-                      commitPages((prev) =>
-                        prev.map((p) => (p.id !== activePage.id ? p : { ...p, brushStrokes: [] }))
-                      );
+                      commitPage(activePage.id, (page) => ({ ...page, brushStrokes: [] }));
                       onToast(t("workspace.brushStrokesClearedFromThisPage"));
                     }}
                   >{t("workspace.clear")}</button>
@@ -3500,44 +2900,12 @@ export default function WorkspaceView({
                 <button
                   className={mosaicStyle === 'pixelate' ? 'selected' : ''}
                   disabled={cropLocked && selectedMosaicId !== null}
-                  onClick={() => {
-                    setMosaicStyle('pixelate');
-                    if (selectedMosaicId && !isCropLocked(activePage.id)) {
-                      commitPages((prev) =>
-                        prev.map((p) =>
-                          p.id !== activePage.id
-                            ? p
-                            : {
-                                ...p,
-                                mosaics: (p.mosaics ?? []).map((m) =>
-                                  m.id === selectedMosaicId ? { ...m, style: 'pixelate' } : m
-                                ),
-                              }
-                        )
-                      );
-                    }
-                  }}
+                  onClick={() => changeMosaicStyle('pixelate')}
                 >{t("workspace.pixelate")}</button>
                 <button
                   className={mosaicStyle === 'blur' ? 'selected' : ''}
                   disabled={cropLocked && selectedMosaicId !== null}
-                  onClick={() => {
-                    setMosaicStyle('blur');
-                    if (selectedMosaicId && !isCropLocked(activePage.id)) {
-                      commitPages((prev) =>
-                        prev.map((p) =>
-                          p.id !== activePage.id
-                            ? p
-                            : {
-                                ...p,
-                                mosaics: (p.mosaics ?? []).map((m) =>
-                                  m.id === selectedMosaicId ? { ...m, style: 'blur' } : m
-                                ),
-                              }
-                        )
-                      );
-                    }
-                  }}
+                  onClick={() => changeMosaicStyle('blur')}
                 >{t("workspace.gaussianBlur")}</button>
               </div>
               <span className="dock-subbar-sep" />
@@ -3560,21 +2928,8 @@ export default function WorkspaceView({
                   {selectedMosaicId && (
                     <button
                       className="button ghost sm"
-                     disabled={cropLocked}
-                      onClick={() => {
-                        if (isCropLocked(activePage.id)) return;
-                        commitPages((prev) =>
-                          prev.map((p) =>
-                            p.id !== activePage.id
-                              ? p
-                              : {
-                                  ...p,
-                                  mosaics: (p.mosaics ?? []).filter((m) => m.id !== selectedMosaicId),
-                                }
-                          )
-                        );
-                        setSelectedMosaicId(null);
-                      }}
+                      disabled={cropLocked}
+                      onClick={deleteSelectedMosaic}
                     >{t("workspace.deleteSelected")}</button>
                   )}
                   <button
@@ -3582,9 +2937,7 @@ export default function WorkspaceView({
                     disabled={cropLocked}
                     onClick={() => {
                       if (isCropLocked(activePage.id)) return;
-                      commitPages((prev) =>
-                        prev.map((p) => (p.id !== activePage.id ? p : { ...p, mosaics: [] }))
-                      );
+                      commitPage(activePage.id, (page) => ({ ...page, mosaics: [] }));
                       setSelectedMosaicId(null);
                       onToast(t("workspace.mosaicRegionsClearedFromThisPage"));
                     }}
@@ -3829,7 +3182,7 @@ export default function WorkspaceView({
             {/* Group 3: Export, Share & Direct CTAs */}
             <button
               className="dock-tool icon-only"
-              onClick={() => void handleSaveAnnotatedImage()}
+              onClick={() => void handleImageOutput('save')}
               aria-label={t("workspace.saveImage")}
               {...tipProps(shortcutLabel(t("workspace.saveImagePng"), 'saveImage'))}
             >
@@ -3837,7 +3190,7 @@ export default function WorkspaceView({
             </button>
             <button
               className="dock-tool icon-only"
-              onClick={() => void handlePinCurrentPage()}
+              onClick={() => void handleImageOutput('pin')}
               aria-label={t("workspace.pinImage")}
               {...tipProps(shortcutLabel(t("workspace.pinImageInAFloatingWindow"), 'pinImage'))}
             >
@@ -3895,8 +3248,8 @@ export default function WorkspaceView({
                   className={`gallery-thumb-btn ${page.id === activePage.id ? 'active' : ''}`}
                   aria-pressed={page.id === activePage.id}
                   title={page.name}
-                  onClick={() => {
-                    if (suppressClickRef.current) {
+                  onClick={(event) => {
+                    if (suppressClickRef.current && event.detail !== 0) {
                       suppressClickRef.current = false;
                       return;
                     }
@@ -4117,6 +3470,7 @@ export default function WorkspaceView({
                         placeholder={notePlaceholder(note)}
                         aria-invalid={pageIssues.has(index)}
                         value={note.text}
+                        readOnly={restoringActivePage}
                         onChange={(e) => updateNoteText(note, e.target.value)}
                         onBlur={() => closeNoteEditor(note)}
                         onKeyDown={(e) => {

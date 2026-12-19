@@ -3,6 +3,7 @@
 #include "settings.h"
 #include "videoproject.h"
 #include "imageset.h"
+#include "editorhistory.h"
 #include <QKeySequence>
 #include <QMap>
 #include <QPointer>
@@ -30,7 +31,7 @@ class Editor final : public QWidget {
   public:
     explicit Editor(QWidget *parent = nullptr);
     void setDocument(Document document, const QString &projectPath = {});
-    void setAgentSession(bool active);
+    void setAgentSession(bool active, const QString &output = {}, const FeedbackExportOptions &options = {});
     bool hasUnsavedChanges();
     QByteArray agentFeedback(bool embed);
     FeedbackBundle agentFeedbackBundle(FeedbackExportOptions options);
@@ -162,8 +163,11 @@ class Editor final : public QWidget {
     void deleteNote(const QString &id, std::optional<QRectF> movementSource = {});
     void setMode(Canvas::Mode mode);
     void updateControls();
-    void clearVideo();
-    void clearImageSet();
+    bool projectDirty() const;
+    void clearDirtyFlags();
+    void resetWorkspace();
+    void clearProjectMedia();
+    void showDocument(Document document);
     void commitSetPage();
     void selectSetPage(int index);
     void updateSetPages();
@@ -177,7 +181,9 @@ class Editor final : public QWidget {
     void updateVideoFrames();
     void syncVideoGeometry();
     void detectCurrentFrame(int generation);
-    QByteArray feedbackBytes(bool embed, bool compress = false);
+    FeedbackExportOptions prepareFeedbackExport(FeedbackExportOptions options);
+    QString copyFeedbackText();
+    QString copyFeedbackFiles(const FeedbackBundle &bundle);
     void undo();
     void redo();
     void zoom(double value);
@@ -187,33 +193,31 @@ class Editor final : public QWidget {
     QString coords(const Note &note) const;
     GuideOverlay *guide_ = nullptr;
     QWidget *agentBanner_ = nullptr;
+    void requireManualSaveTarget(const QString &dest) const;
     bool agentSession_ = false;
+    QString agentOutput_;
+    FeedbackExportOptions agentExportOptions_;
     Document doc_;
     std::optional<ImageSet> imageSet_;
     int setPageIndex_ = -1;
-    bool switchingSetPage_ = false;
     QWidget *setBar_ = nullptr;
     QTabBar *setTabs_ = nullptr;
     QLabel *setTitle_ = nullptr;
 
     std::optional<VideoProject> video_;
     qint64 videoFrameUs_ = -1;
-    bool switchingVideoFrame_ = false;
     bool videoPreview_ = false;
     VideoPlayback *videoPlayback_ = nullptr;
     AppSettings preferences_;
     QPushButton *copyJsonTextOptions_ = nullptr;
     QPushButton *regionOcrToggle_ = nullptr;
-    struct Snapshot {
-        QVector<Note> notes;
-        std::optional<LayoutState> layout;
-    };
-    QVector<Snapshot> undoHistory_, redoHistory_;
+    EditorHistory history_;
     void remember();
-    void restore(Snapshot snapshot);
+    void restore(EditorHistory::Snapshot snapshot);
     void updateLayoutControls();
     void updateLayoutDismissButton();
     void setExplosionActive(bool enabled);
+    void commitLayoutChange();
     void setComponentEditing(bool enabled);
     void resetLayoutTools();
     void switchCanvas(QWidget *target);
@@ -224,15 +228,11 @@ class Editor final : public QWidget {
     QPushButton *dismissLayout_ = nullptr;
     QScrollArea *inspectorScroll_ = nullptr;
     QStackedWidget *detailsStack_;
-    std::optional<LayoutState> splitBaseline_;
     bool explosionActive_ = false;
     bool componentEditing_ = false;
     QMap<QString, QPointer<QWidget>> noteCards_;
     QMap<QString, QPointer<QPlainTextEdit>> noteEditors_;
-    QString editingId_, draftId_;
-    Snapshot editingBaseline_;
-    bool editingWasDirty_ = false, renderingNotes_ = false, finishingEdit_ = false;
-    bool editingTimestampUpdated_ = false;
+    bool renderingNotes_ = false;
     bool annotationsVisible_ = true;
     QMap<QString, QPushButton *> outputButtons_;
     ImageArea *imageScroll_;
@@ -263,10 +263,14 @@ class Editor final : public QWidget {
     Qt::WindowStates beforeFullscreenState_;
     QRect beforeFullscreenGeometry_;
     QPointF beforeFullscreenOrigin_;
+    int beforeFullscreenGeneration_ = -1;
+    double beforeFullscreenZoom_ = 1;
     bool viewportPanning_ = false;
     QPoint viewportPanPosition_;
     bool fitted_ = true;
     double zoomDeviceRatio_ = 1;
+    // Project dialogs survive page/frame changes, never a project replacement.
+    int projectGeneration_ = 0;
     int generation_ = 0;
     int recognitionGeneration_ = 0;
     OcrEngine *regionOcr_ = nullptr;

@@ -77,6 +77,8 @@ QString shortcutCaption(const QString &label, const QKeySequence &sequence);
 QVector<ToolbarActionDefinition> toolbarActionDefinitions();
 QVector<ToolbarActionDefinition> trayActionDefinitions();
 AppSettings defaultSettings();
+// Either the request or the user can independently opt out of sensitive fields.
+FeedbackExportOptions applyExportPreferences(FeedbackExportOptions options, const AppSettings &settings);
 bool recognizedTextExportEnabled(const QString &filePath = {});
 bool windowTitleExportEnabled(const QString &filePath = {});
 AppSettings loadSettings(const QString &filePath = {});

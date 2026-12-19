@@ -8,6 +8,7 @@
 #include <QSet>
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <set>
 #include <stdexcept>
 #include <tuple>
@@ -326,15 +327,15 @@ bool dismissLayoutGroup(LayoutState &state, QString id) {
     if (group == state.groups.cend() || group->origin == "canvas")
         return false;
     auto movements = layoutMovements(state);
-    const auto cut = std::find_if(movements.cbegin(), movements.cend(), [&](const LayoutMovement &item) {
+    const auto cut = std::find_if(movements.begin(), movements.end(), [&](const LayoutMovement &item) {
         return item.groupId == id;
     });
-    if (cut != movements.cend()) {
+    if (cut != movements.end()) {
         // A moved child was detached from its ancestors. Rejoin only its
         // nearest active parent, preserving independently moved descendants.
         QSet<QString> moved;
-        const LayoutMovement *parent = nullptr;
-        for (const auto &other : std::as_const(movements)) {
+        LayoutMovement *parent = nullptr;
+        for (auto &other : movements) {
             if (other.groupId.isEmpty() || sameRectangle(other.source, other.destination))
                 continue;
             moved.insert(other.groupId);
@@ -354,6 +355,25 @@ bool dismissLayoutGroup(LayoutState &state, QString id) {
             if (parent && other.id == parent->groupId)
                 layer = QSet<QString>(other.pieces.cbegin(), other.pieces.cend());
         }
+        if (parent && !restore.isEmpty()) {
+            // A parent first moved after a cut can have a trajectory for only the remaining frame.
+            std::optional<ChangeRegion> transform;
+            for (const auto &piece : std::as_const(state.pieces)) {
+                if (!layer.contains(piece.id))
+                    continue;
+                const ChangeRegion part{piece.source, piece.destination};
+                if (transform && !sameTransform(*transform, part)) {
+                    transform.reset();
+                    break;
+                }
+                transform = part;
+            }
+            if (transform) {
+                const auto frame = transformedRectangle(parent->source, transform->from, transform->to);
+                if (fits(frame, state.canvas) && !sameRectangle(frame, parent->destination))
+                    parent->destination = frame;
+            }
+        }
         QStringList returned;
         for (auto &piece : state.pieces) {
             if (!restore.contains(piece.id))
@@ -361,6 +381,15 @@ bool dismissLayoutGroup(LayoutState &state, QString id) {
             piece.destination = parent ? transformedRectangle(piece.source, parent->source, parent->destination)
                                        : piece.source;
             returned.append(piece.id);
+        }
+        if (!layer.isEmpty() && !returned.isEmpty()) {
+            // Return pixels to the parent's paint order so layers above it stay visible.
+            auto &pieces = state.pieces;
+            const auto returnedStart = std::stable_partition(pieces.begin(), pieces.end(),
+                [&](const LayoutPiece &piece) { return !restore.contains(piece.id); });
+            const auto lastParent = std::find_if(std::make_reverse_iterator(returnedStart), pieces.rend(),
+                [&](const LayoutPiece &piece) { return layer.contains(piece.id); });
+            std::rotate(lastParent.base(), returnedStart, pieces.end());
         }
         for (auto &other : state.groups) {
             if (other.origin == "canvas" || !other.originalBounds.contains(cut->source) ||

@@ -91,7 +91,12 @@ PreparedOcrImage prepareForOcr(const QImage &image, int maxDimension);
 // line of text on a boundary is still read in full by one of them. The bands are
 // in order from the top and together cover the whole image. When the image fits,
 // a single band covering all of it is returned.
-QVector<QRect> ocrBands(const QSize &size, int maxDimension, int overlap = 24);
+QVector<QRect> ocrBands(const QSize &size, int maxDimension, int overlap = 96);
+
+// Merge consecutive bands in full-image coordinates. The same line may be
+// recognised twice at a seam, including one version clipped by the cut.
+void mergeOcrBand(QVector<OcrLine> &result, const QVector<OcrLine> &lines,
+                  const QRect &overlap, const QSize &size);
 
 // Moves a box reported for one band onto the whole image and turns it into
 // fractions of the image size.
@@ -164,12 +169,12 @@ class OcrEngine final : public QObject {
     // Starts the recogniser for the next band, or finishes when there is none left.
     void startNextBand();
     // Folds one band of results into the running total and moves on.
-    void collectBand(const QString &payload, const QString &diagnostic);
+    void collectBand(const QString &payload);
+    void acceptBand(const QVector<OcrLine> &lines);
     void reportFailure(int exitCode, bool timedOut, const QString &diagnostic);
     OcrCallback callback_;
     PreparedOcrImage prepared_;
     QVector<QRect> bands_;
-    QVector<QString> bandPaths_;
     QVector<OcrLine> lines_;
     QString preferred_, language_;
     OcrLanguageMode request_ = OcrLanguageMode::System;

@@ -13,6 +13,7 @@ class SkillSyncTests : public QObject {
     Q_OBJECT
   private slots:
     void semverComparison();
+    void buildAndInstalledMcpPathsMatchSkillSync();
     void inspectAllSixStatesAndPreventDowngrade();
     void syncUpdatesLegacyOutdatedAndPathStaleAtomically();
     void expandedCatalogFallbackRootsAndVariantsSafe();
@@ -27,6 +28,37 @@ bool writeFile(const QString &path, const QByteArray &content) {
     return f.write(content) == content.size();
 }
 } // namespace
+
+void SkillSyncTests::buildAndInstalledMcpPathsMatchSkillSync() {
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const auto bin = tmp.filePath("bin");
+    const auto build = bin + "/edithere-runtime";
+    const QString entry = "/cli/unified-mcp.mjs";
+    const auto verify = [&](const QString &expected) {
+        const auto resolved = resolveBundledMcpPath(bin);
+        QCOMPARE(resolved, QFileInfo(expected).canonicalFilePath());
+        QCOMPARE(inspectHostSkills(tmp.filePath("home"), {}, bin).unifiedMcpPath, resolved);
+        const auto config = QJsonDocument::fromJson(unifiedMcpSnippet(resolved).toUtf8()).object();
+        const auto server = config["mcpServers"].toObject()["edithere"].toObject();
+        QVERIFY(!server["command"].toString().isEmpty());
+        QCOMPARE(server["args"].toArray(), QJsonArray{resolved});
+    };
+    QVERIFY(writeFile(build + entry, "// unrelated directory"));
+    QVERIFY(resolveBundledMcpPath(bin).isEmpty());
+    QVERIFY(unifiedMcpSnippet(resolveBundledMcpPath(bin)).isEmpty());
+    QVERIFY(writeFile(build + "/.edithere-build", {}));
+    verify(build + entry);
+#if defined(Q_OS_LINUX)
+    const auto installed = tmp.filePath("share/edithere") + entry;
+#elif defined(Q_OS_MACOS)
+    const auto installed = tmp.filePath("Resources") + entry;
+#else
+    const auto installed = bin + entry;
+#endif
+    QVERIFY(writeFile(installed, "// installed"));
+    verify(installed);
+}
 
 void SkillSyncTests::semverComparison() {
     QCOMPARE(compareSkillSemver("1.0.0", "1.0.0"), 0);

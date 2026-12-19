@@ -17,7 +17,7 @@ import { SceneArtwork } from '../components/DemoScenes';
 import { generateAnalysisText } from '../bridge/mockBridge';
 import type { GalleryPage, GroupNote, ProviderConfig } from '../bridge/types';
 import {
-  attachRedactedPagesToPayload,
+  type PrepareWorkspaceSnapshot,
   composePageToPng,
   loadBitmapForPage,
 } from '../utils/canvasCompose';
@@ -26,6 +26,7 @@ import { isBlockTransformed } from '../utils/workspaceGeometry';
 import type { ValidationErrorHandler } from '../utils/annotationValidation';
 
 interface AnalysisViewProps {
+  prepareWorkspaceSnapshot: PrepareWorkspaceSnapshot;
   captureValidationContext: () => ValidationErrorHandler;
   checkPreviewValidation: () => boolean;
   pages: GalleryPage[];
@@ -69,7 +70,11 @@ function AnalysisPreview({ page }: { page: GalleryPage }) {
   return <img src={preview.url} alt={page.name} />;
 }
 
+// Keep cancellation scoped to the operation that this view started, even after remount.
+let nextAnalysisRun = 0;
+
 export default function AnalysisView({
+  prepareWorkspaceSnapshot,
   pages,
   groupNotes,
   provider,
@@ -119,12 +124,12 @@ export default function AnalysisView({
   const [sourceTab, setSourceTab] = useState<'image' | 'notes'>('image');
   const selectedPage = pages.find((p) => p.id === selectedPageId) ?? pages[0];
   const totalNotes = pages.reduce((sum, p) => sum + p.annotations.length, 0) + groupNotes.length;
-  const activeRun = useRef<{ sent: boolean } | null>(null);
+  const activeRun = useRef<{ id: number; sent: boolean } | null>(null);
 
   const stopAnalysis = () => {
     const run = activeRun.current;
     activeRun.current = null;
-    if (run?.sent) void desktopRpc('ai.cancel').catch(() => {});
+    if (run?.sent) void desktopRpc('ai.cancel', { runId: run.id }).catch(() => {});
   };
   useEffect(() => stopAnalysis, []);
 
@@ -149,16 +154,16 @@ export default function AnalysisView({
     }
 
     const handleValidation = captureValidationContext();
-    const run = { sent: false };
+    const run = { id: ++nextAnalysisRun, sent: false };
     activeRun.current = run;
     setBusy(true);
     try {
-      const payload = await attachRedactedPagesToPayload(pages, groupNotes, t);
+      const payload = await prepareWorkspaceSnapshot();
       // Stopping while rendering a large page must also prevent the request from being sent.
       if (activeRun.current !== run) return;
       run.sent = true;
       const res = await desktopRpc<{ text?: string; inputTokens?: number; outputTokens?: number }>(
-        'ai.analyze', { providerId: provider.id, extraInstructions, payload }, 180000
+        'ai.analyze', { runId: run.id, providerId: provider.id, extraInstructions, payload }, 180000
       );
       if (activeRun.current !== run) return;
       if (res?.text) setOutput(res.text);

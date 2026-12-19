@@ -60,8 +60,10 @@ test('review snapshots, drafts and receipts survive restart and only annotated i
   const created=sessions.create({...snapshot,output});let session=sessions.byId(created.sessionId);
   assert.deepEqual(sessions.browser(session.token).pages.map(page=>page.id),['home','settings']);
   const project=bundledProject(manifest);project.pages[1].notes=[{id:'n1',source:null,text:'Improve the settings title'}];project.groupNotes=[{id:'g1',text:'Use consistent spacing'}];
-  sessions.saveDraft(session.token,project);
+  assert.throws(()=>sessions.saveDraft(session.token,{...project,activeId:'missing'}),/active set page/);
+  sessions.saveDraft(session.token,{...project,activeId:'settings'});
   const restarted=new AgentSessions({directory,credentials:false});session=restarted.byId(session.id);
+  assert.equal(hydratedDraft(session).activeId,'settings');
   assert.equal(session.draft.pages[0].image,undefined);assert.equal(hydratedDraft(session).pages[1].image,PNG);
   fs.appendFileSync(image,'new-page-content');
   assert.equal(session.pages[0].image,PNG,'an active review keeps the reviewed bytes');

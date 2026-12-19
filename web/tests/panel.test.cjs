@@ -65,6 +65,8 @@ async function main() {
         assert.equal(await page.locator('#inspect-count').textContent(), '1');
         assert.equal(await page.locator('.note-card p').textContent(), '123');
         await fitSettled(page); const measured = await metrics(page);
+        for (const bar of [measured.view, measured.tools])
+          assert(Math.abs(bar.x + bar.width / 2 - width / 2) < 1, 'both toolbars share the window center');
         assert(measured.panel.height <= 100, 'one short note should hug its content: ' + JSON.stringify(measured));
         assert(measured.stage.width >= width * .63, 'the image should keep most of the narrow panel width: ' + JSON.stringify(measured));
         assert(Math.abs(measured.stage.x + measured.stage.width / 2 - width / 2) < 1, 'portrait and square images must stay centered');
@@ -153,6 +155,18 @@ async function main() {
     await page.locator('#explode').click(); assert.equal(await page.locator('#explode').getAttribute('aria-pressed'), 'false'); assert(await page.locator('[data-mode="cut"]').isHidden()); assert.equal(await page.locator('.explosion-preview').count(), 0);
     assert.deepEqual(await feedback(page), unchanged); assert.equal(await page.locator('#canvas').evaluate(canvas => canvas.toDataURL()), pixels, 'opening/closing must not alter image pixels');
     await page.locator('#explode').click(); await page.locator('.explosion-preview').waitFor({ state: 'hidden' });
+    for (const width of [320, 375, 420, 560]) {
+      await page.setViewportSize({ width, height: 720 });
+      await fitSettled(page);
+      const { tools, utility } = await metrics(page);
+      assert(Math.abs(tools.x + tools.width / 2 - width / 2) < 1 && tools.x >= utility.right,
+        'the expanded toolbar stays centered and clear of More');
+      const blocked = await page.locator('.tools button:visible').evaluateAll(buttons => buttons.filter(button => {
+        const r = button.getBoundingClientRect();
+        return !button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      }).map(button => button.id || button.dataset.mode));
+      assert.deepEqual(blocked, [], 'every expanded editing action is reachable');
+    }
     await page.locator('[data-mode="cut"]').click(); const a = await at(page, 245, 170), b = await at(page, 490, 320);
     await page.mouse.move(a.x, a.y); await page.mouse.down(); await page.mouse.move(b.x, b.y, { steps: 6 }); await page.mouse.up();
     const from = await at(page, 365, 240), to = await at(page, 405, 270); await page.mouse.move(from.x, from.y); await page.mouse.down(); await page.mouse.move(to.x, to.y, { steps: 6 }); await page.mouse.up();

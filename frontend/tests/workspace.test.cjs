@@ -10,19 +10,262 @@ const { chromium } = require(process.env.EDITHERE_PLAYWRIGHT_MODULE || 'playwrig
 const dist = path.resolve(__dirname, '../dist');
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
 
-test('rectangle mapping stays finite for an empty source dimension', () => {
+function loadWorkspaceModule(name) {
   const result = buildSync({
-    entryPoints: [path.resolve(__dirname, '../src/utils/workspaceGeometry.ts')],
+    entryPoints: [path.resolve(__dirname, '../src/utils/' + name + '.ts')],
     bundle: true, write: false, platform: 'node', format: 'cjs',
   });
   const sandbox = { exports: {} };
   new Function('exports', 'module', result.outputFiles[0].text)(sandbox.exports, sandbox);
-  const { mapRectBetween } = sandbox.exports;
+  return sandbox.exports;
+}
+
+test('canvas history keeps page metadata, late detections and the restored bitmap across ordinary undo', () => {
+  const { editCanvasPage, recordCanvasStep, restoreCanvasStep, retainCanvasHistory } = loadWorkspaceModule('canvasHistory');
+  const history = { undo: [], redo: [] };
+  const original = { id: 'one', imageUrl: 'host://image/one', width: 200, blocks: [], annotations: [] };
+  const second = { ...original, id: 'two' };
+  const edited = editCanvasPage(history, [original, second], 'one', page => ({ ...page, annotations: [{ text: 'A' }] }));
+  const late = { ...edited[0], blocksDetected: true, blocks: [{ id: 'late' }], imageUrl: 'data:image/png;base64,full' };
+  recordCanvasStep(history, late, true);
+  const cropped = { ...late, name: 'Renamed', favorite: true, imageUrl: 'data:image/png;base64,crop', width: 140, blocks: [] };
+  const restored = restoreCanvasStep(history, [second, cropped], true, history.undo.at(-1));
+  assert.equal(restored[1].name, 'Renamed');
+  assert.equal(restored[1].favorite, true);
+  assert.equal(restored[1].width, original.width);
+  assert.equal(restored[1].annotations, late.annotations);
+  const undone = restoreCanvasStep(history, restored, true, history.undo.at(-1));
+  assert.equal(undone[0], second);
+  assert.equal(undone[1].imageUrl, late.imageUrl);
+  assert.equal(undone[1].blocks, late.blocks);
+  assert.equal(undone[1].blocksDetected, true);
+  assert.deepEqual(undone[1].annotations, []);
+  assert.equal(editCanvasPage(history, undone, 'one', page => page), undone);
+  assert.equal(history.redo.length, 2);
+  const pending = history.redo.at(-1);
+  retainCanvasHistory(history, [original]);
+  assert.equal(history.redo.at(-1), pending);
+  retainCanvasHistory(history, [second]);
+  assert.equal(history.redo.length, 0);
+});
+
+test('undo keeps later detections alongside the capture but drops the undone manual cut', () => {
+  const { editCanvasPage, restoreCanvasStep } = loadWorkspaceModule('canvasHistory');
+  const { appendDetectedBlocks } = loadWorkspaceModule('workspaceGeometry');
+  const history = { undo: [], redo: [] };
+  const capture = { id: 'input', dest: { x1: 10 } };
+  const moved = { ...capture, dest: { x1: 20 } };
+  const button = { id: 'button' };
+  const original = { id: 'one', blocks: [moved], annotations: [] };
+  const [edited] = editCanvasPage(history, [original], 'one', page =>
+    ({ ...page, blocks: [...page.blocks, { id: 'cut', manual: true }] }));
+  const received = { ...edited, blocksDetected: true, blocks: appendDetectedBlocks(edited.blocks, [capture, button]) };
+  assert.deepEqual(received.blocks, [moved, { id: 'cut', manual: true }, button]);
+  const [undone] = restoreCanvasStep(history, [received], true, history.undo.at(-1));
+  assert.deepEqual(undone.blocks, [moved, button]);
+  assert.equal(undone.blocksDetected, true);
+  const [redone] = restoreCanvasStep(history, [undone], false, history.redo.at(-1));
+  assert.deepEqual(redone.blocks, received.blocks);
+});
+
+test('canvas history preserves edits on another page while the native host accepts a redo', () => {
+  const { editCanvasPage, restoreCanvasStep } = loadWorkspaceModule('canvasHistory');
+  const original = { id: 'one', width: 200, blocks: [], annotations: [] };
+  const second = { ...original, id: 'two' };
+  const redo = { page: { ...original, width: 140 }, bitmap: true };
+  const history = { undo: [], redo: [redo], restoring: redo };
+  const pages = [original, second];
+  const add = page => ({ ...page, annotations: [{ text: 'A' }] });
+  assert.equal(editCanvasPage(history, pages, 'one', add), pages);
+  const edited = editCanvasPage(history, pages, 'two', add);
+  assert.deepEqual(history.redo, []);
+  const both = restoreCanvasStep(history, edited, false, redo);
+  assert.equal(both[0].width, 140);
+  assert.equal(both[1], edited[1]);
+  assert.deepEqual(history.undo.map(({ page }) => page.id), ['two', 'one']);
+  assert.equal(restoreCanvasStep(history, [second], false, redo)[0], second);
+});
+
+test('rectangle mapping stays finite for an empty source dimension', () => {
+  const { mapRectBetween } = loadWorkspaceModule('workspaceGeometry');
   const to = { x1: 100, y1: 30, x2: 200, y2: 110 };
   const vertical = { x1: 20, y1: 10, x2: 20, y2: 30 };
   const horizontal = { x1: 20, y1: 10, x2: 40, y2: 10 };
   assert.deepEqual(mapRectBetween(vertical, vertical, to), { ...to, x2: to.x1 });
   assert.deepEqual(mapRectBetween(horizontal, horizontal, to), { ...to, y2: to.y1 });
+});
+
+test('new notes avoid imported IDs and stay within the native integer range', () => {
+  const { nextNoteNumber, unusedNoteId } = loadWorkspaceModule('workspaceEdits');
+  const notes = [{ id: 'g-5', number: 1 }, { id: 'g-5-2', number: 2147483647 }];
+  assert.equal(unusedNoteId(notes, 'g-5'), 'g-5-3');
+  assert.equal(nextNoteNumber(notes), 2);
+  assert.equal(nextNoteNumber([{ number: 80 }]), 81);
+});
+
+test('component moves preserve imported note IDs, child geometry and no-op history', () => {
+  const { applyCanvasEdit, dragCanvasEdit } = loadWorkspaceModule('workspaceEdits');
+  const source = { x1: 20, y1: 20, x2: 80, y2: 70 };
+  const block = { id: 'blue', source, dest: source };
+  const existing = { id: 'move-blue', number: 1, kind: 'global', text: 'Keep this imported note' };
+  const child = { id: 'child', number: 2, kind: 'region', text: 'Child', parent: { source, confirmed: true },
+    rect: { x1: 22, y1: 32, x2: 42, y2: 44 } };
+  const page = { id: 'one', blocks: [block], annotations: [existing, child] };
+  const start = { kind: 'block', pageId: page.id, block, dest: source };
+  assert.equal(applyCanvasEdit(page, dragCanvasEdit(start, 0.3, 0, 200, 150)), page);
+  const edit = dragCanvasEdit(start, 500, -500, 200, 150);
+  const moved = applyCanvasEdit(page, edit);
+  assert.deepEqual(edit.dest, { x1: 140, y1: 0, x2: 200, y2: 50 });
+  assert.equal(moved.annotations[0], existing);
+  assert.deepEqual(moved.annotations[1].rect, { x1: 142, y1: 12, x2: 162, y2: 24 });
+  assert.equal(moved.annotations[2].blockId, 'blue');
+  assert.notEqual(moved.annotations[2].id, existing.id);
+  assert.equal(applyCanvasEdit(moved, edit), moved, 'do not replay a stale drag');
+  const reset = applyCanvasEdit(moved, { ...start, block: moved.blocks[0] });
+  assert.deepEqual(reset.annotations, [existing, { ...child, parent: null }]);
+});
+
+test('crop keeps an intact OCR-only card but removes its text when clipped or masked', () => {
+  const { cropPageEdits } = loadWorkspaceModule('workspaceEdits');
+  const { collectPreviewIssues } = loadWorkspaceModule('annotationValidation');
+  const page = { id: 'page', blocks: [], annotations: [{ id: 'ocr', kind: 'region', number: 1,
+    rect: { x1: 20, y1: 10, x2: 40, y2: 30 }, text: '', movementCard: true, ocrtext: 'Title' }] };
+  const crop = (x1, masked = false) => cropPageEdits(page, { x1, y1: 5, x2: 75, y2: 55 },
+    { dataUrl: 'cropped.png', width: 75 - x1, height: 50 }, [], new Set(masked ? ['mask'] : []), new Set());
+  const intact = crop(10);
+  assert.equal(intact.annotations[0].ocrtext, 'Title');
+  assert.deepEqual(intact.annotations[0].rect, { x1: 10, y1: 5, x2: 30, y2: 25 });
+  assert.deepEqual(collectPreviewIssues([intact], []), []);
+  assert.deepEqual(crop(25).annotations, []);
+  assert.deepEqual(crop(10, true).annotations, []);
+});
+
+test('flattening a moved component retains its visible OCR and discards empty movement guides', () => {
+  const { cropPageEdits, moveBlock, removeOutline } = loadWorkspaceModule('workspaceEdits');
+  const source = { x1: 0, y1: 0, x2: 20, y2: 15 };
+  const dest = { x1: 40, y1: 10, x2: 60, y2: 25 };
+  const block = { id: 'block', source, dest };
+  const annotation = { id: 'move', blockId: 'block', kind: 'region', text: '', rect: source,
+    movement: { source, rect: dest }, ocrtext: 'Read this' };
+  const page = { blocks: [block], annotations: [annotation, { ...annotation, id: 'guide', ocrtext: '' }] };
+  const crop = (x1, mask = false) => cropPageEdits(page, { x1, y1: 4, x2: 70, y2: 40 },
+    { width: 70 - x1, height: 36, dataUrl: 'cropped' }, [], new Set(mask ? ['mask'] : []), new Set());
+  const check = (result, rect) => {
+    assert.equal(result.annotations.length, 1);
+    const [note] = result.annotations;
+    assert.equal(note.ocrtext, 'Read this');
+    assert.equal(note.movementCard, true);
+    assert.equal(note.movement, undefined);
+    assert.deepEqual(note.rect, rect);
+  };
+  check(crop(35), { x1: 5, y1: 6, x2: 25, y2: 21 });
+  assert.deepEqual(crop(45).annotations, []);
+  assert.deepEqual(crop(35, true).annotations, []);
+  check(moveBlock(page, block, source), source);
+  check(removeOutline(page, block), source);
+});
+
+test('crop accepts a freehand path larger than the JavaScript argument limit', () => {
+  const { cropPageEdits } = loadWorkspaceModule('workspaceEdits');
+  const stroke = { id: 'freehand', points: Array(150000).fill({ x: 20, y: 20 }), width: 4 };
+  const page = { blocks: [], annotations: [], brushStrokes: [stroke] };
+  const cropped = cropPageEdits(page, { x1: 10, y1: 8, x2: 50, y2: 40 },
+    { dataUrl: 'cropped.png', width: 40, height: 32 }, [], new Set(), new Set());
+  assert.equal(cropped.brushStrokes[0].points.length, stroke.points.length);
+  assert.deepEqual(cropped.brushStrokes[0].points.at(-1), { x: 10, y: 12 });
+});
+
+test('detected regions stay on the true pixels of narrow and short crops', async (t) => {
+  const bundle = buildSync({
+    entryPoints: [path.resolve(__dirname, '../src/utils/regionDetector.ts')],
+    bundle: true, write: false, platform: 'browser', format: 'iife', globalName: 'regions',
+  });
+  const browser = await chromium.launch({ executablePath: process.env.EDITHERE_BROWSER_PATH, headless: true });
+  t.after(() => browser.close());
+  const tab = await browser.newPage();
+  await tab.addScriptTag({ content: bundle.outputFiles[0].text });
+  const cases = await tab.evaluate(() => [[16, 180], [180, 12], [640, 20]].map(([width, height]) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = 'white';
+    ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = 'black';
+    ctx.fillRect(width / 2, height / 2, width / 4, height / 4);
+    return { width, height, blocks: regions.detectImageRegions(canvas, width, height) };
+  }));
+  for (const { width, height, blocks } of cases) {
+    assert.equal(blocks.length, 1);
+    const { source, dest } = blocks[0];
+    assert.deepEqual(dest, source);
+    assert.ok(source.x1 >= 0 && source.x2 <= width && source.y1 >= 0 && source.y2 <= height, JSON.stringify(source));
+    assert.ok(source.x1 <= width / 2 && source.x2 >= width * 0.75);
+    assert.ok(source.y1 <= height / 2 && source.y2 >= height * 0.75);
+  }
+});
+
+test('project redactions follow the visible pixels through holes in moved blocks', async (t) => {
+  const bundle = buildSync({
+    entryPoints: [path.resolve(__dirname, '../src/utils/canvasCompose.ts')],
+    bundle: true, write: false, platform: 'browser', format: 'iife', globalName: 'compose',
+  });
+  const browser = await chromium.launch({ executablePath: process.env.EDITHERE_BROWSER_PATH, headless: true });
+  t.after(() => browser.close());
+  const tab = await browser.newPage();
+  await tab.addScriptTag({ content: bundle.outputFiles[0].text });
+  const samples = await tab.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 400;
+    canvas.height = 240;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const rect = (x1, y1, x2, y2) => ({ x1, y1, x2, y2 });
+    const dest = rect(150, 0, 250, 100);
+    const parent = { id: 'parent', source: rect(0, 0, 100, 100), dest };
+    const child = { id: 'child', source: rect(20, 20, 60, 60), dest: rect(300, 0, 340, 40) };
+    const nested = { id: 'nested', source: rect(25, 25, 35, 35), dest: rect(350, 0, 360, 10) };
+    const lower = { id: 'lower', source: rect(0, 120, 100, 220), dest };
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, 400, 240);
+    ctx.fillStyle = '#0000ff';
+    ctx.fillRect(0, 0, 100, 100);
+    ctx.fillStyle = '#00ff00';
+    ctx.fillRect(0, 120, 100, 100);
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(174, 42, 3, 14);
+    ctx.fillRect(24, 162, 3, 14);
+    const imageUrl = canvas.toDataURL();
+    const pixel = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data);
+    const roundTrip = async (blocks) => {
+      const page = { imageUrl, width: 400, height: 240, blocks, annotations: [], brushStrokes: [
+        { id: 'line', layer: 'post-explode', points: [{ x: 155, y: 30 }, { x: 200, y: 30 }], color: '#ff0000', width: 8 },
+      ], mosaics: [
+        { id: 'mask', layer: 'post-explode', style: 'pixelate', strength: 16, rect: rect(174, 42, 190, 56) },
+      ] };
+      const original = await compose.loadBitmapForPage(page);
+      const preview = await compose.composePageToPng(page, original, false);
+      const rendered = await compose.loadBitmapForPage({ imageUrl: preview.dataUrl });
+      ctx.drawImage(rendered, 0, 0);
+      const liveMask = pixel(175, 47);
+      const { pages: [saved] } = await compose.attachRedactedPagesToPayload([page], [], (key) => key);
+      const image = new Image();
+      image.src = 'data:image/png;base64,' + saved.redactedPngBase64;
+      await image.decode();
+      ctx.drawImage(image, 0, 0);
+      const source = [pixel(180, 30), pixel(30, 150), pixel(30, 30), pixel(10, 30), pixel(10, 150)];
+      ctx.drawImage(compose.composePageLayers({ ...page, brushStrokes: [], mosaics: [] }, image).composite, 0, 0);
+      return { liveMask, savedMask: pixel(175, 47), source, visible: [pixel(160, 30), pixel(180, 30), pixel(195, 30), pixel(355, 5)] };
+    };
+    return [await roundTrip([parent, child, nested]), await roundTrip([lower, parent, child, nested])];
+  });
+  const red = [255, 0, 0, 255], blue = [0, 0, 255, 255], green = [0, 255, 0, 255], white = [255, 255, 255, 255];
+  for (const { liveMask, savedMask, visible } of samples) {
+    assert.notDeepEqual(liveMask, [0, 0, 0, 255]);
+    assert.deepEqual(savedMask, liveMask);
+    assert.deepEqual(visible, [red, red, red, blue]);
+  }
+  assert.deepEqual(samples[0].source, [red, green, blue, red, green]);
+  assert.deepEqual(samples[1].source, [white, red, blue, red, green]);
 });
 
 test('B2 workbench imports images, shares export choices, and keeps its loupe clear', async (t) => {
@@ -170,10 +413,12 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     Object.assign(window, {
       testMessages: messages, fixtureImage: imageUrl, testPages: pages, testPublishPages: publishPages,
       testNewWorkspace: () => { workspaceGeneration++; publishPages(); },
+      testUpdateReplies: [],
+      testDesktopEvent: (event, data) => send({ type: 'event', event, data }),
       testUpdateBlocks: (pageId, blocks) => send({ type: 'event', event: 'page.blocksUpdated',
         data: { generation: workspaceGeneration, pageId, blocks } }),
     });
-    if (location.search === '?explode-crop') {
+    if (location.search === '?explode-crop' || location.search === '?validation-masked') {
       const OriginalImage = window.Image;
       window.Image = class extends OriginalImage {
         set src(value) {
@@ -200,6 +445,8 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
         messages.push({ method: 'drop-files', params: { message, fileNames: files.map((file) => file.name) } });
       },
       postMessage: ({ id, method, params }) => {
+        if (/^page\.(select|remove|favorite|rename|move|reorder)$/.test(method) && params.generation !== workspaceGeneration)
+          throw new Error('Stale or missing gallery generation for ' + method);
         messages.push({ method, params });
         const preferences = () => ({
           language: 'en',
@@ -236,6 +483,10 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
             reply({ pages, activePageId: firstPage.id, workspaceGeneration: 1, preferences: preferences(), hasDesktopPages: true, agentSessionActive: validationFixture, groupNotes: validationGroupNotes });
             break;
           case 'agent.complete': {
+            if (params.payload.changedSinceSnapshot) {
+              queueMicrotask(() => send({ type: 'rpcResult', id, ok: false, error: 'Workspace changed. Retry submission.' }));
+              break;
+            }
             const target = params.payload.pages[1].annotations[0];
             const issues = [];
             if (!target.text.trim()) issues.push({
@@ -281,6 +532,9 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
             if (window.testDelayAnalysis) window.releaseAnalysis = () => reply({ text: 'Late result' });
             else reply({ text: 'Fixture output' });
             break;
+          case 'updates.check':
+            window.testUpdateReplies.push(reply);
+            break;
           case 'settings.save':
             if (typeof params.aiAnalysisEnabled === 'boolean')
               localStorage.setItem('test-ai-analysis', String(params.aiAnalysisEnabled));
@@ -290,8 +544,12 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
             break;
           case 'image.import': {
             const name = params.name.replace(/\.png$/, '');
+            if (behavior?.firstPage) {
+              pages.length = 0;
+              workspaceGeneration++;
+            }
             addPage(name);
-            reply({});
+            reply(behavior?.firstPage ? { generation: workspaceGeneration } : {});
             break;
           }
           case 'page.rename':
@@ -303,7 +561,10 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
             const blocks = [{ id: 'cropped', source: { x1: 20, y1: 20, x2: 80, y2: 80 },
               dest: { x1: 20, y1: 20, x2: 80, y2: 80 } }];
             if (window.testDelayCrop && !params.layoutPage) window.testCommitCrop = () => reply({ blocks });
-            else reply({});
+            else if (window.testDelayUndo && params.layoutPage) {
+              window.testCommitUndo = () => reply({});
+              window.testFailUndo = () => send({ type: 'rpcResult', id, ok: false, error: 'Old undo failed' });
+            } else reply({});
             break;
           }
           case 'page.select':
@@ -322,7 +583,7 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
             const commit = () => {
               const item = pages.find((entry) => entry.id === params.pageId);
               item.favorite = params.favorite;
-              send({ type: 'event', event: 'page.favoriteUpdated', data: { generation: 1, ...params } });
+              send({ type: 'event', event: 'page.favoriteUpdated', data: { ...params } });
               reply({ ...params, changed: true });
             };
             if (window.testRejectFavorite) {
@@ -369,6 +630,369 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
       },
     };
   };
+  await t.test('changing update source discards late replies and keeps fresh results from the same snapshot', async (t) => {
+    const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => editor.close());
+    editor.setDefaultTimeout(8000);
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url);
+    const button = (name) => editor.getByRole('button', { name, exact: true });
+    await button('Settings and About').click();
+    await button('Diagnostics and About').click();
+    const check = button('Check for Updates'), install = button('Update Now');
+    const message = editor.locator('.settings-row p');
+    const snapshot = (updateSource, update) => editor.evaluate(({ updateSource, update }) => {
+      window.testDesktopEvent('session.state', { preferences: { updateSource }, update });
+    }, { updateSource, update });
+    await check.click();
+    await snapshot('github', { status: 'available', updateSource: 'github', canInstall: true, message: 'New GitHub result' });
+    await install.waitFor();
+    await check.click();
+    await editor.evaluate(() => {
+      window.testUpdateReplies.shift()({ status: 'upToDate', message: 'Obsolete manual result' });
+      window.testDesktopEvent('updates.result', { status: 'failed', updateSource: 'auto', message: 'Obsolete event' });
+    });
+    await message.filter({ hasText: 'New GitHub result' }).waitFor();
+    assert.ok(await check.isDisabled(), 'old completion must not unblock a newer request');
+    await editor.evaluate(() => window.testUpdateReplies.shift()({
+      status: 'available', updateSource: 'github', canInstall: true, message: 'Latest GitHub result',
+    }));
+    await message.filter({ hasText: 'Latest GitHub result' }).waitFor();
+    await snapshot('github');
+    assert.ok(await install.isEnabled(), 'an unchanged source retains a valid result');
+    await snapshot('gitee');
+    await install.waitFor({ state: 'detached' });
+    assert.equal(await message.filter({ hasText: 'Latest GitHub result' }).count(), 0);
+  });
+
+  await t.test('zooming from actual pixels keeps its direction on very small and very large images', async (t) => {
+    const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => editor.close());
+    editor.setDefaultTimeout(8000);
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url);
+    const board = editor.locator('.artboard');
+    const button = (name) => editor.getByRole('button', { name, exact: true });
+    await board.waitFor();
+    for (const [width, height] of [[64, 64], [12000, 100]]) {
+      await editor.evaluate(({ width, height }) => {
+        const image = document.createElement('canvas');
+        image.width = width;
+        image.height = height;
+        Object.assign(window.testPages[0], { width, height, imageUrl: image.toDataURL() });
+        window.testNewWorkspace();
+      }, { width, height });
+      await editor.waitForFunction((w) => document.querySelector('.artboard').style.aspectRatio.startsWith(w + ' /'), width);
+      const actual = button('Toggle actual pixel size');
+      await actual.click();
+      assert.equal((await actual.textContent()).trim(), '100%');
+      await button(width < 100 ? 'Zoom Out' : 'Zoom In').click();
+      assert.equal((await actual.textContent()).trim(), width < 100 ? '83%' : '120%');
+      await board.dispatchEvent('wheel', { ctrlKey: true, deltaY: width < 100 ? -100 : 100 });
+      await editor.waitForFunction(() => document.querySelector('.canvas-zoom-pill [aria-label="Toggle actual pixel size"]').textContent.trim() === '100%');
+    }
+  });
+
+  await t.test('interrupted gallery drags leave page order and keyboard selection alone', async (t) => {
+    const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => editor.close());
+    editor.setDefaultTimeout(8000);
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url + '?explode-gallery');
+    const thumb = editor.locator('[data-page-id="four"] .gallery-thumb-btn');
+    const from = await thumb.boundingBox();
+    const to = await editor.locator('[data-page-id="one"]').boundingBox();
+    for (const interruption of ['pointercancel', 'blur', 'Escape']) {
+      await editor.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+      await editor.mouse.down();
+      await editor.mouse.move(to.x, to.y + to.height / 2, { steps: 3 });
+      await editor.locator('.gallery-thumb.is-dragging').waitFor();
+      if (interruption === 'Escape') await editor.keyboard.press('Escape');
+      else await editor.evaluate((type) => window.dispatchEvent(type === 'blur' ? new Event(type) :
+        new PointerEvent(type, { pointerId: 1, clientX: 0 })), interruption);
+      await editor.mouse.up();
+      assert.deepEqual(await editor.evaluate(() => window.testPages.map(({ id }) => id)), ['one', 'two', 'three', 'four']);
+    }
+    await thumb.press('Enter');
+    assert.equal(await thumb.getAttribute('aria-pressed'), 'true');
+  });
+
+  await t.test('drag previews never replace the saved page or discard redo before pointerup', async (t) => {
+    const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => editor.close());
+    editor.setDefaultTimeout(8000);
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url + '?explode-edits');
+    const board = editor.locator('.artboard');
+    const button = (name) => editor.getByRole('button', { name, exact: true });
+    const dirty = () => editor.evaluate(() => window.testMessages.some(({ method }) => method === 'workspace.changed'));
+    await button('Select and Move').click();
+    const pin = board.locator('[data-note-id="pin"] .point-pin');
+    await pin.waitFor();
+    const box = await pin.boundingBox(), x = box.x + box.width / 2, y = box.y + box.height / 2;
+    const anchor = board.locator('.annotation-badge-anchor[data-note-id="pin"]');
+    const original = await anchor.getAttribute('style');
+    const start = async () => {
+      await editor.mouse.move(x, y);
+      await editor.mouse.down();
+      await editor.mouse.move(x + 45, y + 15, { steps: 4 });
+      assert.notEqual(await anchor.getAttribute('style'), original);
+    };
+    await start();
+    assert.equal(await dirty(), false, 'live previews must not mark the workspace as edited');
+    await editor.keyboard.press('Escape');
+    await editor.mouse.up();
+    assert.equal(await anchor.getAttribute('style'), original);
+    assert.ok(await button('Undo').isDisabled());
+    await start();
+    await editor.mouse.up();
+    assert.ok(await dirty());
+    await button('Undo').click();
+    await start();
+    await editor.mouse.move(x, y);
+    await editor.mouse.up();
+    assert.ok(await button('Undo').isDisabled(), 'a round trip has no net edit');
+    assert.ok(await button('Redo').isEnabled(), 'a round trip preserves redo');
+
+    await editor.mouse.move(x, y);
+    await editor.mouse.down();
+    await pin.dispatchEvent('pointerup', { pointerId: 1, pointerType: 'mouse', clientX: x + 60, clientY: y });
+    await editor.mouse.up();
+    assert.notEqual(await anchor.getAttribute('style'), original, 'a final position can arrive without pointermove');
+    await button('Undo').click();
+    assert.equal(await anchor.getAttribute('style'), original);
+
+    await editor.locator('.explode-btn').click();
+    const area = await board.boundingBox();
+    const block = board.locator('.explode-block').first();
+    const position = await block.getAttribute('style');
+    await editor.mouse.move(area.x + area.width * 170 / 960, area.y + area.height * 120 / 480);
+    await editor.mouse.down();
+    await editor.mouse.move(area.x + area.width / 2, area.y + area.height / 2, { steps: 3 });
+    assert.notEqual(await block.getAttribute('style'), position);
+    await editor.evaluate(() => window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 })));
+    await editor.mouse.up();
+    assert.equal(await block.getAttribute('style'), position, 'cancelled component drags cannot commit a move');
+    assert.ok(await button('Redo').isEnabled());
+  });
+
+  await t.test('point notes stay on a valid pixel when added or dragged to the bottom right edge', async (t) => {
+    const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => editor.close());
+    editor.setDefaultTimeout(8000);
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url);
+    const board = editor.locator('.artboard');
+    await board.waitFor();
+    await editor.keyboard.press('p');
+    const { x, y, width, height } = await board.boundingBox();
+    const point = board.locator('.annotation-badge-anchor').last();
+    const pixel = () => point.evaluate(({ style }) =>
+      [Math.round(parseFloat(style.left) * 9.6), Math.round(parseFloat(style.top) * 4.8)]);
+    await board.dispatchEvent('pointerdown', { pointerId: 1, isPrimary: true, button: 0,
+      clientX: x + width - .1, clientY: y + height - .1 });
+    assert.deepEqual(await pixel(), [959, 479]);
+    await editor.keyboard.press('Escape');
+    await editor.mouse.click(x + width / 2, y + height / 2);
+    await editor.keyboard.press('Escape');
+    await editor.keyboard.press('v');
+    const pin = await point.locator('button').boundingBox();
+    await editor.mouse.move(pin.x + pin.width / 2, pin.y + pin.height / 2);
+    await editor.mouse.down();
+    await editor.mouse.move(x + width + 10, y + height + 10, { steps: 4 });
+    await editor.mouse.up();
+    assert.deepEqual(await pixel(), [959, 479]);
+  });
+
+  await t.test('cropping keeps thin notes and the visible edge of a mosaic mask', async (t) => {
+    const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => editor.close());
+    editor.setDefaultTimeout(8000);
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url);
+    const board = editor.locator('.artboard');
+    await board.waitFor();
+    await editor.evaluate(() => {
+      const page = window.testPages[0];
+      page.mosaics = [{ id: 'edge', rect: { x1: 50, y1: 60, x2: 80, y2: 110 }, style: 'pixelate', strength: 8 }];
+      page.annotations = [{ id: 'thin', kind: 'region', number: 1, text: 'Align border',
+        rect: { x1: 110, y1: 75, x2: 113, y2: 105 } }];
+      window.testNewWorkspace();
+    });
+    await board.locator('.box-annotation-rect').waitFor();
+    await editor.getByRole('button', { name: 'Crop', exact: true }).click();
+    await editor.getByRole('button', { name: 'Apply Crop', exact: true }).click();
+    await editor.waitForFunction(() => document.querySelector('.artboard').style.aspectRatio === '806 / 404');
+    await editor.keyboard.press('v');
+    for (const selector of ['.mosaic-region-outline', '.box-annotation-rect']) {
+      const item = board.locator(selector);
+      assert.equal(await item.count(), 1, selector);
+      assert.ok(Math.abs(await item.evaluate(el => parseFloat(el.style.width)) * 806 / 100 - 3) < .01);
+    }
+  });
+
+  await t.test('a completed native crop survives Settings and keeps only valid OCR through undo and redo', async (t) => {
+    const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => editor.close());
+    editor.setDefaultTimeout(8000);
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url + '?explode-crop');
+    const board = editor.locator('.artboard');
+    const button = (name) => editor.getByRole('button', { name, exact: true });
+    const save = async () => {
+      const count = await editor.evaluate(() => window.testMessages.length);
+      await editor.keyboard.press('Control+s');
+      await editor.waitForFunction(start => window.testMessages.slice(start).some(m => m.method === 'file.saveProject'), count);
+      return editor.evaluate(start => window.testMessages.slice(start)
+        .find(m => m.method === 'file.saveProject').params.payload.pages[0], count);
+    };
+    await board.waitFor();
+    await editor.evaluate(() => {
+      const current = window.testPages[0];
+      current.annotations = [
+        { id: 'edge', number: 1, kind: 'region', text: 'Keep edge note', ocrtext: 'partial secret',
+          rect: { x1: 55, y1: 60, x2: 110, y2: 90 } },
+        { id: 'middle', number: 2, kind: 'region', text: 'Keep inner note', ocrtext: 'still visible',
+          rect: { x1: 360, y1: 130, x2: 440, y2: 200 } },
+      ];
+      window.testDelayCrop = true;
+      window.testNewWorkspace();
+    });
+    await board.locator('[data-note-id="edge"]').first().waitFor();
+    await button('Crop').click();
+    await button('Apply Crop').click();
+    await editor.waitForFunction(() => window.testCommitCrop);
+    await button('Settings and About').click();
+    await board.waitFor({ state: 'detached' });
+    await editor.evaluate(() => window.testCommitCrop());
+    await button('Back to Workspace').click();
+    await board.waitFor();
+    assert.equal(await board.evaluate(el => el.style.aspectRatio), '806 / 404');
+    const cropped = await save();
+    assert.deepEqual(cropped.annotations.map(note => [note.text, note.ocrtext]),
+      [['Keep edge note', ''], ['Keep inner note', 'still visible']]);
+    await button('Undo').click();
+    assert.equal((await save()).annotations[0].ocrtext, 'partial secret');
+    await button('Redo').click();
+    const layout = await editor.evaluate(() => window.testMessages.filter(m =>
+      m.method === 'image.updatePage' && m.params.layoutPage).at(-1).params.layoutPage);
+    assert.equal(layout.annotations[0].ocrtext, '', 'redo explicitly clears the previous native OCR value');
+
+    await editor.evaluate(() => {
+      const current = window.testPages[0];
+      current.mosaics = [{ id: 'mask', rect: current.annotations[1].rect, style: 'pixelate', strength: 8 }];
+      current.blocks[0].dest = { x1: 250, y1: 150, x2: 350, y2: 230 };
+      window.testCommitCrop = null;
+      window.testNewWorkspace();
+    });
+    await editor.waitForFunction(() => document.querySelector('.artboard').style.aspectRatio === '960 / 480');
+    await button('Crop').click();
+    await button('Apply Crop').click();
+    await editor.waitForFunction(() => window.testCommitCrop);
+    await button('Settings and About').click();
+    await button('Back to Workspace').click();
+    assert.ok(await button('Crop').isDisabled(), 'the remounted view cannot start a competing crop');
+    await editor.evaluate(() => window.testCommitCrop());
+    await editor.waitForFunction(() => document.querySelector('.artboard').style.aspectRatio === '806 / 404');
+    const flattened = await save();
+    assert.deepEqual(flattened.mosaics, []);
+    assert.ok(flattened.annotations.every(note => !note.ocrtext), 'baked masks must not leave recoverable OCR text');
+  });
+
+  await t.test('interrupted crop and pan gestures restore the exact last committed position', async (t) => {
+    const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => editor.close());
+    editor.setDefaultTimeout(8000);
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url);
+    const board = editor.locator('.artboard');
+    await editor.getByRole('button', { name: 'Crop', exact: true }).click();
+    const crop = board.locator('.crop-window');
+    const drag = async (pan, interruption) => {
+      const view = pan ? board : crop;
+      const before = await view.getAttribute('style');
+      const { x, y, width, height } = await crop.boundingBox();
+      await editor.mouse.move(x + width / 2, y + height / 2);
+      const button = pan ? 'middle' : 'left';
+      await editor.mouse.down({ button });
+      await editor.mouse.move(x + width / 2 + 26, y + height / 2 + 13, { steps: 4 });
+      assert.notEqual(await view.getAttribute('style'), before);
+      if (interruption === 'Escape') await editor.keyboard.press('Escape');
+      else if (interruption === 'blur') await editor.evaluate(() => window.dispatchEvent(new Event('blur')));
+      else if (interruption === 'lostpointercapture') {
+        const target = pan ? editor.locator('.canvas-stage-wrap') : crop;
+        await target.evaluate(el => el.releasePointerCapture(1));
+        await editor.mouse.move(x + width / 2 + 32, y + height / 2 + 20);
+      } else if (interruption) {
+        await editor.evaluate(() => window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 })));
+      }
+      await editor.mouse.up({ button });
+      if (interruption) assert.equal(await view.getAttribute('style'), before, button + ' ' + interruption);
+    };
+    await drag(false, null); // A cancelled move must retain the earlier custom crop, not reset to the inset.
+    for (const interruption of ['pointercancel', 'lostpointercapture', 'blur', 'Escape']) {
+      await drag(false, interruption);
+      await drag(true, interruption);
+    }
+    assert.ok(await editor.getByRole('button', { name: 'Undo', exact: true }).isDisabled());
+  });
+
+  await t.test('bitmap redo closes only the stale crop rectangle and a rejected redo preserves it', async (t) => {
+    const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => editor.close());
+    editor.setDefaultTimeout(8000);
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url + '?explode-crop');
+    const button = name => editor.getByRole('button', { name, exact: true });
+    const crop = editor.locator('.crop-window');
+    await button('Crop').click();
+    await button('Apply Crop').click();
+    await editor.waitForFunction(() => document.querySelector('.artboard').style.aspectRatio === '806 / 404');
+    await button('Undo').click();
+    await editor.waitForFunction(() => document.querySelector('.artboard').style.aspectRatio === '960 / 480');
+    await button('Crop').click();
+    const before = await crop.getAttribute('style');
+    await editor.evaluate(() => { window.testDelayUndo = true; });
+    await button('Redo').click();
+    await editor.waitForFunction(() => window.testFailUndo);
+    await editor.evaluate(() => window.testFailUndo());
+    await editor.getByText('Old undo failed').waitFor();
+    assert.equal(await crop.getAttribute('style'), before);
+    await editor.evaluate(() => { window.testDelayUndo = false; });
+    await button('Redo').click();
+    await editor.waitForFunction(() => document.querySelector('.artboard').style.aspectRatio === '806 / 404');
+    assert.equal(await crop.count(), 0, 'old crop would extend beyond the restored image');
+    await button('Crop').click();
+    await crop.waitFor();
+    await button('Apply Crop').click();
+    await editor.waitForFunction(() => document.querySelector('.artboard').style.aspectRatio === '678 / 340');
+  });
+
+  await t.test('locked crops resize from both vertical handles while keeping the opposite edge fixed', async (t) => {
+    const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => editor.close());
+    editor.setDefaultTimeout(8000);
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url);
+    await editor.getByRole('button', { name: 'Crop', exact: true }).click();
+    await editor.getByRole('button', { name: '1:1', exact: true }).click();
+    const crop = editor.locator('.crop-window');
+    for (const edge of ['n', 's']) {
+      const before = await crop.boundingBox();
+      const handle = await crop.locator('.handle-' + edge).boundingBox();
+      const x = handle.x + handle.width / 2, y = handle.y + handle.height / 2;
+      await editor.mouse.move(x, y);
+      await editor.mouse.down();
+      await editor.mouse.move(x, y + (edge === 'n' ? 50 : -50), { steps: 4 });
+      await editor.mouse.up();
+      const after = await crop.boundingBox();
+      assert.ok(Math.abs(before.height - after.height - 50) < 2, edge);
+      assert.ok(Math.abs(after.width - after.height) < 1);
+      const fixed = (box) => edge === 'n' ? box.y + box.height : box.y;
+      assert.ok(Math.abs(fixed(before) - fixed(after)) < 1);
+    }
+  });
+
   await t.test('analysis cancellation protects pending image preparation and ignores late results', async (t) => {
     const editor = await newPage({ viewport: { width: 1400, height: 900 } });
     t.after(() => editor.close());
@@ -411,7 +1035,14 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     await editor.waitForFunction(() => document.querySelector('.analysis-textarea')?.value === 'Fixture output');
     await editor.evaluate(() => window.releaseAnalysis());
     assert.deepEqual(await requests(), ['ai.analyze', 'ai.cancel', 'ai.analyze']);
+    const [oldRun, cancel, nextRun] = await editor.evaluate(() => window.testMessages
+      .filter(m => m.method === 'ai.analyze' || m.method === 'ai.cancel').map(m => m.params.runId));
+    assert.equal(typeof oldRun, 'number');
+    assert.equal(cancel, oldRun);
+    assert.notEqual(nextRun, oldRun);
     assert.equal(await output.inputValue(), 'Fixture output');
+    assert.deepEqual(await editor.evaluate(() => window.testMessages.filter(({ method }) => method === 'ai.analyze')
+      .map(({ params: { payload } }) => [payload.generation, payload.changedSinceSnapshot])), [[1, false], [1, false]]);
 
     await editor.evaluate(() => {
       window.testPages[0].imageUrl = 'data:image/png;base64,AAAA';
@@ -445,7 +1076,7 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
   for (const [index, area] of [dockExport, inspectorExport].entries()) {
     await area.getByRole('button', { name: 'Copy Annotated Image' }).click();
     await page.waitForFunction((count) => window.testMessages.filter(({ method, params }) =>
-      method === 'clipboard.copyImage' && params.page?.id === 'one').length === count, index + 1);
+      method === 'clipboard.copyImage' && params.page?.id === 'one' && params.generation === 1).length === count, index + 1);
   }
   assert.deepEqual(await page.evaluate(() => window.testMessages.filter(({ method }) => method.startsWith('clipboard.'))
     .map(({ method }) => method)), ['clipboard.copyImage', 'clipboard.copyImage']);
@@ -458,7 +1089,7 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
   await dockExport.getByRole('button', { name: 'Copy JSON & Original Image' }).waitFor();
   await inspectorExport.getByRole('button', { name: 'Copy JSON & Original Image' }).click();
   await page.waitForFunction(() => window.testMessages.some(({ method, params }) =>
-    method === 'clipboard.copyFeedbackBundle' && params.payload?.pages?.[0]?.id === 'one'));
+    method === 'clipboard.copyFeedbackBundle' && params.payload?.pages?.[0]?.id === 'one' && params.payload.generation === 1));
 
   await page.reload();
   await dockExport.getByRole('button', { name: 'Copy JSON & Original Image' }).waitFor();
@@ -868,6 +1499,43 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
       await check({ names: [svgFile.name], message: /timed out/, pageCount: 2 });
     });
 
+    await t.test('a delayed read cannot paste into a replacement workspace, even with reused page IDs', async () => {
+      await page.reload();
+      await page.locator('.gallery-thumb-btn').first().waitFor();
+      await page.evaluate(() => {
+        const read = FileReader.prototype.readAsDataURL;
+        FileReader.prototype.readAsDataURL = function (blob) {
+          FileReader.prototype.readAsDataURL = read;
+          window.resumeImport = () => new Promise((resolve) => {
+            this.addEventListener('loadend', resolve, { once: true });
+            read.call(this, blob);
+          });
+        };
+      });
+      await page.evaluate(dispatch, { files: [svgFile, broken], paste: true });
+      await page.waitForFunction(() => window.resumeImport);
+      await page.evaluate(() => window.testNewWorkspace());
+      await page.evaluate(() => window.resumeImport());
+      // A subsequent valid import also serves as a completion barrier.
+      await page.evaluate(dispatch, { files: [{ ...svgFile, name: 'fresh.svg' }] });
+      await page.waitForFunction(() => window.testPages.some(p => p.name === 'fresh.svg'));
+      assert.deepEqual(await page.evaluate(() => window.testMessages
+        .filter(m => ['image.import', 'clipboard.pasteImage'].includes(m.method))
+        .map(m => [m.params.name, m.params.generation])), [['fresh.svg', 2]]);
+    });
+
+    await t.test('first import transfers the batch to its confirmed workspace and rejects late state', async () => {
+      await start({ files: [svgFile, { ...svgFile, name: 'next.svg' }], responses: [{ firstPage: true }, {}] });
+      await check({ names: [svgFile.name, 'next.svg'], pageCount: 2 });
+      await page.evaluate(() => {
+        window.testDesktopEvent('session.state', { workspaceGeneration: 1, pages: [], hasDesktopPages: false });
+      });
+      await page.evaluate(dispatch, { files: [{ ...svgFile, name: 'last.svg' }] });
+      await page.waitForFunction(() => window.testPages.length === 3);
+      assert.deepEqual(await page.evaluate(() => window.testMessages.filter(m => m.method === 'image.import')
+        .map(m => m.params.generation)), [1, 2, 2]);
+    });
+
     await t.test('browser paste uses the existing image import path', async (t) => {
       const web = await newPage({ locale: 'en' });
       t.after(() => web.close());
@@ -1155,6 +1823,62 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     }
   });
 
+  await t.test('editing a note is one undo step and cancelling an empty box cannot revive it', async (t) => {
+    const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => editor.close());
+    editor.setDefaultTimeout(8000);
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url + '?embedded-note');
+    const button = (name) => editor.getByRole('button', { name, exact: true });
+    const body = editor.locator('.note-card .note-body-btn');
+    const input = editor.locator('.note-card textarea');
+    await body.click();
+    await input.fill('Updated');
+    await input.pressSequentially(' text');
+    await input.blur();
+    await button('Undo').click();
+    assert.equal(await body.textContent(), 'Review the logo');
+    assert.ok(await button('Undo').isDisabled());
+    await button('Redo').click();
+    assert.equal(await body.textContent(), 'Updated text');
+    await button('Undo').click();
+    await body.click();
+    await input.fill('Temporary');
+    await input.fill('Review the logo');
+    await input.blur();
+    assert.ok(await button('Undo').isDisabled());
+    assert.ok(await button('Redo').isEnabled(), 'restoring the original text keeps the redo branch');
+    await body.click();
+    await input.fill('New branch');
+    await input.blur();
+    assert.ok(await button('Redo').isDisabled());
+    await button('Box Annotation').click();
+    const board = editor.locator('.artboard');
+    const b = await board.boundingBox();
+    const draw = async () => {
+      await editor.mouse.move(b.x + 40, b.y + 45);
+      await editor.mouse.down();
+      await editor.mouse.move(b.x + 125, b.y + 105, { steps: 4 });
+      await editor.mouse.up();
+    };
+    await draw();
+    await input.press('Escape');
+    assert.equal(await body.count(), 1);
+    await button('Undo').click();
+    assert.equal(await body.textContent(), 'Review the logo');
+    assert.equal(await body.count(), 1);
+    await draw();
+    await input.press('Escape');
+    assert.ok(await button('Redo').isEnabled(), 'discarding a new empty draft keeps the redo branch');
+    await draw();
+    await input.fill('Typed with creation');
+    await input.blur();
+    await button('Undo').click();
+    assert.equal(await body.count(), 1);
+    await button('Redo').click();
+    assert.equal(await body.last().textContent(), 'Typed with creation');
+  });
+
   await t.test('canvas history survives Settings, skips removed pages and resets on a new workspace', async (t) => {
     const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
     t.after(() => editor.close());
@@ -1296,6 +2020,13 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     await editor.keyboard.press('Backspace');
     await images.waitFor({ state: 'detached' });
     await card.waitFor({ state: 'detached' });
+    await editor.evaluate(() => { window.testMessages.length = 0; });
+    await editor.keyboard.press('Control+s');
+    await editor.waitForFunction(() => window.testMessages.some(({ method }) => method === 'file.saveProject'));
+    const removed = await editor.evaluate(() => window.testMessages.find(({ method }) =>
+      method === 'file.saveProject').params.payload.pages[0]);
+    assert.deepEqual(removed.embeddedImages, []);
+    assert.ok(Array.isArray(removed.annotations) && !removed.annotations.some(note => note.embeddedImageId));
     await editor.keyboard.press('Control+z');
     await images.waitFor();
     assert.equal(await card.locator('.note-body-btn').textContent(), 'Keep the logo');
@@ -1888,6 +2619,76 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     await board.locator('.explode-block.selected[data-block-id="medium"]').waitFor();
   });
 
+  await t.test('copy, save and pin wait for the committed bitmap and use its workspace identity', async (t) => {
+    const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => editor.close());
+    editor.setDefaultTimeout(8000);
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url + '?explode-crop');
+    const button = (name) => editor.getByRole('button', { name, exact: true });
+    const output = async () => {
+      await editor.keyboard.press('Control+c');
+      await button('Save Image').click();
+      await button('Pin Image').click();
+    };
+    const actions = () => editor.evaluate(() => window.testMessages
+      .filter(m => ['clipboard.copyImage', 'file.saveImage', 'pin.page'].includes(m.method))
+      .map(m => [m.method, m.params.pageId, m.params.generation]));
+    await button('Crop').click();
+    await editor.evaluate(() => { window.testDelayCrop = true; });
+    await button('Apply Crop').click();
+    await editor.waitForFunction(() => window.testCommitCrop);
+    await output();
+    assert.deepEqual(await actions(), []);
+    await editor.locator('.toast').filter({ hasText: /still loading/i }).waitFor();
+    await editor.evaluate(() => window.testCommitCrop());
+    await editor.waitForFunction(() => document.querySelector('.artboard').style.aspectRatio === '806 / 404');
+    await output();
+    await editor.waitForFunction(() => window.testMessages.some(m => m.method === 'pin.page'));
+    assert.deepEqual(await actions(), [
+      ['clipboard.copyImage', 'one', 1], ['file.saveImage', 'one', 1], ['pin.page', 'one', 1],
+    ]);
+  });
+
+  await t.test('a late detection extends the initial capture without duplicating its outline', async (t) => {
+    const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => editor.close());
+    editor.setDefaultTimeout(5000);
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url + '?explode-capture');
+    await editor.locator('.explode-btn').click();
+    const blocks = editor.locator('.artboard .explode-block');
+    await blocks.first().waitFor();
+    assert.equal(await blocks.count(), 1);
+    await editor.evaluate(() => {
+      const rect = { x1: 120, y1: 120, x2: 160, y2: 152 };
+      window.testUpdateBlocks('one', [...window.testPages[0].blocks, { id: 'button', source: rect, dest: rect }]);
+    });
+    await editor.locator('.explode-block[data-block-id="button"]').waitFor();
+    assert.equal(await blocks.count(), 2);
+    assert.equal(await editor.locator('.explode-block[data-block-id="blue"]').count(), 1);
+  });
+
+  await t.test('a late detection cannot populate a page that reuses an old media identity', async (t) => {
+    const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => editor.close());
+    editor.setDefaultTimeout(8000);
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url);
+    await editor.locator('.explode-btn').click();
+    await editor.evaluate(() => {
+      const rect = { x1: 30, y1: 20, x2: 140, y2: 100 };
+      for (const [id, imageUrl] of [['old', 'obsolete'], ['current', window.testPages[0].imageUrl]]) {
+        window.testDesktopEvent('page.blocksUpdated', {
+          generation: 1, pageId: 'one', imageUrl, blocks: [{ id, source: rect, dest: rect }],
+        });
+      }
+    });
+    const block = editor.locator('.artboard .explode-block').first();
+    await block.waitFor();
+    assert.equal(await block.getAttribute('data-block-id'), 'current');
+  });
+
   await t.test('Pin Image uses the workbench binding and browser settings show four scopes', async (t) => {
     const shortcuts = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
     t.after(() => shortcuts.close());
@@ -1982,6 +2783,64 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     assert.deepEqual(await getIds(), [order[0]]);
     await gestures.getByRole('button', { name: 'Undo', exact: true }).click();
     assert.deepEqual(await getIds(), []);
+  });
+
+  for (const method of ['agent.complete', 'file.saveProject']) {
+    await t.test(`copying JSON cannot hide edits made while ${method} is encoding`, async (t) => {
+      const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+      t.after(() => editor.close());
+      editor.setDefaultTimeout(8000);
+      await editor.addInitScript(mockBridge);
+      await editor.addInitScript(() => localStorage.setItem('test-default', 'text'));
+      await editor.goto(url + '?validation-masked');
+      await editor.locator('[data-page-id="two"] .gallery-thumb-btn').click();
+      await editor.locator('.note-card .note-body-btn').waitFor();
+      await editor.evaluate(() => { window.testPauseBitmap = true; });
+      const submit = () => method === 'agent.complete'
+        ? editor.getByRole('button', { name: 'Finish and Return to AI', exact: true }).click()
+        : editor.keyboard.press('Control+s');
+      await submit();
+      await editor.waitForFunction(() => window.testResumeBitmap);
+      await editor.locator('.note-card .note-body-btn').click();
+      await editor.locator('.note-card textarea').fill('New text during encoding');
+      await editor.locator('.workspace-export > button').first().click();
+      await editor.waitForFunction(() => window.testMessages.some(m => m.method === 'clipboard.copyJsonText'));
+      await editor.evaluate(() => window.testResumeBitmap());
+      await editor.waitForFunction(key => window.testMessages.some(m => m.method === key), method);
+      const snapshots = () => editor.evaluate(key => window.testMessages
+        .filter(m => m.method === key || m.method === 'clipboard.copyJsonText')
+        .map(({ params: { payload } }) => [payload.pages[1].annotations[0].text, payload.changedSinceSnapshot]), method);
+      assert.deepEqual(await snapshots(), [['New text during encoding', false], ['Keep this note', true]]);
+
+      await submit();
+      await editor.waitForFunction(key => window.testMessages.filter(m => m.method === key).length === 2, method);
+      assert.deepEqual((await snapshots()).at(-1), ['New text during encoding', false]);
+    });
+  }
+
+  await t.test('replacing the AI request while encoding never submits the old snapshot to the new client', async (t) => {
+    const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => editor.close());
+    editor.setDefaultTimeout(8000);
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url + '?validation-masked');
+    const finish = editor.getByRole('button', { name: 'Finish and Return to AI', exact: true });
+    await finish.waitFor();
+    await editor.evaluate(() => {
+      window.testDesktopEvent('agent.state', { active: true, agentGeneration: 11 });
+      window.testPauseBitmap = true;
+    });
+    await finish.click();
+    await editor.waitForFunction(() => window.testResumeBitmap);
+    await editor.evaluate(() => {
+      window.testDesktopEvent('agent.state', { active: true, agentGeneration: 12 });
+      window.testDesktopEvent('agent.state', { active: false, agentGeneration: 11 });
+      window.testResumeBitmap();
+    });
+    await finish.click();
+    await editor.waitForFunction(() => window.testMessages.some(m => m.method === 'agent.complete'));
+    assert.deepEqual(await editor.evaluate(() => window.testMessages.filter(m => m.method === 'agent.complete')
+      .map(m => m.params.agentGeneration)), [12]);
   });
 
   await t.test('a failed canvas encode blocks submission and pinning until the edited page can be rendered', async (t) => {
@@ -2114,6 +2973,37 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     assert.equal(await workbench.locator('.note-card.validation-error').count(), 0);
   });
 
+  await t.test('a native restore follows the workspace through Settings and ignores late errors after replacement', async (t) => {
+    const editor = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
+    t.after(() => editor.close());
+    editor.setDefaultTimeout(8000);
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url + '?explode-crop');
+    const button = (name) => editor.getByRole('button', { name, exact: true });
+    const board = editor.locator('.artboard');
+    await button('Crop').click();
+    await button('Apply Crop').click();
+    await editor.waitForFunction(() => document.querySelector('.artboard').style.aspectRatio === '806 / 404');
+    await editor.evaluate(() => { window.testDelayUndo = true; });
+    await button('Undo').click();
+    await editor.waitForFunction(() => window.testCommitUndo);
+    await button('Settings and About').click();
+    await board.waitFor({ state: 'detached' });
+    await editor.evaluate(() => { window.testCommitUndo(); window.testFailUndo = null; });
+    await button('Back to Workspace').click();
+    assert.equal(await board.evaluate(el => el.style.aspectRatio), '960 / 480');
+    await button('Redo').click();
+    await editor.waitForFunction(() => window.testFailUndo);
+    await editor.evaluate(() => window.testNewWorkspace());
+    await editor.waitForFunction(() => [...document.querySelectorAll('button')].some(el =>
+      el.getAttribute('aria-label') === 'Redo' && el.disabled));
+    await editor.evaluate(() => window.testFailUndo());
+    await button('Crop').click();
+    assert.ok(await button('Apply Crop').isEnabled());
+    assert.equal(await editor.getByText('Old undo failed').count(), 0);
+    assert.equal(await board.evaluate(el => el.style.aspectRatio), '960 / 480');
+  });
+
   await t.test('asynchronous crops keep their page, current edits, and undo history', async (t) => {
     const cropTest = await newPage({ viewport: { width: 1400, height: 900 }, locale: 'en' });
     t.after(() => cropTest.close());
@@ -2186,12 +3076,29 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     assert.equal(await board.locator('.box-annotation-rect').count(), 1);
     await button('Undo').click();
     assert.equal(await dimensions(), '806 / 404');
+    await cropTest.evaluate(() => { window.testDelayUndo = true; });
     await button('Undo').click();
-    assert.equal(await dimensions(), '960 / 480');
+    await cropTest.waitForFunction(() => window.testFailUndo);
+    assert.equal(await dimensions(), '806 / 404', 'wait for native restore before changing the canvas');
+    assert.ok(await button('Undo').isDisabled());
+    assert.ok(await button('Redo').isDisabled());
+    await cropTest.keyboard.press('Control+z');
+    await cropTest.evaluate(() => window.testDesktopEvent('workspace.requestSnapshot', { request: 'restoring' }));
+    await cropTest.waitForFunction(() => window.testMessages.some(m => m.method === 'workspace.snapshot'));
+    assert.ok(await cropTest.evaluate(() => window.testMessages.some(m =>
+      m.method === 'workspace.snapshot' && m.params.request === 'restoring' && m.params.payload === undefined)));
+    await cropTest.evaluate(() => window.testFailUndo());
+    await cropTest.getByText('Old undo failed').waitFor();
+    assert.equal(await dimensions(), '806 / 404');
+    assert.ok(await button('Undo').isEnabled(), 'the same crop can be retried after failure');
+    await cropTest.evaluate(() => { window.testCommitUndo = null; });
+    await button('Undo').click();
+    await cropTest.waitForFunction(() => window.testCommitUndo);
     await select('two');
     assert.equal(await board.locator('.box-annotation-rect').count(), 0);
-
+    await cropTest.evaluate(() => { window.testDelayUndo = false; window.testCommitUndo(); });
     await select('one');
+    assert.equal(await dimensions(), '960 / 480');
     await openCrop();
     await apply.click();
     await cropTest.waitForFunction(() => window.testMessages.filter(({ method, params }) =>
@@ -2257,6 +3164,9 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
       window.testPublishPages();
     });
     await cropTest.locator('[data-page-id="two"]').waitFor({ state: 'detached' });
+    assert.deepEqual(await cropTest.evaluate(() => window.testMessages.filter(({ method }) => method === 'image.updatePage')
+      .map(({ params }) => [params.generation, Boolean(params.layoutPage)])),
+    [[1, false], [1, true], [1, true], [1, false], [2, false], [2, true], [2, false]]);
     const changesAfterDelete = await cropTest.evaluate(() =>
       window.testMessages.filter(({ method }) => method === 'workspace.changed').length);
     await commit();

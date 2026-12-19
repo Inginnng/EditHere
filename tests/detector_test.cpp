@@ -3,6 +3,7 @@
 #include <QElapsedTimer>
 #include <QPainter>
 #include <QTest>
+#include <algorithm>
 using namespace h2d;
 class DetectorTests : public QObject {
     Q_OBJECT
@@ -27,6 +28,56 @@ class DetectorTests : public QObject {
         return false;
     }
   private slots:
+    void mergingPassesKeepsDistinctControlsAndCaptureMetadata() {
+        auto native = manualTarget();
+        native["source"] = "uia";
+        native["automationId"] = "input";
+        auto vision = manualTarget();
+        vision["source"] = "vision";
+        const QRect field(80, 120, 1000, 150), icon(20, 20, 16, 16), manual(80, 320, 400, 80);
+        QVector<Candidate> blocks{{field, native}, {icon, vision}, {manual, manualTarget()}};
+        const QRect panel = field.adjusted(-6, -6, 6, 6);
+        const QRect adjacent = field.translated(0, field.height());
+        const QRect small = icon.adjusted(2, 2, -2, -2);
+        const QRect autoBox = manual.adjusted(1, 1, -1, -1);
+        mergeDetectedBlocks(blocks, {{field.adjusted(-1, -1, 2, 2), vision}, {icon, vision},
+                                     {panel, vision}, {adjacent, vision}, {small, vision}, {autoBox, vision}});
+        QCOMPARE(blocks.size(), 7);
+        QCOMPARE(blocks.first().bounds, field);
+        QCOMPARE(blocks.first().target, native);
+        QCOMPARE(blocks[3].bounds, panel);
+        QCOMPARE(blocks[4].bounds, adjacent);
+        QCOMPARE(blocks[5].bounds, small);
+        QCOMPARE(blocks[6].bounds, autoBox);
+    }
+    void duplicateToleranceTracksSamplingResolution() {
+        auto target = manualTarget();
+        target["source"] = "vision";
+        const QRect field(50, 80, 900, 120);
+        const Candidate crop{field.adjusted(-1, -2, 4, 1), target, 2};
+        QVector<Candidate> native{{field, target}};
+        mergeDetectedBlocks(native, {crop});
+        QCOMPARE(native.size(), 2);
+
+        // A 5K screen is sampled at about one pixel per five original pixels.
+        QImage screen(5120, 480, QImage::Format_RGB32);
+        screen.fill(Qt::white);
+        QPainter p(&screen);
+        p.fillRect(field, Qt::black);
+        p.end();
+        const auto found = detectBlocks(screen);
+        const auto match = std::find_if(found.cbegin(), found.cend(), [](const Candidate &c) {
+            return c.target["method"] == "color-region" && c.bounds.contains(450, 120);
+        });
+        QVERIFY(match != found.cend());
+        QVector<Candidate> captured{*match};
+        const Candidate shifted{match->bounds.adjusted(-1, -2, 4, 1), target, 2};
+        const Candidate distinct{match->bounds.adjusted(-1, -2, 7, 1), target, 2};
+        mergeDetectedBlocks(captured, {shifted, distinct});
+        QCOMPARE(captured.size(), 2);
+        QCOMPARE(captured.first().bounds, match->bounds);
+        QCOMPARE(captured.last().bounds, distinct.bounds);
+    }
     void ignoreOversizedColorRegions() {
         QImage image(200, 100, QImage::Format_RGB32);
         image.fill(Qt::white);
@@ -199,6 +250,19 @@ class DetectorTests : public QObject {
         QVERIFY(has(candidates, {530, 30, 360, 360}, "table-outer"));
         QVERIFY(!has(candidates, {30, 30, 860, 360}));
         QVERIFY(has(candidates, {40, 480, 199, 79}, "table-frame"));
+    }
+    void grayscaleRulesRespectPaddedScanlines() {
+        // External image buffers can have substantially more padding than Qt's default.
+        constexpr int width = 641, height = 301, stride = 768;
+        QByteArray storage(stride * height, char(0));
+        QImage gray(reinterpret_cast<uchar *>(storage.data()), width, height, stride, QImage::Format_Grayscale8);
+        const auto image = grid(gray.size(), {33, 27, 480, 200}, 4, 2, Qt::white, QColor("#f3f3f3"))
+                               .convertToFormat(QImage::Format_Grayscale8);
+        for (int y = 0; y < height; ++y)
+            std::copy_n(image.constScanLine(y), width, gray.scanLine(y));
+        const auto candidates = detectTableBlocks(gray);
+        QVERIFY(has(candidates, {33, 27, 480, 200}, "table-outer"));
+        QVERIFY(has(candidates, {393, 127, 120, 100}, "table-cell"));
     }
     void rejectsNonGridTextureAndLines() {
         QImage image(800, 600, QImage::Format_RGB32);

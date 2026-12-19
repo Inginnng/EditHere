@@ -1,6 +1,7 @@
 #include "feedback_test_helpers.h"
 #include "detector.h"
 #include "model.h"
+#include "imageset.h"
 #include "videoproject.h"
 #include <QBuffer>
 #include <QDateTime>
@@ -392,6 +393,7 @@ class CoreTests : public QObject {
         project.frames[1].document.notes[0].parent->state = ParentState::Child;
         FeedbackExportOptions options; options.mode = ImageExportMode::Embedded;
         const auto feedback = buildVideoFeedbackBundle(project, options);
+        QCOMPARE(feedback.annotationCount, 3); // Point, textless movement and its child.
         const auto root = QJsonDocument::fromJson(feedback.json).object();
         QVERIFY(root.contains("exportedAt"));
         QCOMPARE(root["objects"].toArray().size(), 3); // point, movement, child
@@ -514,6 +516,7 @@ class CoreTests : public QObject {
         const auto exported = exportFeedback(restored, true);
         const auto exportedObjects = exported["objects"].toArray();
         QCOMPARE(exportedObjects.size(), 4);
+        QCOMPARE(buildFeedbackBundle(restored).annotationCount, 7);
         for (qsizetype i = 1; i < exportedObjects.size(); ++i)
             QCOMPARE(exportedObjects[i].toObject()["annotations"].toArray().size(), 2);
         QVERIFY_THROWS_NO_EXCEPTION(loadFeedback(exported, {}));
@@ -1899,6 +1902,90 @@ class CoreTests : public QObject {
                                                {"annotations", annotations}}}}};
         QVERIFY_EXCEPTION_THROWN(loadFeedback(feedback, image), std::runtime_error);
     }
+    void exportedCountTracksVisibleObjectsAndOcrPreference() {
+        QImage image(100, 100, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        auto document = fromImage(image, "demo", "Count");
+        Note ocr;
+        ocr.isPoint = false;
+        ocr.rect = QRect(10, 10, 20, 20);
+        ocr.movementSource = QRectF(ocr.rect);
+        ocr.recognizedText = {{"text", "Only OCR"}, {"engine", "test"}};
+        document.notes.append(ocr);
+        ImageSet set;
+        set.name = "Review";
+        set.pages = {{"page", "Page", document}};
+        set.groupNotes = {QJsonObject{{"text", "Group feedback"}}};
+        VideoProject video;
+        video.source = "source.mp4";
+        video.frames = {{1000, document}};
+        FeedbackExportOptions options;
+        for (const auto include : {true, false}) {
+            options.includeRecognizedText = include;
+            const auto expected = include ? 1 : 0;
+            const auto single = buildFeedbackBundle(document, options);
+            QCOMPARE(single.annotationCount, expected);
+            QCOMPARE(QJsonDocument::fromJson(single.json).object()["objects"].toArray().size(), expected);
+            const auto gallery = buildImageSetFeedbackBundle(set, options);
+            QCOMPARE(gallery.annotationCount, expected + 1);
+            QCOMPARE(gallery.files.size(), expected);
+            QCOMPARE(QJsonDocument::fromJson(gallery.json).object()["pages"].toArray().size(), expected);
+            const auto frames = buildVideoFeedbackBundle(video, options);
+            QCOMPARE(frames.annotationCount, expected);
+            QCOMPARE(QJsonDocument::fromJson(frames.json).object()["frames"].toArray().size(), expected);
+        }
+        document.notes.clear();
+        document.embeddedImages.append({"badge", "badge.png", {}, {10, 10, 40, 40}, {}, image, "image/png", document.png});
+        options.mode = ImageExportMode::None;
+        QCOMPARE(documentAnnotationCount(document), 1);
+        QCOMPARE(buildFeedbackBundle(document, options).annotationCount, 1);
+        synchronizeEmbeddedImageNotes(document);
+        QCOMPARE(documentAnnotationCount(document), 1);
+        QCOMPARE(buildFeedbackBundle(document, options).annotationCount, 1);
+    }
+
+    void feedbackCannotOverwriteAnOriginalWithItsOwnPreview() {
+        auto document = fromImage(exampleImage(), "demo", "Preview");
+        FeedbackExportOptions options;
+        options.preview = true;
+        options.imageFile = "frame.annotated.png";
+        for (const auto *name : {"frame.annotated.png", "FRAME.annotated.png"}) {
+            options.previewFile = name;
+            QVERIFY_EXCEPTION_THROWN(buildFeedbackBundle(document, options), std::runtime_error);
+        }
+    }
+
+    void importReservesOcrNotesBeforeOptionalMovementCards() {
+        QImage image(100, 100, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        auto document = fromImage(image, "demo", "Slots");
+        document.layout = importLayoutSequences({{{10, 10, 20, 20}, {{50, 50, 20, 20}}}}, image.size());
+        for (int i = 1; i < MaxNotes; ++i) {
+            Note note;
+            note.isGlobal = true;
+            note.comment = "Comment";
+            document.notes.append(note);
+        }
+        Note ocr;
+        ocr.isPoint = false;
+        ocr.rect = QRect(3, 65, 20, 12);
+        ocr.movementSource = QRectF(ocr.rect);
+        ocr.recognizedText = {{"text", "Keep this"}, {"engine", "test"}};
+        document.notes.append(ocr);
+        auto feedback = exportFeedback(document, true);
+        auto objects = feedback["objects"].toArray();
+        QCOMPARE(objects.size(), MaxNotes + 1);
+        QVERIFY(objects.last().toObject().contains("movement"));
+        const auto move = objects.takeAt(objects.size() - 1);
+        objects.prepend(move);
+        feedback["objects"] = objects;
+        const auto restored = loadFeedback(feedback, {});
+        QCOMPARE(restored.notes.size(), MaxNotes);
+        QCOMPARE(restored.notes.last().recognizedText.value("text").toString(), QString("Keep this"));
+        QCOMPARE(layoutMovements(*restored.layout).size(), 1);
+        QCOMPARE(buildFeedbackBundle(restored).annotationCount, MaxNotes + 1);
+    }
+
     void objectFeedbackLimitsCountAnnotationsAndMovementsSeparately() {
         QImage image(100, 100, QImage::Format_RGB32);
         image.fill(Qt::white);

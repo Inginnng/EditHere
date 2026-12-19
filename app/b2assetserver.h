@@ -42,7 +42,11 @@ class B2AssetServer final : public QObject {
     QTcpServer *server_ = nullptr;
     QString distDir_;
     QString token_;
-    QHash<QString, QByteArray> images_;
+    struct Media {
+        quint64 version;
+        QByteArray png;
+    };
+    QHash<QString, Media> images_;
     quint64 mediaVersion_ = 0;
 };
 

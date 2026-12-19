@@ -5,7 +5,7 @@ fixture implements Snapshot/Restore in a disposable JSON file; the separate NSIS
 suite checks the real integration script against an isolated HKCU namespace.
 """
 import ctypes
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -394,10 +394,27 @@ class MaintenanceTests(unittest.TestCase):
             first.communicate()
 
     def test_handoff_cancel_before_ack_leaves_original_intact(self):
+        self.cancel_handoff()
+
+    def test_cancel_reclaims_verified_package_after_sharing_lock(self):
+        self.cancel_handoff(package=True, locked=True)
+
+    def test_cancel_preserves_replaced_package_and_unknown_files(self):
+        self.cancel_handoff(package=True, replaced=True)
+
+    def cancel_handoff(self, *, package=False, locked=False, replaced=False):
         handoff = Path(tempfile.gettempdir()) / ("EditHere-update-" + uuid.uuid4().hex)
         handoff.mkdir()
         token = uuid.uuid4().hex
-        (handoff / "request.json").write_text(json.dumps({"target": str(self.target), "version": VERSION, "token": token}))
+        request = {"target": str(self.target), "version": VERSION, "token": token}
+        download = handoff / "EditHereSetup.exe"
+        if package:
+            download.write_bytes(b"installer fixture")
+            request.update(package=download.name, sha256=hashlib.sha256(download.read_bytes()).hexdigest())
+        if replaced:
+            download.write_bytes(b"changed by user")
+            (handoff / "note.txt").write_bytes(b"preserve")
+        (handoff / "request.json").write_text(json.dumps(request))
         process = subprocess.Popen(self.command(stage=self.stage(), HandoffId=handoff.name), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
             deadline = time.monotonic() + 15
@@ -409,13 +426,24 @@ class MaintenanceTests(unittest.TestCase):
             else:
                 self.fail("installer did not send READY")
             self.assert_old_intact()
-            (handoff / "ack.json").write_text(json.dumps({"action": "cancel", "token": token}))
-            output, errors = process.communicate(timeout=20)
+            with windows_handle(download) if locked else nullcontext():
+                (handoff / "ack.json").write_text(json.dumps({"action": "cancel", "token": token}))
+                output, errors = process.communicate(timeout=20)
+                if locked:
+                    time.sleep(3.5)
+                    self.assertTrue(download.exists())
             self.assertEqual(process.returncode, 1, output.decode(errors="replace") + errors.decode(errors="replace"))
             self.assert_old_intact()
             self.assertEqual(self.receipt()["status"], "cancelled")
             self.assertFalse(self.receipt()["acknowledged"])
             deadline = time.monotonic() + 10
+            if replaced:
+                while (handoff / "request.json").exists() and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                self.assertEqual({file.name for file in handoff.iterdir()}, {download.name, "note.txt"})
+                self.assertEqual(download.read_bytes(), b"changed by user")
+                self.assertEqual((handoff / "note.txt").read_bytes(), b"preserve")
+                return
             while handoff.exists() and time.monotonic() < deadline:
                 time.sleep(0.1)
             self.assertFalse(handoff.exists(), "worker did not reclaim its cancelled handoff")

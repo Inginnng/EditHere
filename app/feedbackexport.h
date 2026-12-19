@@ -21,6 +21,7 @@ struct FeedbackBundle {
     QMap<QString, QByteArray> files;
     QString imageFile;
     QString previewFile;
+    int annotationCount = 0; // Count the exported projection, including textless visible objects.
 };
 inline bool safeFeedbackImageName(const QString &name, bool jpegOnly = false) {
     static const QRegularExpression invalid("[\\\\/:*?\"<>|\\x{0000}-\\x{001f}]");

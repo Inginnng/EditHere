@@ -30,6 +30,9 @@ QByteArray serializeVideoFeedback(const VideoProject &project, const FeedbackExp
 // The legacy compression argument is ignored; screenshot bytes stay lossless.
 QByteArray serializeVideoFeedback(const VideoProject &project, bool embed, bool compress = false, bool includeRecognizedText = true);
 FeedbackBundle buildVideoFeedbackBundle(const VideoProject &project, const FeedbackExportOptions &options = {});
+// Project storage preserves editable layers and subpixel geometry even when
+// there is no visible feedback at the final pixel resolution.
+bool hasEditableVideoFrame(const Document &document);
 int videoAnnotationCount(const VideoProject &project);
 QString videoTimeLabel(qint64 ms);
 } // namespace h2d

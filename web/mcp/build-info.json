@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "hashEncoding": "utf8-lf",
   "sources": {
-    "CMakeLists.txt": "ef840cc8a82f67e7be879f87621011d18a70914568e0c02534fcca44a9409a5f",
+    "CMakeLists.txt": "62ff366b22fd85ca5d708ef33be3d95e15c8fbcba3209a652a49710f5b3bd147",
     "assets/brand/edithere-lockup-light.svg": "b72ec4ea0d71cf847bacfd2ac5b5420fe0b5f081bf50881c62a9789f8380049b",
     "assets/brand/edithere-lockup.svg": "9f767de272079f89a146619fb764662eb9c96b7fe20ea8472c3671538b2b69f2",
     "assets/icons/edithere.svg": "a24583e793eae6bf3c70308ff36de9cb363ef1b7d0e8c7cd9db2010f7bbd51e8",
@@ -79,7 +79,7 @@
     "assets/ui-icons/manifest.json": "bd01e312c38126bd6dc9bad4f6351e89417c06aff52cfba8f24c7546c0cb24a1",
     "shared/embedded-images.css": "26d44a2a0863e14ce8906be065ecdf6f93cd719141d203038c27a9bef6f01b9d",
     "shared/embedded-images.mjs": "9a2e6de4f03c0d00c1c9b26fb02bcb79f2cb6e0f7e1783d75809a862ad894cc3",
-    "web/agent-session.cjs": "cdab0db3fef17e1ad55d6697263dffdfa667190387ee4f2c661af5a9fdf8256f",
+    "web/agent-session.cjs": "463ead328ac6a214d1692951b0d83a57b19bc55f6f0c69a4f104bede36e02ef5",
     "web/build.cjs": "95061c00a32bd6468baa3b8f30d582e5864a9f0f05849be153740ce7d712b42a",
     "web/image-set.cjs": "422769015af8b2804a3a7d03da3fbe64498417a57ddcbc9f1d0d9bd0e6f149d1",
     "web/mcp/build.mjs": "c510681fda650a735f02c72a9e81f1435db9623a3b9769882db905f314f9f356",
@@ -87,23 +87,23 @@
     "web/mcp/package.json": "4ca49659c74be8efbca3f09e511fb3e5f18b7aa9ba8574e97df943426f2043d8",
     "web/mcp/server.mjs": "969ba6d4bdb5c9aa9837e1a3dddab765a1b55bc380a05b130752874e11add1a3",
     "web/src/agent.js": "953e0e5d27b11ab02886aac23f69d02d86e1a612507ac2b7c25f12be8b212296",
-    "web/src/app.js": "fed54f3d287b134d9c62d9a4422d9ab40cda7dfe6d38ae4aa0c3b3135bb5189a",
+    "web/src/app.js": "80a4c87a6569b8876fe6f5b17e70468ce0a8d25a5e2eb2f38ae6405157fe9721",
     "web/src/bundle.js": "55db9c2aa41d934e7e9fb7fa1dba19d1d8c3bc66d645527b2e640ba74450c17b",
     "web/src/detector.js": "0eaebc8322da879ac60934888f9b1bc645f0e1b49c7de171102b9674e9b6cf8d",
-    "web/src/dsh-bridge.js": "76e04ff8ffdf37f29960a78102bd734b1b3aa7daea990fd7904f7e4137d19581",
+    "web/src/dsh-bridge.js": "96bedb6bb6cb93c6027de3a893e39bd3fea285bb3e99c9a5d8c1ff8c265b4b54",
     "web/src/feedback.js": "9bc239ca8a76a9c2e267b69b66ef5ff6e50b45b129ae6707cb555f6555abb802",
     "web/src/help.css": "320279c850481e36cc524fd20494674e2045204c775338e20663bd69982189af",
     "web/src/help.js": "0a8bd875eae82469cb3fcac699c0d0064f53bfe423b932f9c7e3444a82cca90c",
     "web/src/image-format.js": "3f2bf1a77067f29233b385e418b02dfe73643b8d1e14dd0754aad33c9e42e5b8",
-    "web/src/layout.js": "8775797c7952609b8707a20ac83d2522be5c55b2797083b4ad2c1413c29e66c0",
+    "web/src/layout.js": "0474dbe28b55852a93a594565fb5323c79465275aad4f2b4b6ae645f4b2ddd2e",
     "web/src/mcp-app.js": "b0b2fdf2b5fb6f7e63650b70e2204f23aa5db6bb3b5c4c92ec9f28786a059a90",
     "web/src/shell.html": "bca156f83e18a31b3b33f873cc669968498da726c2cc4c284ff3b18a05fcfbe3",
-    "web/src/style.css": "a53a8593aa556343f48b90bdce88fae23e52553bc85ecffcf8fb265e4c1c00cb",
-    "web/src/ui.js": "94185cc3f7e0e6e170b709b82b542d0d6b4bfed2778b8bcd1f3d2ad86ef149e9"
+    "web/src/style.css": "c79feaf7809ba3ae01587615f68def7dce465ad4f317e1bf47facd611547d17a",
+    "web/src/ui.js": "161b521bf1b5ad322ae432a2ea63197ed796a2f0291976510c8cc3a5bf62ec0b"
   },
   "artifacts": {
-    "web/EditHere.mcp.html": "8b72dba709a9b47024e0b1f27c92fda0af6f8a6f629f9858d7c9f3cd4b3ca9df",
-    "web/mcp/server.bundle.cjs": "d4e44517e9a7f743a29c8aeda8f666ac71887283eef64038986e0ddce500cc44",
+    "web/EditHere.mcp.html": "6665619060e49713081c8d4c1e571dba58c1deeb56346589143dceda19819221",
+    "web/mcp/server.bundle.cjs": "cd1c37a62e914b1d330eb10c1cf2ff96fd86e2557e9dba6e0b73674d19abbc6b",
     "web/MCP-THIRD-PARTY-NOTICES.md": "507ce6aa295ec02125d556f2f1f7ee64790f79bba46b777e42931ddbfada6692"
   }
 }

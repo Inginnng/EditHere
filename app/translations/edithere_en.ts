@@ -70,6 +70,11 @@
 <context>
     <name>h2d</name>
     <message>
+        <location filename="../projectfiles.cpp" line="38"/>
+        <source>这个路径用于保存 AI 反馈，请另选文件。</source>
+        <translation>This path is reserved for AI feedback. Choose a different file.</translation>
+    </message>
+    <message>
         <location filename="../aifeedbacksnapshot.cpp" line="16"/>
         <source>贴图的 source 也位于结果图中。</source>
         <translation>The source of an embedded image also refers to the result image.</translation>
@@ -2291,6 +2296,16 @@
         <translation>Duplicate annotation ID on this page.</translation>
     </message>
     <message>
+        <location filename="../imageset.cpp" line="39"/>
+        <source>组图最多允许 64 页，请减少页面数量。</source>
+        <translation>An image set can contain up to 64 pages. Remove some pages and try again.</translation>
+    </message>
+    <message>
+        <location filename="../imageset.cpp" line="47"/>
+        <source>组图总像素超过 1.28 亿或图片总大小超过 384 MiB，请减少或缩小图片。</source>
+        <translation>The image set exceeds 128 million pixels or 384 MiB. Use fewer or smaller images.</translation>
+    </message>
+    <message>
         <location filename="../imageset.cpp" line="57"/>
         <source>图集批注文字超过 10000 个 UTF-16 码元。</source>
         <translation>Image-set note text exceeds 10000 UTF-16 code units.</translation>
@@ -3264,6 +3279,10 @@ Cancel this session and return?</translation>
         <translation>The workspace has changed. Save again.</translation>
     </message>
     <message>
+        <source>生成反馈时工作台内容发生了变化，请重新提交。</source>
+        <translation>The workspace changed while feedback was being prepared. Please submit again.</translation>
+    </message>
+    <message>
         <location filename="../b2window.cpp" line="1795"/>
         <location filename="../b2window.cpp" line="1806"/>
         <source>工作台页面尚未同步，请重新保存。</source>
@@ -3308,11 +3327,6 @@ Cancel this session and return?</translation>
         <location filename="../b2window.cpp" line="1797"/>
         <source>JSON 文件 (*.json);;全部文件 (*.*)</source>
         <translation>JSON files (*.json);;All files (*.*)</translation>
-    </message>
-    <message>
-        <location filename="../b2window.cpp" line="1817"/>
-        <source>这个路径用于保存 AI 反馈，请将草稿另存为其他文件。</source>
-        <translation>Choose a different file for the draft. This path is reserved for AI feedback.</translation>
     </message>
 </context>
 <context>

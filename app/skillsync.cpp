@@ -73,6 +73,16 @@ QStringList bundledDataDirectories(const QString &appDir) {
 #elif defined(Q_OS_LINUX)
     directories << dir.filePath("../share/edithere");
 #endif
+    // The macOS development bundle and its CLI are siblings in the build tree.
+    const auto addBuildRuntime = [&](const QString &relative) {
+        const auto runtime = dir.filePath(relative);
+        if (QFileInfo(QDir(runtime).filePath(".edithere-build")).isFile())
+            directories << runtime;
+    };
+    addBuildRuntime("edithere-runtime");
+#ifdef Q_OS_MACOS
+    addBuildRuntime("../../../edithere-runtime");
+#endif
     directories << dir.filePath("..");
     return directories;
 }
@@ -204,23 +214,12 @@ bool copyDirectoryTree(const QString &srcDir, const QString &dstDir, QString *er
     return true;
 }
 
+QString nodeExecutable() {
+    const auto executable = QStandardPaths::findExecutable("node");
+    return executable.isEmpty() ? QStringLiteral("node") : normPath(executable);
+}
+
 QString buildLocalInstallationMarkdown(const SkillSyncSnapshot &snapshot) {
-    QString nodeExec = QStandardPaths::findExecutable("node");
-    if (nodeExec.isEmpty()) nodeExec = QStringLiteral("node");
-    nodeExec = normPath(nodeExec);
-
-    QJsonObject mcpConfig;
-    if (!snapshot.unifiedMcpPath.isEmpty()) {
-        mcpConfig = QJsonObject{
-            {"mcpServers", QJsonObject{
-                {"edithere", QJsonObject{
-                    {"command", nodeExec},
-                    {"args", QJsonArray{snapshot.unifiedMcpPath}},
-                }},
-            }},
-        };
-    }
-
     QStringList lines;
     lines << "# Local EditHere Entry Points"
           << ""
@@ -229,7 +228,7 @@ QString buildLocalInstallationMarkdown(const SkillSyncSnapshot &snapshot) {
     if (!snapshot.unifiedCliPath.isEmpty() || !snapshot.unifiedMcpPath.isEmpty()) {
         lines << "## Unified CLI & MCP (Auto-Routes Desktop or Web)"
               << ""
-              << "- Node.js: `" + nodeExec + "`";
+              << "- Node.js: `" + nodeExecutable() + "`";
         if (!snapshot.unifiedCliPath.isEmpty())
             lines << "- Unified CLI: `" + snapshot.unifiedCliPath + "`";
         if (!snapshot.unifiedMcpPath.isEmpty())
@@ -242,11 +241,12 @@ QString buildLocalInstallationMarkdown(const SkillSyncSnapshot &snapshot) {
                   ? "- Path (desktop-app): `" + snapshot.cliPath + "`"
                   : "- Desktop CLI binary was not located next to EditHere.")
           << "";
-    if (!mcpConfig.isEmpty()) {
+    const auto snippet = unifiedMcpSnippet(snapshot.unifiedMcpPath);
+    if (!snippet.isEmpty()) {
         lines << "## Host MCP Configuration Snippet"
               << ""
               << "```json"
-              << QString::fromUtf8(QJsonDocument(mcpConfig).toJson(QJsonDocument::Indented)).trimmed()
+              << snippet
               << "```"
               << "";
     }
@@ -314,6 +314,18 @@ QString resolveBundledSkillDir(const QString &appDir) {
     return marker.isEmpty() ? QString() : QFileInfo(marker).absolutePath();
 }
 
+QString resolveBundledMcpPath(const QString &appDir) {
+    const QString base = appDir.isEmpty() ? QCoreApplication::applicationDirPath() : appDir;
+    return resolveBundledFile(base, QStringLiteral("cli/unified-mcp.mjs"));
+}
+
+QString unifiedMcpSnippet(const QString &mcpPath) {
+    if (mcpPath.isEmpty()) return {};
+    const QJsonObject server{{"command", nodeExecutable()}, {"args", QJsonArray{mcpPath}}};
+    const QJsonObject config{{"mcpServers", QJsonObject{{"edithere", server}}}};
+    return QString::fromUtf8(QJsonDocument(config).toJson(QJsonDocument::Indented)).trimmed();
+}
+
 SkillSyncSnapshot inspectHostSkills(const QString &homeDir, const QString &codexHome, const QString &appDir) {
     const QString base = appDir.isEmpty() ? normPath(QCoreApplication::applicationDirPath()) : normPath(appDir);
     SkillSyncSnapshot snapshot;
@@ -331,7 +343,7 @@ SkillSyncSnapshot inspectHostSkills(const QString &homeDir, const QString &codex
     snapshot.cliPath = resolveBundledFile(base, QStringLiteral("edithere-cli"));
 #endif
     snapshot.unifiedCliPath = resolveBundledFile(base, QStringLiteral("cli/edithere.mjs"));
-    snapshot.unifiedMcpPath = resolveBundledFile(base, QStringLiteral("cli/unified-mcp.mjs"));
+    snapshot.unifiedMcpPath = resolveBundledMcpPath(base);
 
     const auto defs = hostDefinitions(homeDir, codexHome);
     snapshot.hosts.reserve(defs.size());

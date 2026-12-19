@@ -70,6 +70,11 @@
 <context>
     <name>h2d</name>
     <message>
+        <location filename="../projectfiles.cpp" line="38"/>
+        <source>这个路径用于保存 AI 反馈，请另选文件。</source>
+        <translation>這個路徑用於儲存 AI 回饋，請另選檔案。</translation>
+    </message>
+    <message>
         <location filename="../aifeedbacksnapshot.cpp" line="16"/>
         <source>贴图的 source 也位于结果图中。</source>
         <translation>貼圖的 source 也位於結果圖中。</translation>
@@ -2291,6 +2296,16 @@
         <translation>同一頁有重複的批註編號。</translation>
     </message>
     <message>
+        <location filename="../imageset.cpp" line="39"/>
+        <source>组图最多允许 64 页，请减少页面数量。</source>
+        <translation>組圖最多允許 64 頁，請減少頁面數量。</translation>
+    </message>
+    <message>
+        <location filename="../imageset.cpp" line="47"/>
+        <source>组图总像素超过 1.28 亿或图片总大小超过 384 MiB，请减少或缩小图片。</source>
+        <translation>組圖總像素超過 1.28 億或圖片總大小超過 384 MiB，請減少或縮小圖片。</translation>
+    </message>
+    <message>
         <location filename="../imageset.cpp" line="57"/>
         <source>图集批注文字超过 10000 个 UTF-16 码元。</source>
         <translation>圖集批註文字超過 10000 個 UTF-16 碼元。</translation>
@@ -3264,6 +3279,10 @@
         <translation>工作區已切換，請重新儲存。</translation>
     </message>
     <message>
+        <source>生成反馈时工作台内容发生了变化，请重新提交。</source>
+        <translation>產生回饋時工作區內容已變更，請重新提交。</translation>
+    </message>
+    <message>
         <location filename="../b2window.cpp" line="1795"/>
         <location filename="../b2window.cpp" line="1806"/>
         <source>工作台页面尚未同步，请重新保存。</source>
@@ -3308,11 +3327,6 @@
         <location filename="../b2window.cpp" line="1797"/>
         <source>JSON 文件 (*.json);;全部文件 (*.*)</source>
         <translation>JSON 檔案 (*.json);;所有檔案 (*.*)</translation>
-    </message>
-    <message>
-        <location filename="../b2window.cpp" line="1817"/>
-        <source>这个路径用于保存 AI 反馈，请将草稿另存为其他文件。</source>
-        <translation>這個路徑用於儲存 AI 回饋，請將草稿另存為其他檔案。</translation>
     </message>
 </context>
 <context>

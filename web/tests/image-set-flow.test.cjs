@@ -10,6 +10,7 @@ const root=path.resolve(process.env.EDITHERE_IMAGE_SET_ROOT||path.join(__dirname
 const {snapshotManifest,writeManifest,upsertPage,bundledProject,VERSION}=require(path.join(root,'web/image-set.cjs'));
 const {createPreviewServer}=require(path.join(root,'web/preview-server.cjs'));
 const {downloadText,ensureUtility}=require('./export-test-utils.cjs');
+const {pngData}=require('./image-fixture.cjs');
 const layout=require('../src/layout.js');
 const {chromium}=require(process.env.EDITHERE_PLAYWRIGHT_MODULE||path.resolve(root,'../EditHere宣传/动画/node_modules/playwright-core'));
 const executablePath=process.env.EDITHERE_BROWSER_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe';
@@ -31,6 +32,71 @@ async function main(){
   async function loadReview(filename){const created=sessions.create({...snapshotManifest(manifest),output:path.join(output,filename)});await page.goto(created.url);await page.waitForFunction(()=>document.body.dataset.agentState==='pending'&&document.querySelectorAll('[data-page]').length===2);return sessions.byId(created.sessionId);}
   async function editSettings(){await page.locator('[data-page="settings.preferences"]').click();if(await page.locator('body').getAttribute('data-inspector-open')!=='true')await page.locator('#inspect-toggle').click();await page.locator('#global').click();await page.locator('#note-text').fill('Move the save button closer to the title');await page.locator('#note-form [type="submit"]').click();await page.locator('#note-dialog').waitFor({state:'hidden'});}
   try{
+    // A 1272 × 668 CSS viewport at 150% is 1908 × 1002 device pixels. The old
+    // layout gave a 400 × 640 image 69% zoom under the inspector, far from center.
+    const portrait=await context.newPage();
+    portrait.on('pageerror',error=>errors.push(String(error)));
+    await portrait.setViewportSize({width:1272,height:668});
+    await portrait.goto(sessions.origin+'/EditHere.html');
+    await portrait.evaluate(async image=>EditHereWeb.loadAgentSet({name:'Portrait review',
+      pages:['one','two','three','four'].map(id=>({id,name:id,image}))}),pngData(400,640));
+    async function checkCenter({zoomed=false}={}){
+      const box=await portrait.evaluate(async()=>{
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        const rect=selector=>document.querySelector(selector).getBoundingClientRect().toJSON();
+        return {stage:rect('#stage'),strip:rect('#set-bar'),panel:rect('.sidebar'),tools:rect('.tools'),
+          header:rect('.header'),zoom:rect('.view-controls'),width:innerWidth,height:innerHeight};
+      });
+      const {stage,strip,panel,tools,header,width,height}=box;
+      const top=height<=430?strip.bottom:header.bottom,bottom=height<=430?tools.top:strip.top;
+      for(const item of [box.zoom,tools,strip,stage]){
+        assert(Math.abs(item.x+item.width/2-width/2)<1,'center controls, strip and portrait on the window: '+JSON.stringify(box));
+      }
+      assert(Math.abs(stage.y+stage.height/2-(top+bottom)/2)<1,
+        'the visible editing area remains the zoom center: '+JSON.stringify(box));
+      assert(strip.height<height/4&&(!panel.width||strip.bottom<=panel.top||strip.top>=panel.bottom),'the page strip clears both the canvas and inspector');
+      if(!zoomed)assert(stage.top>top&&stage.bottom<bottom&&stage.height>(bottom-top)*.8,'the page fills the available height');
+    }
+    await checkCenter();
+    await portrait.locator('#zoom-in').click();await checkCenter({zoomed:true});
+    await portrait.keyboard.press('0');await checkCenter();
+    await portrait.locator('#page-next').click();await checkCenter();
+    await portrait.locator('#panel-close').click();await checkCenter();
+    await portrait.locator('#inspect-toggle').click();await checkCenter();
+    for(const [width,height] of [[920,400],[720,360],[1000,560],[1272,668]]){
+      await portrait.setViewportSize({width,height});await checkCenter();
+    }
+    await portrait.close();
+    const pasted=await context.newPage();pasted.on('pageerror',error=>errors.push(String(error)));
+    pasted.on('dialog',dialog=>dialog.accept());
+    await pasted.goto(sessions.origin+'/EditHere.html');
+    async function pastePages(count){
+      await pasted.evaluate(({count,image})=>{
+        const data=new DataTransfer(),blob=new Blob([Uint8Array.from(atob(image.split(',')[1]),c=>c.charCodeAt(0))],{type:'image/png'});
+        for(let index=0;index<count;index++)data.items.add(new File([blob],'page-'+index+'.png',{type:blob.type}));
+        document.body.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+      },{count,image:pngData(24,32)});
+      await pasted.waitForFunction(()=>document.body.dataset.busy!=='true');
+    }
+    await pastePages(2);
+    assert.equal(await pasted.locator('[data-page]').count(),2);
+    await pastePages(62);
+    const fullSet=JSON.parse(await downloadText(pasted,'#save-project'));
+    assert.equal(fullSet.pages.length,64);
+    assert(fullSet.pages.every(page=>page.capture.source==='clipboard'));
+    assert.equal(fullSet.activeId,fullSet.pages.at(-1).id);
+    await pastePages(1);
+    assert.match(await pasted.locator('#toast').textContent(),/64/);
+    assert.equal(await pasted.evaluate(()=>EditHereWeb.feedback().pageIndex.length),64);
+    await pasted.reload();
+    await pasted.locator('#file-input').setInputFiles({name:'set.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(fullSet))});
+    await pasted.locator('.page-chip.active').waitFor();
+    assert.equal(await pasted.locator('.page-chip.active').getAttribute('data-page'),fullSet.activeId);
+    assert(await pasted.locator('.page-chip.active').evaluate(chip=>{
+      const box=chip.getBoundingClientRect(),strip=document.querySelector('#page-list').getBoundingClientRect();
+      return box.left>=strip.left-1&&box.right<=strip.right+1;
+    }),'the restored page must be visible in a long strip');
+    await pasted.close();
     let session=await loadReview('feedback-round1.json');await editSettings();
     assert.equal(await page.locator('[data-page-rename],[data-page-remove],[data-page][draggable="true"]').count(),0,'Agent-managed pages must keep their existing ownership');
     await page.screenshot({path:path.join(output,'web-set-review.png')});
@@ -141,10 +207,47 @@ async function main(){
       await dshPage.locator('#export').click();await dshPage.waitForFunction(()=>document.body.dataset.dshState==='completed');
       const saved=JSON.parse(fs.readFileSync(body.output,'utf8'));assert.equal(saved.pages.length,1);assert.equal(saved.pages[0].id,'settings.preferences');assert.equal(saved.pageIndex[0].imageFile,undefined);
       assert(fs.existsSync(path.resolve(path.dirname(body.output),saved.pages[0].imageFile)));assert(fs.existsSync(path.resolve(path.dirname(body.output),saved.pages[0].annotatedImage)));assert.equal(JSON.stringify(saved).includes('base64'),false);
+      // A live inbox may start empty and receive screenshots while the user is typing.
+      const send=async(route,payload)=>{
+        const response=await fetch(api+'/__edithere_dsh/sessions'+route,{method:'POST',
+          headers:{'Content-Type':'application/json',Authorization:'Bearer '+dsh.store.key},body:JSON.stringify(payload)});
+        assert.equal(response.status,201);return response.json();
+      };
+      const empty=await send('',{...body,name:'Live inbox',output:path.join(output,'live.json'),images:[]});
+      await dshPage.goto(empty.url);
+      await dshPage.waitForFunction(()=>document.body.dataset.dshConnection==='live');
+      dshPage.on('dialog',dialog=>dialog.accept());
+      const add=id=>send('/'+empty.sessionId+'/pages',{image:{id,name:id,dataUrl:pngData(400,640)}});
+      await add('first');await dshPage.locator('[data-page="first"]').waitFor();
+      await dshPage.locator('#global').click();await dshPage.locator('#note-text').fill('Belongs on first');
+      await add('second');await dshPage.locator('[data-page="second"]').waitFor();
+      await dshPage.locator('#note-form [type="submit"]').click();
+      const live=await dshPage.evaluate(()=>EditHereWeb.project());
+      assert.equal(live.name,'Live inbox');assert.equal(live.activeId,'first');
+      assert.equal(live.pages[0].notes[0].text,'Belongs on first');assert.deepEqual(live.pages[1].notes,[]);
+      await dshPage.waitForFunction(()=>document.body.dataset.draftState==='saved');
+      await dshPage.locator('[data-page="second"]').click();
+      assert.equal(await dshPage.locator('body').getAttribute('data-draft-state'),'unsaved','page switches must schedule a draft');
+      await dshPage.waitForFunction(()=>document.body.dataset.draftState==='saved');
+      await dshPage.reload();await dshPage.waitForFunction(()=>document.body.dataset.dshState==='pending');
+      assert.equal(await dshPage.evaluate(()=>EditHereWeb.project().activeId),'second','restore the last page even if it has no edits');
+      await dshPage.evaluate(()=>{window.selections=[];EditHereWeb.onProjectChange(()=>window.selections.push(EditHereWeb.project().activeId));});
+      await dshPage.locator('[data-page-remove="second"]').click();
+      assert.deepEqual(await dshPage.evaluate(()=>window.selections),['first'],'deletion publishes only the final active page');
+      await dshPage.waitForFunction(()=>document.body.dataset.draftState==='saved');
+      await dshPage.reload();await dshPage.waitForFunction(()=>document.body.dataset.dshState==='pending');
+      assert.equal(await dshPage.locator('[data-page]').count(),1,'deleted inbox pages must not return after reloading a draft');
+      await dshPage.locator('#export').click();await dshPage.waitForFunction(()=>document.body.dataset.dshState==='completed');
+      const cancelled=await send('',{...body,output:path.join(output,'cancelled.json')});
+      await dshPage.goto(cancelled.url);await dshPage.waitForFunction(()=>document.body.dataset.dshState==='pending');
+      await dshPage.locator('#open').click();await dshPage.waitForFunction(()=>document.body.dataset.dshState==='cancelled');
+      assert(await dshPage.locator('#export').isEnabled(),'cancelling must restore local export');
+      await dshPage.locator('#export').click();await dshPage.locator('#export-dialog').waitFor();
+      assert(!fs.existsSync(path.join(output,'cancelled.json')));
     }finally{await dshPage.close();await new Promise(resolve=>dsh.server.close(resolve));}
     assert.deepEqual(errors,[]);
     fs.writeFileSync(path.join(output,'acceptance.json'),JSON.stringify({ok:true,root,manifest,firstFeedback:'feedback-round1.json',secondFeedback:'feedback-round2.json',offlineExport:downloadPath},null,2));
-    console.log(JSON.stringify({ok:true,root,output,checks:['annotated page only','no image payload in receipt','stable page replacement','empty second review','offline round trip','no browser errors']}));
+    console.log(JSON.stringify({ok:true,root,output,checks:['centered portrait and short landscape','multi-paste and page limits','restore active page','annotated page only','no image payload in receipt','stable page replacement','empty second review','offline round trip','live DSH inbox and drafts','local export after cancellation','no browser errors']}));
   }finally{await context.close();await browser.close();await new Promise(resolve=>server.close(resolve));}
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

@@ -68,18 +68,20 @@ export function buildDraftExportSnapshot(pages: GalleryPage[], groupNotes: Group
   };
 }
 
+// Favorite, name and detection-guide updates leave the committed image and notes intact.
+export function samePageContent(page: GalleryPage, current: GalleryPage) {
+  return page.id === current.id && page.width === current.width && page.height === current.height &&
+    page.imageUrl === current.imageUrl && page.sceneId === current.sceneId && page.annotations === current.annotations &&
+    page.mosaics === current.mosaics && page.brushStrokes === current.brushStrokes &&
+    page.embeddedImages === current.embeddedImages;
+}
+
 export function validationSnapshotMatches(
   before: { pages: GalleryPage[]; groupNotes: GroupNote[] },
   after: { pages: GalleryPage[]; groupNotes: GroupNote[] },
 ) {
   return before.groupNotes === after.groupNotes && before.pages.length === after.pages.length &&
-    before.pages.every((page, i) => {
-      const current = after.pages[i];
-      return page.id === current.id && page.width === current.width && page.height === current.height &&
-        page.imageUrl === current.imageUrl && page.annotations === current.annotations &&
-        page.mosaics === current.mosaics && page.brushStrokes === current.brushStrokes &&
-        page.embeddedImages === current.embeddedImages;
-    });
+    before.pages.every((page, i) => samePageContent(page, after.pages[i]));
 }
 
 function resolveIndex(items: { id: string }[], id?: string, position?: number): number {
@@ -121,18 +123,19 @@ export function collectPreviewIssues(pages: GalleryPage[], groupNotes: GroupNote
     const ids = new Set<string>();
     const unlinkedImages = new Set(page.embeddedImages?.map(({ id }) => id));
     page.annotations.forEach((note, index) => {
+      const hasMovement = Boolean(note.movement) || (note.kind === 'region' && note.movementCard === true);
       const add = (reason: string, field: string, expected: string, actual: string | number) => {
         issues.push({
           scope: 'page_note', reason, field, expected, actual, pageId: page.id, pageIndex: pageIndex + 1,
           noteId: note.id, noteIndex: index + 1, noteNumber: note.number, noteKind: note.kind,
-          hasMovement: Boolean(note.movement),
+          hasMovement,
         });
       };
       if (!note.id) add('empty_id', 'id', 'non_empty', 'empty');
       else if (ids.has(note.id)) add('duplicate_id', 'id', 'unique_id', 'duplicate');
       ids.add(note.id);
       if (note.text.length > 10000) add('text_too_long', 'text', '<=10000', note.text.length);
-      else if (!note.movement && !note.embeddedImageId && !note.text.trim()) add('empty_text', 'text', 'non_empty', 0);
+      else if (!hasMovement && !note.embeddedImageId && !note.text.trim()) add('empty_text', 'text', 'non_empty', 0);
       if (note.embeddedImageId && (!unlinkedImages.delete(note.embeddedImageId) || note.kind !== 'region' ||
           note.movement || note.parent))
         add('invalid_geometry', 'rect', 'within_canvas', 'invalid');

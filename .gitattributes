@@ -1,4 +1,8 @@
 *.sh text eol=lf
+packaging/linux/AppRun text eol=lf
+packaging/linux/edithere-cli text eol=lf
+packaging/linux/*.desktop text eol=lf
+packaging/linux/*.xml text eol=lf
 *.yml text eol=lf
 # Native sources and their contract fixtures use the same bytes on every host.
 app/*.cpp text eol=lf
@@ -14,6 +18,9 @@ tests/fixtures/*.json text eol=lf
 tests/fixtures/update-signature* text eol=lf
 tests/*.cjs text eol=lf
 scripts/*.cjs text eol=lf
+scripts/*.mjs text eol=lf
+cli/*.mjs text eol=lf
+skills/**/scripts/*.mjs text eol=lf
 schema/*.json text eol=lf
 scripts/*.py text eol=lf
 connector/*.mjs text eol=lf
