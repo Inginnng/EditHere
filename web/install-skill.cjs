@@ -87,8 +87,48 @@ function readBundledSkillVersion(sourceDir) {
   return '1.0.0';
 }
 
+function withSharingRetry(operation) {
+  for (let attempt = 0; ; attempt++) {
+    try { return operation(); }
+    catch (error) {
+      if (process.platform !== 'win32' || attempt >= 4 || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 12 << attempt);
+    }
+  }
+}
+
+function moveToVacantPath(from, to) {
+  withSharingRetry(() => {
+    if (exists(to)) throw new Error('Skill destination already exists: ' + to);
+    fs.renameSync(from, to);
+  });
+}
+
+// Some Windows Node builds silently leave a tree behind when rmSync receives
+// a non-ASCII path. Remove only installer-owned entries and never follow links.
+function removeInstallTree(file) {
+  const entry = fs.lstatSync(file, {throwIfNoEntry:false});
+  if (!entry) return;
+  if (!entry.isDirectory()) return withSharingRetry(() => fs.unlinkSync(file));
+  for (const name of fs.readdirSync(file)) removeInstallTree(path.join(file, name));
+  withSharingRetry(() => fs.rmdirSync(file));
+}
+
+function requireWebSkill(target, source) {
+  const root = fs.realpathSync(target);
+  const relative = path.relative(root, fs.realpathSync(source));
+  if (!relative || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)))
+    throw new Error('Skill destination contains the installation source: ' + target);
+  const file = path.join(target, 'SKILL.md');
+  const marker = fs.lstatSync(file, {throwIfNoEntry:false});
+  if (fs.lstatSync(target).isDirectory() && marker?.isFile()) {
+    const header = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(fs.readFileSync(file, 'utf8'));
+    if (header && /^name:[ \t]*(['"]?)edithere-web\1[ \t]*\r?$/m.test(header[1])) return;
+  }
+  throw new Error('Destination is not an EditHere Web skill: ' + target);
+}
+
 function inspectInstalledWebSkill(target, bundledVersion, cli, mcpServer) {
-  if (!fs.existsSync(path.join(target, 'SKILL.md'))) return {status: 'legacy', installedVersion: null};
   let meta = null;
   try {
     meta = JSON.parse(fs.readFileSync(path.join(target, '.edithere-skill.json'), 'utf8').replace(/^\uFEFF/, ''));
@@ -130,6 +170,8 @@ function install(target, directory = __dirname, {update = false, force = false} 
   let installedInfo = {status: 'not-installed', installedVersion: null};
   if (hadExisting) {
     if (!update && !force) throw new Error('Skill destination already exists; nothing was changed: ' + target);
+    // --force permits a downgrade, never replacing a different skill or a user directory.
+    requireWebSkill(target, source);
     installedInfo = inspectInstalledWebSkill(target, bundledVersion, cli, mcpServer);
     if (update && !force) {
       if (installedInfo.status === 'up-to-date') {
@@ -171,29 +213,38 @@ function install(target, directory = __dirname, {update = false, force = false} 
     );
 
     if (hadExisting) {
-      fs.renameSync(target, backup);
+      moveToVacantPath(target, backup);
       try {
-        fs.renameSync(staging, target);
+        moveToVacantPath(staging, target);
       } catch (swapError) {
-        try { fs.renameSync(backup, target); } catch {}
+        try { moveToVacantPath(backup, target); }
+        catch (restoreError) {
+          throw new Error(swapError.message + '. Restore failed: ' + restoreError.message +
+            '. Original skill retained at ' + backup, {cause:swapError});
+        }
         throw swapError;
       }
-      fs.rmSync(backup, {recursive:true, force:true});
+      removeInstallTree(backup);
       return {state:'updated', destination:target, fromVersion:installedInfo.installedVersion, skillVersion:bundledVersion, cli, node:process.execPath, mcpServer, mcpConfig};
     }
 
     // mkdir is the no-overwrite claim: rename can replace an empty directory on Unix.
     fs.mkdirSync(target);
+    const installed = [];
     try {
-      for (const entry of fs.readdirSync(staging)) fs.renameSync(path.join(staging, entry), path.join(target, entry));
+      for (const entry of fs.readdirSync(staging)) {
+        const output = path.join(target, entry);
+        moveToVacantPath(path.join(staging, entry), output);
+        installed.push(output);
+      }
     } catch (error) {
-      // Only this invocation created target; remove its incomplete installation.
-      fs.rmSync(target, {recursive:true, force:true});
+      for (const file of installed) removeInstallTree(file);
+      if (!fs.readdirSync(target).length) withSharingRetry(() => fs.rmdirSync(target));
       throw error;
     }
     return {state:'installed', destination:target, cli, node:process.execPath, mcpServer, mcpConfig};
   } finally {
-    fs.rmSync(staging, {recursive:true, force:true});
+    removeInstallTree(staging);
   }
 }
 

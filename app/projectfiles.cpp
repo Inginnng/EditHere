@@ -1,4 +1,6 @@
 #include "projectfiles.h"
+#include "feedbackpaths.h"
+#include <stdexcept>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
@@ -15,6 +17,39 @@ inline QString tr(const char *text) {
     return QCoreApplication::translate("h2d", text);
 }
 } // namespace
+void requireUnreservedSavePath(const QString &dest, const QString &output, const FeedbackExportOptions &options,
+                               const QStringList &pageIds, const QStringList &frameIds) {
+    if (output.isEmpty()) return;
+    const auto normalized = [](const QString &path) {
+        const QFileInfo info(QDir::cleanPath(QFileInfo(path).absoluteFilePath()));
+        const auto file = info.canonicalFilePath();
+        if (!file.isEmpty()) return file;
+        const auto parent = QFileInfo(info.absolutePath()).canonicalFilePath();
+        return parent.isEmpty() ? info.absoluteFilePath() : QDir(parent).filePath(info.fileName());
+    };
+#ifdef Q_OS_WIN
+    constexpr auto sensitivity = Qt::CaseInsensitive;
+#else
+    constexpr auto sensitivity = Qt::CaseSensitive;
+#endif
+    const QFileInfo target(normalized(dest));
+    const QFileInfo reserved(normalized(output));
+    if (target.absolutePath().compare(reserved.absolutePath(), sensitivity) != 0) return;
+    const auto check = [&](const QString &filename) {
+        if (target.fileName().compare(filename, sensitivity) == 0)
+            throw std::runtime_error(tr("这个路径用于保存 AI 反馈，请另选文件。").toStdString());
+    };
+    check(reserved.fileName());
+    const auto checkImages = [&](const FeedbackExportOptions &item) {
+        if (item.mode == ImageExportMode::File) check(item.imageFile);
+        if (item.preview) check(item.previewFile.isEmpty()
+            ? QFileInfo(item.imageFile).completeBaseName() + ".annotated.png" : item.previewFile);
+    };
+    if (pageIds.isEmpty() && frameIds.isEmpty()) checkImages(options);
+    for (int i = 0; i < pageIds.size(); ++i) checkImages(imageSetPageOptions(options, i + 1, pageIds.at(i)));
+    for (const auto &id : frameIds) checkImages(videoFrameOptions(options, id));
+}
+
 bool registerProjectFileAssociation(QString *error) {
     if (error)
         error->clear();

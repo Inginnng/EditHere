@@ -417,10 +417,7 @@ export function buildFeedbackPayload(pages: GalleryPage[], groupNotes: GroupNote
     feedback.objects.length > 0;
   const annotatedPages = pageFeedback.filter(({ feedback }) => hasFeedback(feedback));
   const notes = groupNotes.map(({ text }) => text.trim()).filter(Boolean);
-  if (notes.length === 0) {
-    if (pageFeedback.length === 1) return pageFeedback[0].feedback;
-    if (annotatedPages.length === 1) return annotatedPages[0].feedback;
-  }
+  if (notes.length === 0 && pageFeedback.length === 1) return pageFeedback[0].feedback;
 
   return {
     $schema: 'urn:edithere:image-set-feedback:1' as const,

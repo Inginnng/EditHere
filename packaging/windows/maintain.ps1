@@ -1,5 +1,5 @@
 ﻿param(
-    [Parameter(Mandatory=$true)][ValidateSet('Install','Uninstall','Recover','FailHandoff')][string]$Mode,
+    [Parameter(Mandatory=$true)][ValidateSet('Install','Uninstall','Recover','FailHandoff','CleanupHandoff')][string]$Mode,
     [Parameter(Mandatory=$true)][string]$InstallDirectory,
     [string]$StageDirectory='',
     [string]$InstallerPath='',
@@ -323,40 +323,61 @@ function Wait-Handoff {
     }
     throw '更新确认超时，原安装未改变。'
 }
+function Handoff-EventName {
+    return 'Local\EditHere.Cleanup.'+$HandoffId+'.'+$script:handoff.request.token
+}
+function Remove-HandoffFiles {
+    # The parent binds this event to the original request. Opening it also
+    # confirms we loaded the worker before NSIS removes its temporary files.
+    Read-Handoff
+    $token=$script:handoff.request.token
+    $loaded=[Threading.EventWaitHandle]::OpenExisting((Handoff-EventName))
+    try { [void]$loaded.Set() } finally { $loaded.Dispose() }
+    $root=$script:handoff.directory
+    $requestPath=Join-Path $root 'request.json'
+    Start-Sleep -Seconds 3
+    # The installer can still be running from this directory. Recheck ownership
+    # on every retry, and never remove a changed package or an unrelated file.
+    for ($attempt=0; $attempt -lt 20; $attempt++) {
+        try {
+            if (![IO.File]::Exists($requestPath)) { return }
+            Read-Handoff
+            $request=$script:handoff.request
+            if ($request.token -cne $token) { return }
+            if ($request.PSObject.Properties['package'] -and $request.PSObject.Properties['sha256'] -and
+                $request.package -is [string] -and $request.sha256 -is [string] -and
+                $request.package -match '^[A-Za-z0-9_. -]+\.exe\z' -and $request.sha256 -match '^[a-fA-F0-9]{64}\z') {
+                $file=Join-Path $root $request.package
+                Assert-NoReparse $file
+                if ([IO.File]::Exists($file) -and (Hash-File $file) -eq $request.sha256) { [IO.File]::Delete($file) }
+            }
+            # Keep the request until last so a retry can still verify ownership.
+            foreach ($name in @('ack.json','status.json','request.json')) {
+                $file=Join-Path $root $name
+                Assert-NoReparse $file
+                [IO.File]::Delete($file)
+            }
+            if (![IO.Directory]::GetFileSystemEntries($root).Length) { [IO.Directory]::Delete($root) }
+            return
+        } catch [IO.IOException], [UnauthorizedAccessException] {
+            Start-Sleep -Milliseconds 250
+        }
+    }
+}
 function Cleanup-Handoff {
     if ($null -eq $script:handoff) { return }
-    # An independent, bounded helper releases the original download after Qt
-    # has had time to read its final status. It deletes exact validated files,
-    # never a directory tree, and leaves unexpected user files alone.
-    $directory=$script:handoff.directory.Replace("'","''")
-    $token=([string]$script:handoff.request.token).Replace("'","''")
-    $code=@"
-Start-Sleep -Seconds 3
-`$root='$directory'
-`$token='$token'
-try {
- if (([IO.File]::GetAttributes(`$root) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { exit }
- `$request=ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path `$root 'request.json')))
- if (`$request.token -ne `$token) { exit }
- `$package=[string]`$request.package
- if (`$package -match '^[A-Za-z0-9_. -]+\.exe`$' -and `$request.sha256 -match '^[a-fA-F0-9]{64}`$') {
-  `$file=Join-Path `$root `$package
-  if ([IO.File]::Exists(`$file) -and (([IO.File]::GetAttributes(`$file) -band [IO.FileAttributes]::ReparsePoint) -eq 0)) {
-   `$algorithm=[Security.Cryptography.SHA256]::Create(); `$stream=[IO.File]::OpenRead(`$file)
-   try { `$hash=([BitConverter]::ToString(`$algorithm.ComputeHash(`$stream))).Replace('-','') } finally { `$stream.Dispose(); `$algorithm.Dispose() }
-   if (`$hash -ieq `$request.sha256) { [IO.File]::Delete(`$file) }
-  }
- }
- foreach (`$name in @('request.json','ack.json','status.json')) {
-  `$file=Join-Path `$root `$name
-  if ([IO.File]::Exists(`$file) -and (([IO.File]::GetAttributes(`$file) -band [IO.FileAttributes]::ReparsePoint) -eq 0)) { [IO.File]::Delete(`$file) }
- }
- if ([IO.Directory]::Exists(`$root) -and @([IO.Directory]::EnumerateFileSystemEntries(`$root)).Count -eq 0) { [IO.Directory]::Delete(`$root) }
-} catch { }
-"@
-    $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
-    try { Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',$encoded) -WindowStyle Hidden | Out-Null }
-    catch { Log ('download cleanup could not start: '+$_.Exception.Message) }
+    $loaded=$null
+    try {
+        if ($Version -notmatch '^\d+\.\d+\.\d+\z') { throw 'Invalid update version.' }
+        $loaded=[Threading.EventWaitHandle]::new($false,'AutoReset',(Handoff-EventName))
+        $arguments=@('-NoLogo','-NoProfile','-NonInteractive','-File',('"'+$PSCommandPath+'"'),
+            '-Mode','CleanupHandoff','-InstallDirectory',('"'+$script:target+'"'),'-Version',$Version,'-HandoffId',$HandoffId)
+        # Do not inherit the NSIS output pipe. It must close for the installer
+        # to exit, so the helper can remove the downloaded executable.
+        Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -WorkingDirectory $PSHOME -ArgumentList $arguments -WindowStyle Hidden
+        if (!$loaded.WaitOne(5000)) { Log 'download cleanup worker did not confirm startup' }
+    } catch { Log ('download cleanup could not start: '+$_.Exception.Message) }
+    finally { if ($loaded) { $loaded.Dispose() } }
 }
 function Write-Result([string]$status,[string]$message,[bool]$restored=$false) {
     $id=if($null -ne $script:journal){[string]$script:journal.id}elseif($HandoffId){$HandoffId}else{[guid]::NewGuid().ToString('N')}
@@ -789,6 +810,14 @@ function Validate-Launch {
         if ($process.ExitCode -ne 0 -or $out -ne ('EditHere '+$Version)) { throw "安装后的程序验证失败（$($process.ExitCode)）：$out $err" }
         Log ('runtime verified: '+$out)
     } finally { $process.Dispose() }
+}
+
+if ($Mode -eq 'CleanupHandoff') {
+    # Never enter installation, registry or recovery handling in this process.
+    if (!$HandoffId) { exit 1 }
+    $script:target=FullPath $InstallDirectory
+    Remove-HandoffFiles
+    exit 0
 }
 
 try {

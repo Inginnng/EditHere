@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const {spawnSync} = require('node:child_process');
-const {runtimeFiles} = require('../install-skill.cjs');
+const {install, runtimeFiles} = require('../install-skill.cjs');
 
 function fixture(t) {
   const parent = path.resolve(__dirname, 'output', 'skill-install-tests');
@@ -168,4 +168,92 @@ test('supports --update and --force with skillVersion checks and safe downgrade 
   assert.equal(forced.status, 0, forced.stderr);
   assert.equal(JSON.parse(forced.stdout).state, 'updated');
   assert.equal(JSON.parse(fs.readFileSync(metaPath, 'utf8')).skillVersion, '1.2.0');
+});
+
+test('update and force leave unrelated directories, desktop skills and the source package intact', t => {
+  const {web, target} = fixture(t);
+  fs.mkdirSync(target, {recursive:true});
+  const keep = path.join(target, 'notes.txt');
+  fs.writeFileSync(keep, 'must survive');
+  for (const options of [{update:true}, {force:true}]) {
+    assert.throws(() => install(target, web, options), /not an EditHere Web skill/i);
+    fs.writeFileSync(path.join(target, 'SKILL.md'), '---\nname: edithere\n---\n');
+    assert.throws(() => install(target, web, options), /not an EditHere Web skill/i);
+    assert.equal(fs.readFileSync(keep, 'utf8'), 'must survive');
+    assert.throws(() => install(path.join(web, 'skills', 'edithere-web'), web, options), /source/i);
+    fs.unlinkSync(path.join(target, 'SKILL.md'));
+  }
+});
+
+test('a Windows sharing violation during publication retries the complete staged skill', t => {
+  const {web, target} = fixture(t);
+  install(target, web);
+  const rename = fs.renameSync;
+  let attempts = 0;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === target && path.basename(from).startsWith('.edithere-web-install-')) {
+      assert(fs.existsSync(path.join(from, 'SKILL.md')));
+      if (++attempts < 3) throw Object.assign(new Error('brief lock'), {code:'EPERM'});
+    }
+    return rename(from, to);
+  });
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  try {
+    Object.defineProperty(process, 'platform', {...platform, value:'win32'});
+    assert.equal(install(target, web, {force:true}).state, 'updated');
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+  }
+  assert.equal(attempts, 3);
+  assert.deepEqual(fs.readdirSync(path.dirname(target)), ['edithere-web']);
+});
+
+test('a permanent publication error restores the original and reports a retained backup if recovery fails', t => {
+  const {web, target} = fixture(t);
+  install(target, web);
+  fs.writeFileSync(path.join(target, 'original.txt'), 'prior contents');
+  const rename = fs.renameSync;
+  let blockRecovery = false;
+  let publications = 0;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === target && path.basename(from).startsWith('.edithere-web-install-')) {
+      publications++;
+      throw Object.assign(new Error('publish failed'), {code:'EXDEV'});
+    }
+    if (blockRecovery && to === target) throw Object.assign(new Error('restore failed'), {code:'EXDEV'});
+    return rename(from, to);
+  });
+  assert.throws(() => install(target, web, {force:true}), /publish failed/);
+  assert.equal(fs.readFileSync(path.join(target, 'original.txt'), 'utf8'), 'prior contents');
+  blockRecovery = true;
+  assert.throws(() => install(target, web, {force:true}), error => {
+    const files = fs.readdirSync(path.dirname(target));
+    assert.equal(files.length, 1);
+    const backup = path.join(path.dirname(target), files[0]);
+    assert.match(files[0], /^\.edithere-web-old-/);
+    assert.equal(fs.readFileSync(path.join(backup, 'original.txt'), 'utf8'), 'prior contents');
+    return error.message.includes(backup) && /restore failed/.test(error.message);
+  });
+  assert.equal(publications, 2);
+});
+
+test('a new installation interrupted by a competing file leaves that file alone', t => {
+  const {web, target} = fixture(t);
+  const rename = fs.renameSync;
+  const keep = path.join(target, 'other.txt');
+  let claimed = false;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (path.dirname(to) === target) {
+      if (claimed) {
+        fs.writeFileSync(keep, 'concurrent change');
+        throw Object.assign(new Error('cannot finish'), {code:'EXDEV'});
+      }
+      claimed = true;
+    }
+    return rename(from, to);
+  });
+  assert.throws(() => install(target, web), /cannot finish/);
+  assert.deepEqual(fs.readdirSync(target), ['other.txt']);
+  assert.equal(fs.readFileSync(keep, 'utf8'), 'concurrent change');
+  assert.deepEqual(fs.readdirSync(path.dirname(target)), ['edithere-web']);
 });

@@ -84,16 +84,15 @@
   $('fit-icon').onclick = () => $('fit').click();
   function fitHeader() {
     const header = document.querySelector('.header');
-    // Keep the three islands on one row. Choose the least condensed layout
-    // that fits their actual labels, including MCP's changing feedback state.
+    // Equal side tracks keep zoom at the screen center as the feedback label changes.
+    const [brand, controls, actions] = header.children;
     for (const density of ['regular', 'compact', 'icons', 'tight']) {
       document.body.dataset.headerDensity = density;
-      const visible = [...header.children].filter(element => getComputedStyle(element).display !== 'none');
-      const needed = visible.reduce((width, element) => {
-        const border = element.offsetWidth - element.clientWidth;
-        return width + (element.matches('.view-controls')?Math.max(element.getBoundingClientRect().width,element.scrollWidth+border):element.getBoundingClientRect().width);
-      }, 0) + Math.max(0, visible.length - 1) * parseFloat(getComputedStyle(header).columnGap);
-      if (needed <= header.clientWidth + .5) break;
+      const side = Math.max(brand.offsetWidth, actions.offsetWidth);
+      const gap = parseFloat(getComputedStyle(header).columnGap);
+      const middle = controls.scrollWidth + controls.offsetWidth - controls.clientWidth;
+      if (controls.offsetWidth ? 2 * (side + gap) + middle <= header.clientWidth + .5 :
+          brand.offsetWidth + actions.offsetWidth + 2 * gap <= header.clientWidth) break;
     }
     window.dispatchEvent(new Event('edithere:layout'));
   }
@@ -115,6 +114,9 @@
     document.documentElement.style.setProperty('--tools-height', document.querySelector('.tools').getBoundingClientRect().height + 'px');
     window.dispatchEvent(new Event('edithere:layout'));
   }).observe(document.querySelector('.tools'));
+  new ResizeObserver(() => {
+    document.documentElement.style.setProperty('--strip-height', $('set-bar').getBoundingClientRect().height + 'px');
+  }).observe($('set-bar'));
   new ResizeObserver(() => {
     document.documentElement.style.setProperty('--video-panel-height', $('video-controls').getBoundingClientRect().height + 'px');
     window.dispatchEvent(new Event('edithere:layout'));

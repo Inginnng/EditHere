@@ -459,6 +459,8 @@ QString Controller::applySettingsTransaction(const AppSettings &next, bool *shor
     if (shortcutsUnavailableOut)
         *shortcutsUnavailableOut = std::any_of(bindings.cbegin(), bindings.cend(),
             [](const auto &binding) { return binding.shortcut->unavailable(); });
+    if (settings_.updateSource != next.updateSource || !next.checkUpdatesOnStartup)
+        cancelStartupUpdate();
     settings_ = next;
     trayClickTimer_.stop();
     editor_.setPreferences(settings_);
@@ -494,11 +496,7 @@ void Controller::openSettingsDialog(bool updates, bool toolbar, const UpdateChec
         QString error;
         if (!saveSettings(next, &error, settingsFile_)) return error;
         settings_.updateSource = source;
-        pendingStartupUpdate_.reset();
-        if (auto checker = findChild<UpdateChecker *>("startupUpdateChecker")) {
-            checker->cancelCheck();
-            checker->deleteLater();
-        }
+        cancelStartupUpdate();
         return QString();
     });
     const auto unavailableNotice = tr("当前桌面不支持全局快捷键。设置仍可保存；请使用托盘菜单，或在系统快捷键设置中绑定 EditHere --capture。");
@@ -635,6 +633,14 @@ void Controller::start(bool demo, const QString &path, bool background, bool fir
         }
     }
 }
+void Controller::cancelStartupUpdate() {
+    pendingStartupUpdate_.reset();
+    if (auto checker = findChild<UpdateChecker *>("startupUpdateChecker")) {
+        checker->disconnect(this);
+        checker->cancelCheck();
+        checker->deleteLater();
+    }
+}
 void Controller::scheduleStartupUpdate() {
     if (!agentSessionId_.isEmpty())
         return;
@@ -683,6 +689,7 @@ void Controller::presentStartupUpdate() {
         QTimer::singleShot(500, this, &Controller::presentStartupUpdate);
         return;
     }
+    const auto releaseSource = settings_.updateSource;
     const auto release = std::move(*pendingStartupUpdate_);
     pendingStartupUpdate_.reset();
     QWidget *parent = b2Window_ && b2Window_->isVisible() ? static_cast<QWidget *>(b2Window_.get()) : &editor_;
@@ -696,6 +703,8 @@ void Controller::presentStartupUpdate() {
     prompt.setDefaultButton(update);
     prompt.setEscapeButton(later);
     prompt.exec();
+    if (!settings_.checkUpdatesOnStartup || releaseSource != settings_.updateSource)
+        return;
     if (prompt.clickedButton() == skip && !version.isEmpty()) {
         persisted.setValue(skipKey, version);
         persisted.sync();
@@ -2067,7 +2076,7 @@ void Controller::openCaptureDocument(Document doc) {
         editor_.setDocument(std::move(doc));
         if (attachAgentSession) {
             if (hasPendingContext) editor_.setPageContext(pendingContext);
-            editor_.setAgentSession(true);
+            editor_.setAgentSession(true, agentOutput_, agentExportOptions_);
         }
     }
     if (attachAgentSession) {
@@ -2352,7 +2361,7 @@ QJsonObject Controller::handleAgentRequest(const QJsonObject &request) {
             } else {
                 editor_.setDocument(std::move(doc));
                 if (hasPageContext) editor_.setPageContext(pageContext);
-                editor_.setAgentSession(true);
+                editor_.setAgentSession(true, agentOutput_, agentExportOptions_);
             }
             diagnostics::write(diagnostics::Level::Info, "agent.session_start", "Capture+annotate session started",
                                {{"session", id}, {"timeoutSeconds", timeout}, {"headless", true}, {"b2", useB2Ui_}});
@@ -2434,7 +2443,7 @@ QJsonObject Controller::handleAgentRequest(const QJsonObject &request) {
     agentOutput_ = output;
     agentExportOptions_ = exportOptions;
     if (routeToB2) ensureB2Window()->setAgentSession(true, output, exportOptions, {}, agentSessionId_);
-    else editor_.setAgentSession(true);
+    else editor_.setAgentSession(true, agentOutput_, agentExportOptions_);
     const auto id = agentSessionId_;
     diagnostics::write(diagnostics::Level::Info, "agent.session_start", "Annotation session started",
                        {{"session", id}, {"timeoutSeconds", timeout}, {"imageIncluded", agentExportOptions_.mode != ImageExportMode::None}, {"b2", routeToB2}});
@@ -2483,7 +2492,7 @@ void Controller::finishAgentSession() {
     auto receiptPath = [&](const QString &name) -> QJsonValue { return name.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(QFileInfo(output).dir().filePath(name)); };
     const QJsonObject result{{"ok", true}, {"command", "annotate"}, {"output", output},
                             {"imageFile", receiptPath(bundle.imageFile)}, {"previewFile", receiptPath(bundle.previewFile)},
-                            {"annotations", editor_.totalAnnotationCount()}, {"imageIncluded", agentExportOptions_.mode != ImageExportMode::None},
+                            {"annotations", bundle.annotationCount}, {"imageIncluded", agentExportOptions_.mode != ImageExportMode::None},
                             {"schemaVersion", editor_.hasImageSet() ? ImageSetFeedbackVersion : editor_.hasVideo() ? "video-feedback-1" : FeedbackSchemaVersion}};
     agentSessionId_.clear();
     agentOutput_.clear();

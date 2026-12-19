@@ -4,6 +4,9 @@
 #include "autostart.h"
 #include "b2window.h"
 #include "diagnostics.h"
+#include "detector.h"
+#include "feedbackclipboard.h"
+#include "projectfiles.h"
 #include "overlay.h"
 #include "capturetoolbar.h"
 #include "pinnedimagewindow.h"
@@ -45,6 +48,7 @@
 #include <QTest>
 #include <QTimer>
 #ifdef Q_OS_WIN
+#include "webviewtestprofile.h"
 #define WIN32_LEAN_AND_MEAN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -56,14 +60,30 @@ using namespace h2d;
 namespace h2d {
 class StartupFlowTestAccess {
   public:
-    static const auto &pages(const B2Window &window) { return window.pages_; }
-    static QJsonArray blocks(const B2Window &window, const B2Page &page) { return window.blocksForPage(page); }
+    static const auto &pages(const B2Window &window) { return window.workspace_.pages; }
+    static QJsonArray blocks(const B2Window &, const B2Page &page) { return page.blocks(); }
     static const auto &pins(const Controller &controller) { return controller.pins_; }
-    static const auto &activePage(const B2Window &window) { return window.activePageId_; }
+    static const auto &activePage(const B2Window &window) { return window.workspace_.activePageId; }
+    static void appendFiles(B2Window &window, QVector<B2Page> additions) {
+        window.appendPages(std::move(additions), true);
+    }
+    static QByteArray imageSetProject(B2Window &window) {
+        return serializeImageSet(std::get<ImageSet>(window.workspace_.snapshot(snapshot(window), SnapshotPurpose::Project)));
+    }
+    static AiFeedbackClient *pendingAnalysis(B2Window &window, int id, int runId) {
+        window.pendingAi_ = B2Window::AiRequest{id, B2Window::AiRequest::Analysis, runId};
+        return window.aiClient_;
+    }
+    static int agentGeneration(const B2Window &window) { return window.agentGeneration_; }
+    static void drop(B2Window &window, const QJsonValue &generation, const QString &file) {
+        window.handleDropFilePaths({{"type", "drop-files"}, {"generation", generation}}, {file});
+    }
+    static QJsonObject updateState(const B2Window &window) { return window.updateResultJson(); }
     static QJsonObject aiState(const B2Window &window) { return window.buildAiStateJson(); }
     static bool hasCachedAiKey(const B2Window &window, const QString &id) { return window.apiKeys_.contains(id); }
     static QJsonObject snapshot(B2Window &window) {
-        return {{"generation", window.workspaceGeneration_}, {"pages", window.buildPagesJson()}};
+        return {{"generation", window.workspaceGeneration_}, {"pages", window.workspace_.pagesJson()},
+                {"groupNotes", window.workspace_.groupNotes}};
     }
     static void observeRpcResult(B2Window &window, QJsonObject &result) {
         window.rpcResultObserver_ = [&result](const QJsonObject &response) { result = response; };
@@ -1346,15 +1366,9 @@ class StartupFlowTests : public QObject {
         if (QGuiApplication::platformName() != "windows" || !WebView2Host::runtimeAvailable())
             QSKIP("Requires the native Windows platform and WebView2 Runtime");
 
-        QTemporaryDir fixture;
-        QVERIFY(fixture.isValid());
-        const char profileSetting[] = "WEBVIEW2_USER_DATA_FOLDER";
-        const auto originalProfile = qgetenv(profileSetting);
-        QVERIFY(qputenv(profileSetting, fixture.filePath("profile").toLocal8Bit()));
-        const auto restoreProfile = qScopeGuard([&] {
-            if (originalProfile.isNull()) qunsetenv(profileSetting);
-            else qputenv(profileSetting, originalProfile);
-        });
+        WebViewTestProfile profile;
+        QVERIFY(profile.activate());
+        const auto &fixture = profile.fixture;
 
         class HideTestWindows final : public QObject {
             bool eventFilter(QObject *object, QEvent *event) override {
@@ -1685,6 +1699,470 @@ class StartupFlowTests : public QObject {
         call("agent.complete");
         QCOMPARE(response["ok"].toBool(), false);
         QCOMPARE(completed.size(), 1);
+    }
+
+    void clipboardExpiryOnlyRemovesUnmodifiedOwnedBundles() {
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        FeedbackBundle bundle;
+        bundle.json = "{}";
+        bundle.files.insert("feedback.png", "original");
+        const auto copy = [&](ClipboardNaming naming) {
+            const auto urls = writeClipboardFeedback(bundle, fixture.path(), naming);
+            return QFileInfo(urls.first().toLocalFile()).dir();
+        };
+        const auto plain = fixture.filePath("edithere-personal.json");
+        saveBytes(plain, "not a cache file");
+        const auto old = copy(ClipboardNaming::Fixed);
+        const auto extra = copy(ClipboardNaming::FirstComment);
+        const auto modified = copy(ClipboardNaming::Fixed);
+        saveBytes(extra.filePath("holiday.png"), "my picture");
+        saveBytes(modified.filePath("feedback.png"), "replaced"); // Same byte length.
+        const auto age = [](const QFileInfo &info) {
+            QFile file(info.absoluteFilePath());
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            QVERIFY(file.setFileTime(QDateTime::currentDateTime().addDays(-9), QFileDevice::FileModificationTime));
+        };
+        age(QFileInfo(plain));
+        for (const QDir &dir : {old, extra, modified}) {
+            for (const auto &file : dir.entryInfoList(QDir::Files | QDir::Hidden)) age(file);
+        }
+
+        const auto fresh = copy(ClipboardNaming::FirstComment);
+        QVERIFY(fresh.exists("feedback.json"));
+        QVERIFY(!old.exists());
+        QVERIFY(QFileInfo::exists(plain));
+        QVERIFY(extra.exists("holiday.png"));
+        QVERIFY(extra.exists("feedback.json"));
+        QVERIFY(modified.exists("feedback.png"));
+
+        const auto before = QDir(fixture.path()).entryList();
+        bundle.files.insert("../invalid.png", "rejected");
+        QVERIFY_EXCEPTION_THROWN(writeClipboardFeedback(bundle, fixture.path()), std::runtime_error);
+        QCOMPARE(QDir(fixture.path()).entryList(), before);
+    }
+
+    void manualSaveReservesOnlyTheAgentsActualDestinations() {
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        const auto output = fixture.filePath("feedback.json");
+        FeedbackExportOptions options;
+        const auto check = [&](QString name, QStringList pages = {}, QStringList frames = {}) {
+            requireUnreservedSavePath(fixture.filePath(name), output, options, pages, frames);
+        };
+        QVERIFY_EXCEPTION_THROWN(check("feedback.json"), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(check("feedback.png"), std::runtime_error);
+        check("feedback.annotated.png");
+        options.preview = true;
+        QVERIFY_EXCEPTION_THROWN(check("feedback.annotated.png"), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(check("page-2-details-feedback.png", {"home", "details"}), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(check("frame-abc.annotated.png", {}, {"abc"}), std::runtime_error);
+        check("another.png");
+        check("feedback.png", {"home", "details"});
+        options.mode = ImageExportMode::Embedded;
+        check("feedback.png");
+        QVERIFY(QDir(fixture.path()).mkdir("copies"));
+        check("copies/feedback.json");
+    }
+
+    void workbenchManualSavesCannotConsumePendingAgentOutput() {
+        if (QGuiApplication::platformName() != "offscreen") QSKIP("Uses isolated file dialogs.");
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        auto settings = quietSettings();
+        settings.imageExportMode = ImageExportMode::Embedded;
+        B2Window window(settings, fixture.filePath("settings.ini"));
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        QImage image(80, 60, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        window.openCapturedDocument(fromImage(image, "screen", "Capture"));
+        window.setPageContext("Unsaved context");
+        const auto snapshot = StartupFlowTestAccess::snapshot(window);
+        QJsonObject response;
+        StartupFlowTestAccess::observeRpcResult(window, response);
+        const auto output = fixture.filePath("agent.json");
+        window.setAgentSession(true, output);
+        for (const auto method : {"file.saveText", "file.saveProject", "file.saveImage"}) {
+            const auto selected = QString(method) == "file.saveImage" ? fixture.filePath("feedback.png") : output;
+            QTimer::singleShot(0, &window, [selected] {
+                auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+                if (!dialog) return;
+                dialog->selectFile(selected);
+                QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
+            });
+            response = {};
+            StartupFlowTestAccess::rpc(window, method, {{"payload", snapshot}, {"defaultName", "copy.json"},
+                {"pngBase64", QString::fromLatin1(encodePng(image).toBase64())}});
+            QCOMPARE(response.value("ok"), QJsonValue(false));
+            QVERIFY(!QFileInfo::exists(selected));
+            QVERIFY(window.hasUnsavedChanges());
+            QVERIFY(window.isAgentSessionActive());
+        }
+        StartupFlowTestAccess::rpc(window, "agent.complete", {{"payload", snapshot}});
+        QCOMPARE(response.value("ok"), QJsonValue(true));
+        QVERIFY(QFileInfo::exists(output));
+        QVERIFY(!window.hasUnsavedChanges());
+    }
+
+    void workbenchImageUrlsNeverServeReplacementPixels() {
+        B2AssetServer server;
+        if (!server.start()) QSKIP("Requires built desktop frontend assets.");
+        QNetworkAccessManager network;
+        const auto fetch = [&](const QString &url) {
+            auto *reply = network.get(QNetworkRequest(QUrl(url)));
+            QSignalSpy done(reply, &QNetworkReply::finished);
+            if (!reply->isFinished()) done.wait(3000);
+            const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const auto png = reply->readAll();
+            reply->deleteLater();
+            return std::pair(status, png);
+        };
+        const QString id = QStringLiteral("相同页面 #%25");
+        QImage image(40, 32, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        const auto first = server.registerImage(id, image);
+        QCOMPARE(fetch(first).second, encodePng(image));
+        image.fill(Qt::blue);
+        const auto second = server.registerImage(id, image);
+        QVERIFY(first != second);
+        QCOMPARE(fetch(first).first, 404);
+        QCOMPARE(fetch(second).second, encodePng(image));
+        server.removeImage(id);
+        QCOMPARE(fetch(second).first, 404);
+        const auto third = server.registerImage(id, image);
+        QCOMPARE(fetch(second).first, 404);
+        QCOMPARE(fetch(third).first, 200);
+    }
+
+    void workbenchDetectionFollowsPixelsWhenAPageIdIsReused() {
+        QTemporaryDir directory;
+        B2Window window(quietSettings(), directory.filePath("settings.ini"));
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        QImage image(200, 100, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        auto kept = fromImage(image, "file", "Other page");
+        kept.blocksDetected = true;
+        window.openCapturedDocument(kept);
+        auto replacement = fromImage(image, "file", "Blank");
+        QPainter painter(&image);
+        painter.fillRect(20, 0, 120, 100, Qt::black);
+        painter.end();
+        QVERIFY(!detectBlocks(image).isEmpty());
+        auto original = fromImage(image, "file", "Black box");
+        replacement.id = original.id;
+        // No event processing between append and replacement. The old result
+        // must never be delivered to the blank page with the same ID.
+        window.openCapturedDocument(original);
+        StartupFlowTestAccess::rpc(window, "page.remove", {{"pageId", original.id}});
+        window.openCapturedDocument(replacement);
+        const auto &pages = StartupFlowTestAccess::pages(window);
+        QTRY_VERIFY(pages.last().document.blocksDetected);
+        QCOMPARE(pages.last().id, original.id);
+        QVERIFY(pages.last().document.candidates.isEmpty());
+    }
+
+    void workbenchLateCloseCannotDiscardAReplacement() {
+        QTemporaryDir directory;
+        auto settings = quietSettings();
+        settings.confirmBeforeDiscard = false;
+        B2Window window(settings, directory.filePath("settings.ini"));
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        QImage image(80, 60, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        auto first = fromImage(image, "screen", "First");
+        first.blocksDetected = true;
+        window.openCapturedDocument(first);
+        const auto generation = StartupFlowTestAccess::snapshot(window).value("generation");
+        StartupFlowTestAccess::rpc(window, "window.close", {{"generation", generation}});
+        window.openCapturedDocument(first, true);
+        QCoreApplication::processEvents();
+        QVERIFY(window.hasDocument());
+        QVERIFY(window.isVisible());
+        QJsonObject response;
+        StartupFlowTestAccess::observeRpcResult(window, response);
+        StartupFlowTestAccess::rpc(window, "window.close", {{"generation", generation}});
+        QCOMPARE(response["ok"], QJsonValue(false));
+        QCoreApplication::processEvents();
+        QVERIFY(window.hasDocument());
+    }
+
+    void workbenchModalSaveCannotPublishFromAReplacedWorkspace() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        B2Window window(quietSettings(), directory.filePath("settings.ini"));
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        QImage image(80, 60, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        auto doc = fromImage(image, "screen", "First");
+        doc.blocksDetected = true;
+        window.openCapturedDocument(doc);
+        QJsonObject response;
+        StartupFlowTestAccess::observeRpcResult(window, response);
+        for (const auto method : {"file.saveImage", "file.saveText"}) {
+            const auto dest = directory.filePath(QString(method) == "file.saveImage" ? "old.png" : "old.json");
+            const auto snapshot = StartupFlowTestAccess::snapshot(window);
+            bool switched = false;
+            QTimer::singleShot(0, &window, [&] {
+                auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+                if (!dialog) return;
+                window.openCapturedDocument(doc, true);
+                switched = true;
+                dialog->selectFile(dest);
+                QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
+            });
+            StartupFlowTestAccess::rpc(window, method, {{"generation", snapshot["generation"]}, {"payload", snapshot},
+                {"defaultName", QFileInfo(dest).fileName()}, {"pngBase64", QString::fromLatin1(doc.png.toBase64())}});
+            QVERIFY(switched);
+            QCOMPARE(response["ok"], QJsonValue(false));
+            QVERIFY(!QFileInfo::exists(dest));
+        }
+    }
+
+    void workbenchRejectsStaleAndInvalidPixelsBeforeChangingState() {
+        if (QGuiApplication::platformName() != "offscreen") QSKIP("Uses an isolated clipboard.");
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        auto settings = quietSettings();
+        settings.feedbackDir = fixture.path();
+        B2Window window(settings, fixture.filePath("settings.ini"));
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        QImage image(80, 60, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        auto doc = fromImage(image, "screen", "Capture");
+        doc.blocksDetected = true;
+        window.openCapturedDocument(doc);
+        auto *clipboard = QGuiApplication::clipboard();
+        clipboard->setText("untouched");
+        QJsonObject response;
+        StartupFlowTestAccess::observeRpcResult(window, response);
+        const auto snapshot = StartupFlowTestAccess::snapshot(window);
+        auto stale = snapshot;
+        stale["generation"] = snapshot["generation"].toInt() - 1;
+        const auto page = snapshot["pages"].toArray().first().toObject();
+        const auto png = encodePng(image.copy(0, 0, 40, 30));
+        QJsonObject params{{"pageId", page["id"]}, {"generation", stale["generation"]},
+                           {"page", page}, {"pngBase64", QString::fromLatin1(png.toBase64())}};
+        const auto reject = [&](const QString &method, const QJsonObject &args) {
+            response = {};
+            StartupFlowTestAccess::rpc(window, method, args);
+            QCOMPARE(response.value("ok"), QJsonValue(false));
+            QCOMPARE(clipboard->text(), "untouched");
+            QCOMPARE(StartupFlowTestAccess::snapshot(window), snapshot);
+            QVERIFY(!window.hasUnsavedChanges());
+        };
+        reject("image.updatePage", params);
+        reject("clipboard.copyImage", params);
+        for (const auto method : {"clipboard.copyFeedbackBundle", "clipboard.copyJsonText"}) {
+            reject(method, {{"payload", stale}});
+            auto changed = snapshot;
+            changed["changedSinceSnapshot"] = true;
+            reject(method, {{"payload", changed}});
+        }
+        params.remove("page");
+        QSignalSpy pinned(&window, &B2Window::pinImageRequested);
+        reject("clipboard.copyImage", params);
+        reject("pin.page", params);
+        QCOMPARE(pinned.count(), 0);
+        params["generation"] = snapshot["generation"];
+        for (const auto &invalid : {png.toBase64() + "!", png.chopped(12).toBase64(), QByteArray("not a png").toBase64()}) {
+            params["pngBase64"] = QString::fromLatin1(invalid);
+            for (const auto method : {"image.updatePage", "clipboard.copyImage", "pin.page", "file.saveImage"})
+                reject(method, params);
+        }
+        params["pngBase64"] = QString::fromLatin1(png.toBase64());
+        StartupFlowTestAccess::rpc(window, "image.updatePage", params);
+        QCOMPARE(response.value("ok"), QJsonValue(true));
+        QCOMPARE(StartupFlowTestAccess::pages(window).first().document.image.size(), QSize(40, 30));
+        QVERIFY(window.hasUnsavedChanges());
+    }
+
+    void workbenchRedactionAndExplicitClearingDiscardRecognizedText() {
+        if (QGuiApplication::platformName() != "offscreen") QSKIP("Uses an isolated workbench.");
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        auto settings = quietSettings();
+        settings.includeRecognizedText = true;
+        B2Window window(settings, fixture.filePath("settings.ini"));
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        QImage image(80, 60, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        auto doc = fromImage(image, "screen", "Screen");
+        Note note;
+        note.isPoint = false;
+        note.rect = QRect(10, 10, 40, 30);
+        note.comment = "Change the label";
+        note.recognizedText = {{"engine", "test"}, {"text", "private OCR"}};
+        doc.notes.append(note);
+        window.openCapturedDocument(doc);
+        auto payload = StartupFlowTestAccess::snapshot(window);
+        auto page = payload["pages"].toArray().first().toObject();
+        auto ann = page["annotations"].toArray().first().toObject();
+        FeedbackExportOptions options;
+        options.mode = ImageExportMode::Embedded;
+        for (int i = 0; i < 3; ++i) {
+            auto input = ann;
+            if (i == 0) input.remove("ocrtext");
+            if (i == 1) input["ocrtext"] = "  ";
+            if (i == 2) {
+                image.fill(Qt::black);
+                page["redactedPngBase64"] = QString::fromLatin1(encodePng(image).toBase64());
+            }
+            page["annotations"] = QJsonArray{input};
+            payload["pages"] = QJsonArray{page};
+            const auto output = fixture.filePath(QString("feedback-%1.json").arg(i));
+            window.setAgentSession(true, output, options);
+            StartupFlowTestAccess::rpc(window, "agent.complete", {{"payload", payload}});
+            QVERIFY(QFileInfo::exists(output));
+            const auto restored = loadDocument(output);
+            QCOMPARE(restored.notes.size(), 1);
+            QCOMPARE(restored.notes.first().recognizedText.isEmpty(), i != 0);
+            QCOMPARE(restored.notes.first().comment, note.comment);
+            if (i == 2) QCOMPARE(restored.image.pixelColor(20, 20), QColor(Qt::black));
+        }
+        QCOMPARE(StartupFlowTestAccess::pages(window).first().document.notes.first().recognizedText, note.recognizedText);
+    }
+
+    void workbenchMergesCaptureAndImageDetections() {
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        B2Window window(quietSettings(), fixture.filePath("settings.ini"));
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        QImage image(800, 400, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        const QRect field(60, 200, 480, 100), button(80, 220, 90, 56), neighbor(560, 200, 180, 100);
+        QPainter painter(&image);
+        painter.fillRect(field, QColor("#303030"));
+        painter.fillRect(button, QColor("#808080"));
+        painter.fillRect(neighbor, QColor("#303030"));
+        painter.end();
+
+        // The screen and its crop are downsampled separately. The first outline
+        // has already been published by the time the second pass finishes.
+        auto doc = fromImage(image, "screen", "Capture");
+        const QRect captured = field.adjusted(1, 1, -2, -2);
+        doc.candidates.append({captured, {{"source", "vision"}, {"method", "color-region"}}});
+        window.openCapturedDocument(doc);
+        const auto &pages = StartupFlowTestAccess::pages(window);
+        QTRY_VERIFY(pages.first().document.blocksDetected);
+        const auto blocks = pages.first().blocks();
+        QVERIFY(!blocks.isEmpty());
+        QCOMPARE(blocks.first().toObject()["source"].toObject(), rectJson(captured));
+        QList<QRect> bounds;
+        for (const auto &block : blocks)
+            bounds.append(jsonRect(block.toObject()["source"].toObject()));
+        QCOMPARE(bounds.count(captured), 1);
+        QVERIFY(!bounds.contains(field));
+        QVERIFY(bounds.contains(button));
+        QVERIFY(bounds.contains(neighbor));
+        QVERIFY(!window.hasUnsavedChanges());
+    }
+
+    void workbenchCaptureCandidatesDoNotSuppressVisualDetection() {
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        B2Window window(quietSettings(), fixture.filePath("settings.ini"));
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        QImage image(160, 100, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        auto doc = fromImage(image, "screen", "Capture");
+        doc.candidates.append({QRect(20, 20, 40, 36), {}});
+        window.openCapturedDocument(doc);
+        const auto &pages = StartupFlowTestAccess::pages(window);
+        QTRY_VERIFY(pages.first().document.blocksDetected);
+        QVERIFY(!pages.first().document.candidates.isEmpty());
+        QCOMPARE(pages.first().document.candidates.first().bounds, doc.candidates.first().bounds);
+        QVERIFY(!window.hasUnsavedChanges());
+    }
+
+    void workbenchKeepsAgentPageContextAndRespectsExportPreferences() {
+        if (QGuiApplication::platformName() != "offscreen") QSKIP("Uses an isolated workbench.");
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        auto settings = quietSettings();
+        settings.includeWindowTitle = false;
+        settings.includeRecognizedText = false;
+        B2Window window(settings, fixture.filePath("settings.ini"));
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        QImage image(100, 160, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        auto doc = fromImage(image, "screen", "Screen");
+        doc.capture["windowTitle"] = "Private window";
+        Note note;
+        note.point = QPoint(20, 30);
+        note.comment = "Move the title";
+        note.recognizedText = {{"text", "Private OCR"}, {"engine", "test"}};
+        doc.notes.append(note);
+        window.openCapturedDocument(doc);
+        window.setPageContext("  Project overview  ");
+        const auto payload = StartupFlowTestAccess::snapshot(window);
+        QCOMPARE(payload["pages"].toArray().first().toObject()["routeHint"].toString(), "Project overview");
+        const auto output = fixture.filePath("feedback.json");
+        window.setAgentSession(true, output);
+        StartupFlowTestAccess::rpc(window, "agent.complete", {{"payload", payload}});
+        QVERIFY(QFileInfo::exists(output));
+        const auto result = loadDocument(output);
+        QCOMPARE(result.capture["page"].toString(), "Project overview");
+        QCOMPARE(result.capture["pageSource"].toString(), "agent");
+        QVERIFY(!result.capture.contains("windowTitle"));
+        QCOMPARE(result.notes.size(), 1);
+        QVERIFY(result.notes.first().recognizedText.isEmpty());
+        const auto &original = StartupFlowTestAccess::pages(window).first().document;
+        QCOMPARE(original.capture["windowTitle"].toString(), "Private window");
+        QCOMPARE(original.notes.first().recognizedText["text"].toString(), "Private OCR");
+    }
+
+    void workbenchSubmitsOnlyCurrentEditsWithTheFullImageSetIndex() {
+        if (QGuiApplication::platformName() != "offscreen") QSKIP("Uses an isolated workbench.");
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        B2Window window(quietSettings(), fixture.filePath("settings.ini"));
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        QImage image(100, 160, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        ImageSet set;
+        set.name = "Project";
+        set.pages = {{"one", "Home", fromImage(image, "file", "Home")},
+                     {"two", "Settings", fromImage(image, "file", "Settings")}};
+        const auto input = fixture.filePath("set.edithere");
+        saveBytes(input, serializeImageSet(set));
+        QVERIFY(window.openMediaPath(input));
+        const auto output = fixture.filePath("feedback.json");
+        window.setAgentSession(true, output, {}, {}, "test-set-session");
+        QJsonObject response;
+        StartupFlowTestAccess::observeRpcResult(window, response);
+        auto payload = StartupFlowTestAccess::snapshot(window);
+        auto pages = payload.value("pages").toArray();
+        auto page = pages[1].toObject();
+        page["annotations"] = QJsonArray{QJsonObject{{"id", "note"}, {"kind", "global"},
+                                                    {"number", 1}, {"text", "Settings only"}}};
+        pages[1] = page;
+        payload["pages"] = pages;
+        const auto submit = [&](const QJsonObject &snapshot) {
+            response = {};
+            StartupFlowTestAccess::rpc(window, "agent.complete", {{"payload", snapshot}});
+        };
+        auto stale = payload;
+        stale["generation"] = payload["generation"].toInt() - 1;
+        submit(stale);
+        QCOMPARE(response.value("ok"), QJsonValue(false));
+        stale = payload;
+        stale["changedSinceSnapshot"] = true;
+        submit(stale);
+        QCOMPARE(response.value("ok"), QJsonValue(false));
+        QVERIFY(window.isAgentSessionActive());
+        QVERIFY(!QFileInfo::exists(output));
+        submit(payload);
+        QCOMPARE(response.value("ok"), QJsonValue(true));
+        QFile file(output);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto feedback = QJsonDocument::fromJson(file.readAll()).object();
+        QCOMPARE(feedback["schemaVersion"].toString(), QString(ImageSetFeedbackVersion));
+        QCOMPARE(feedback["pageIndex"].toArray().size(), 2);
+        QCOMPARE(feedback["pages"].toArray().size(), 1);
+        const auto edited = feedback["pages"].toArray().first().toObject();
+        QCOMPARE(edited["id"].toString(), "two");
+        QCOMPARE(edited["index"].toInt(), 2);
+        QCOMPARE(loadImageSet(output).pages.first().document.notes.first().comment, "Settings only");
     }
 
     void editedPageRequiresMatchingRenderedPixelsBeforeAgentCompletion() {
@@ -2169,15 +2647,9 @@ class StartupFlowTests : public QObject {
         if (QGuiApplication::platformName() != "windows" || !WebView2Host::runtimeAvailable())
             QSKIP("Requires the native Windows platform and WebView2 Runtime");
 
-        QTemporaryDir fixture;
-        QVERIFY(fixture.isValid());
-        const char profileSetting[] = "WEBVIEW2_USER_DATA_FOLDER";
-        const auto originalProfile = qgetenv(profileSetting);
-        QVERIFY(qputenv(profileSetting, fixture.filePath("profile").toLocal8Bit()));
-        const auto restoreProfile = qScopeGuard([&] {
-            if (originalProfile.isNull()) qunsetenv(profileSetting);
-            else qputenv(profileSetting, originalProfile);
-        });
+        WebViewTestProfile profile;
+        QVERIFY(profile.activate());
+        const auto &fixture = profile.fixture;
         auto settings = quietSettings();
         settings.autoSyncSkills = false;
         B2Window window(settings, fixture.filePath("settings.ini"));
@@ -2259,7 +2731,7 @@ class StartupFlowTests : public QObject {
         const auto sets = fixture.filePath("group.edithere");
         QVERIFY(save(sets, StartupFlowTestAccess::snapshot(window)));
         QVERIFY(window.openMediaPath(sets));
-        QCOMPARE(StartupFlowTestAccess::activePage(window), pages.first().id);
+        QCOMPARE(StartupFlowTestAccess::activePage(window), secondId);
         QVERIFY(pages.first().document.favorite);
         rpc("page.select", secondId);
         rpc("page.favorite", pages.first().id, false);
@@ -2274,6 +2746,624 @@ class StartupFlowTests : public QObject {
 #else
         QSKIP("Requires the native Windows platform and WebView2 Runtime");
 #endif
+    }
+
+    void workbenchPreservesGroupNoteIdentityAndFormattingAcrossProjectRoundTrips() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage image(32, 20, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        const QJsonObject authored{{"id", "g-1"}, {"number", 1}, {"text", "  Heading\n    Detail  "}};
+        const QJsonObject named{{"id", "saved"}, {"number", 19}, {"text", QString(10000, 'a')}};
+        const QJsonArray legacy{QJsonObject{{"text", "Unnamed"}}, authored, named,
+                                QJsonObject{{"id", "saved"}, {"number", 19}, {"text", "Duplicate"}},
+                                QJsonObject{{"id", "  "}, {"number", -1}, {"text", "Invalid number"}}};
+        ImageSet set;
+        set.name = "Set";
+        set.pages = {{"page", "Page", fromImage(image, "file", "Page")}};
+        set.groupNotes = legacy;
+        const auto input = dir.filePath("input.edithere");
+        saveBytes(input, serializeImageSet(set));
+        B2Window window(quietSettings(), dir.filePath("settings.ini"));
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        QVERIFY(window.openMediaPath(input));
+        const auto notes = StartupFlowTestAccess::snapshot(window).value("groupNotes").toArray();
+        QCOMPARE(notes.at(1).toObject(), authored);
+        QCOMPARE(notes.at(2).toObject(), named);
+        QSet<QString> ids;
+        QSet<int> numbers;
+        for (const auto &value : notes) {
+            const auto obj = value.toObject();
+            QVERIFY(!obj.value("id").toString().trimmed().isEmpty());
+            QVERIFY(obj.value("number").toInt() > 0);
+            ids.insert(obj.value("id").toString());
+            numbers.insert(obj.value("number").toInt());
+        }
+        QCOMPARE(ids.size(), legacy.size());
+        QCOMPARE(numbers.size(), legacy.size());
+        QCOMPARE(editableGroupNotes(notes), notes);
+
+        B2Workspace workspace;
+        workspace.pages = {{"page", "Page", {}, set.pages.first().document, {}}};
+        workspace.activePageId = "page";
+        workspace.groupNotes = notes;
+        auto edited = notes;
+        edited.insert(1, QJsonObject{{"text", "  "}});
+        QJsonObject payload{{"pages", workspace.pagesJson()}, {"groupNotes", edited}};
+        const auto project = std::get<ImageSet>(workspace.snapshot(payload, SnapshotPurpose::Project));
+        const auto output = dir.filePath("saved.edithere");
+        saveBytes(output, serializeImageSet(project));
+        QCOMPARE(loadImageSet(output).groupNotes, notes);
+        const auto feedback = QJsonDocument::fromJson(buildImageSetFeedbackBundle(project).json).object();
+        const auto exported = feedback["groupNotes"].toArray();
+        QCOMPARE(exported.size(), notes.size());
+        QCOMPARE(exported.at(2).toObject(), (QJsonObject{{"number", 3}, {"text", named.value("text")}}));
+
+        payload["groupNotes"] = QJsonArray{QJsonObject{{"text", 42}}};
+        QVERIFY_EXCEPTION_THROWN(workspace.snapshot(payload, SnapshotPurpose::Project), std::runtime_error);
+        edited[3] = QJsonObject{{"id", "saved"}, {"number", 19}, {"text", QString(10001, 'x')}};
+        payload["groupNotes"] = edited;
+        try {
+            workspace.snapshot(payload, SnapshotPurpose::Project);
+            QFAIL("Overlong group note must retain its original validation position");
+        } catch (const DocumentValidationError &error) {
+            QCOMPARE(error.issues.size(), 1);
+            QCOMPARE(error.issues.first().groupNoteId, QString("saved"));
+            QCOMPARE(error.issues.first().groupNoteIndex, 4);
+        }
+    }
+
+    void workbenchResetRetainsOcrWithoutRestoringTheMovement() {
+        B2Page page;
+        page.id = "reset";
+        QImage image(320, 180, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        page.document = fromImage(image, "file", "Reset");
+        const QRectF source(10, 10, 80, 35), target(115, 45, 80, 35);
+        page.document.layout = importLayoutSequences({{source, {target}}}, image.size());
+        Note note;
+        note.isPoint = false;
+        note.movementSource = source;
+        note.rect = target.toRect();
+        note.recognizedText = {{"text", "  Title\n  Subtitle  "}, {"engine", "original"}};
+        page.document.notes.append(note);
+        auto snapshot = page.toJson();
+        snapshot["blocks"] = QJsonArray{};
+        auto annotation = snapshot["annotations"].toArray().first().toObject();
+        annotation.remove("movement");
+        annotation.remove("blockId");
+        annotation["movementCard"] = true;
+        for (const auto &rect : {source.toRect(), QRect(7, 8, 80, 35)}) {
+            annotation["rect"] = rectJson(rect);
+            snapshot["annotations"] = QJsonArray{annotation};
+            const auto reset = page.withEdits(snapshot);
+            const auto restored = loadDocumentObject(embeddedProjectObject(reset), {});
+            QVERIFY(!restored.layout);
+            QCOMPARE(restored.notes.size(), 1);
+            QCOMPARE(restored.notes.first().rect, rect);
+            QCOMPARE(restored.notes.first().recognizedText, note.recognizedText);
+            const auto objects = exportFeedback(restored)["objects"].toArray();
+            QCOMPARE(objects.size(), 1);
+            QCOMPARE(objects.first().toObject()["source"].toObject(), rectJson(rect));
+            QVERIFY(!objects.first().toObject().contains("movement"));
+        }
+        annotation["ocrtext"] = "";
+        snapshot["annotations"] = QJsonArray{annotation};
+        QVERIFY_EXCEPTION_THROWN(validateDocument(page.withEdits(snapshot)), DocumentValidationError);
+    }
+
+    void workbenchPreservesImplicitMovementCardsWithoutSpendingNoteSlots() {
+        B2Page page;
+        page.id = "cards";
+        QImage image(320, 180, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        page.document = fromImage(image, "file", "Movement cards");
+        const QRectF source(10, 10, 200, 100), jitter(10.2, 10.2, 200.6, 99.7);
+        page.document.layout = importLayoutSequences({{source, {jitter}}}, image.size());
+        auto snapshot = page.toJson();
+        snapshot["blocks"] = QJsonArray{}; // Browser omits subpixel-only transforms.
+        const auto cards = snapshot["annotations"].toArray();
+        QCOMPARE(cards.size(), 1);
+        const auto unchanged = page.withEdits(snapshot);
+        QVERIFY(unchanged.notes.isEmpty());
+        QCOMPARE(unchanged.layout, page.document.layout);
+        QCOMPARE(documentAnnotationCount(unchanged), 0);
+        QVERIFY(exportFeedback(unchanged)["objects"].toArray().isEmpty());
+
+        auto card = cards.first().toObject();
+        card["text"] = "Keep this comment";
+        snapshot["annotations"] = QJsonArray{card};
+        const auto written = page.withEdits(snapshot);
+        QCOMPARE(written.notes.size(), 1);
+        QCOMPARE(written.notes.first().comment, QString("Keep this comment"));
+        QCOMPARE(documentAnnotationCount(written), 1);
+        card["text"] = "";
+        card["ocrtext"] = "Title";
+        snapshot["annotations"] = QJsonArray{card};
+        const auto recognized = page.withEdits(snapshot);
+        QCOMPARE(recognized.notes.size(), 1);
+        const auto feedback = exportFeedback(recognized, true);
+        B2Page reopened;
+        reopened.id = page.id;
+        reopened.document = loadFeedback(feedback, {});
+        const auto restoredSnapshot = reopened.toJson();
+        QVERIFY(restoredSnapshot["annotations"].toArray().first().toObject()["movementCard"].toBool());
+        const auto editedAgain = reopened.withEdits(restoredSnapshot);
+        QCOMPARE(editedAgain.notes.size(), 1);
+        QCOMPARE(editedAgain.notes.first().recognizedText["text"].toString(), QString("Title"));
+        QCOMPARE(exportFeedback(editedAgain, true)["objects"], feedback["objects"]);
+
+        page.document.layout = importLayoutSequences({{source, {source.translated(60, 0)}}}, image.size());
+        for (int i = 0; i < MaxNotes; ++i) {
+            Note note;
+            note.point = {10, 10};
+            note.comment = QString::number(i);
+            page.document.notes.append(note);
+        }
+        const auto full = page.withEdits(page.toJson());
+        QCOMPARE(full.notes.size(), MaxNotes);
+        QCOMPARE(documentAnnotationCount(full), MaxNotes + 1);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto ocrPath = dir.filePath("ocr.edithere");
+        saveBytes(ocrPath, serializeDocument(editedAgain, true));
+        reopened.document = loadDocument(ocrPath);
+        QCOMPARE(exportFeedback(reopened.withEdits(reopened.toJson()), true)["objects"], feedback["objects"]);
+        auto ordinary = restoredSnapshot;
+        auto blank = ordinary["annotations"].toArray().first().toObject();
+        blank["id"] = "new-blank";
+        blank.remove("ocrtext");
+        ordinary["annotations"] = QJsonArray{blank};
+        QVERIFY_EXCEPTION_THROWN(validateDocument(reopened.withEdits(ordinary)), DocumentValidationError);
+
+        const auto path = dir.filePath("full.edithere");
+        saveBytes(path, serializeDocument(full, true));
+        reopened.document = loadDocument(path);
+        QCOMPARE(reopened.document.notes.size(), MaxNotes);
+        QCOMPARE(reopened.toJson()["annotations"], page.toJson()["annotations"]);
+    }
+
+    void workbenchRetainsExplicitMovementOrderAndRejectsDuplicateCards() {
+        B2Page page;
+        page.id = "order";
+        QImage image(220, 130, QImage::Format_RGB32);
+        image.fill(Qt::yellow);
+        page.document = fromImage(image, "file", "Order");
+        const QRectF source(10, 10, 60, 40), target(130, 10, 60, 40);
+        page.document.layout = importLayoutSequences({{source, {target}}}, image.size());
+        Note comment;
+        comment.point = {4, 5};
+        comment.comment = "Written later";
+        page.document.notes = {comment};
+        auto snapshot = page.toJson();
+        const auto cards = snapshot["annotations"].toArray();
+        QCOMPARE(cards.size(), 2);
+        snapshot["annotations"] = QJsonArray{cards[1], cards[0]};
+        const auto ordered = page.withEdits(snapshot);
+        QCOMPARE(ordered.notes.size(), 2);
+        QCOMPARE(ordered.notes.first().id, cards[1].toObject()["id"].toString());
+        QCOMPARE(ordered.notes.last().id, comment.id);
+        const auto objects = exportFeedback(ordered)["objects"].toArray();
+        QCOMPARE(objects.size(), 2);
+        QVERIFY(objects.first().toObject().contains("movement"));
+        QCOMPARE(objects.last().toObject()["annotations"].toArray().first().toObject()["number"].toInt(), 2);
+        snapshot["annotations"] = QJsonArray{cards[1], cards[1]};
+        QVERIFY_EXCEPTION_THROWN(validateDocument(page.withEdits(snapshot)), DocumentValidationError);
+    }
+
+    void workbenchExportsSharedMovementAtItsVisibleTargetWithChildren() {
+        B2Page page;
+        page.id = "parent";
+        QImage image(220, 130, QImage::Format_RGB32);
+        image.fill(Qt::yellow);
+        page.document = fromImage(image, "file", "Shared parent");
+        const QRectF source(10, 10, 60, 40), target(130, 10, 60, 40);
+        page.document.layout = importLayoutSequences({{source, {target}}}, image.size());
+        Note first;
+        first.isPoint = false;
+        first.movementSource = QRectF(20, 20, 10, 10);
+        first.rect = {140, 20, 10, 10};
+        first.comment = "Move title";
+        first.recognizedText = {{"text", "Title"}, {"engine", "test"}};
+        Note second = first;
+        second.id = uniqueId();
+        second.comment = "Align to grid";
+        Note child;
+        child.isPoint = false;
+        child.rect = {150, 20, 15, 10};
+        child.comment = "Child";
+        child.parent = ParentLink{source};
+        page.document.notes = {first, second, child};
+        const auto saved = page.withEdits(page.toJson());
+        const auto feedback = exportFeedback(saved, true);
+        const auto objects = feedback["objects"].toArray();
+        QCOMPARE(objects.size(), 1);
+        const auto parent = objects.first().toObject();
+        QCOMPARE(parent["source"].toObject(), rectJson(source.toRect()));
+        QCOMPARE(parent["movement"].toObject()["rect"].toObject(), rectJson(target.toRect()));
+        QCOMPARE(parent["annotations"].toArray().size(), 2);
+        QCOMPARE(parent["ocrtext"].toString(), QString("Title"));
+        QCOMPARE(parent["children"].toArray().size(), 1);
+        QCOMPARE(saved.notes.first().movementSource, first.movementSource);
+        QCOMPARE(saved.notes.first().rect, first.rect);
+        const auto imported = loadFeedback(feedback, {});
+        QCOMPARE(documentAnnotationCount(imported), 3);
+        QCOMPARE(imported.notes.first().rect, target.toRect());
+        QCOMPARE(exportFeedback(imported, true)["objects"], feedback["objects"]);
+
+        auto snapshot = page.toJson();
+        auto blocks = snapshot["blocks"].toArray();
+        blocks.append(QJsonObject{{"source", rectJson({10, 70, 30, 30})}, {"dest", rectJson({140, 70, 30, 30})}});
+        snapshot["blocks"] = blocks;
+        const auto otherLayerChanged = page.withEdits(snapshot);
+        QCOMPARE(otherLayerChanged.notes.first().movementSource, first.movementSource);
+        QCOMPARE(otherLayerChanged.notes.first().rect, first.rect);
+    }
+
+    void workbenchLayerOrderDeterminesVisiblePixelsAfterSave() {
+        B2Page page;
+        page.id = "overlap";
+        QImage image(120, 60, QImage::Format_ARGB32);
+        image.fill(Qt::white);
+        const QRectF left(5, 5, 20, 20), right(35, 5, 20, 20), dest(80, 20, 20, 20);
+        QPainter painter(&image);
+        painter.fillRect(left, Qt::red);
+        painter.fillRect(right, Qt::blue);
+        painter.end();
+        page.document = fromImage(image, "file", "Overlap");
+        page.document.layout = importLayoutSequences({{left, {dest}}, {right, {dest}}}, image.size());
+        auto jsPage = page.toJson();
+        const auto blocks = jsPage["blocks"].toArray();
+        QCOMPARE(blocks.size(), 2);
+        QCOMPARE(renderDocumentResult(page.withEdits(jsPage)).pixelColor(90, 30), QColor(Qt::blue));
+        jsPage["blocks"] = QJsonArray{blocks[1], blocks[0]};
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto filename = dir.filePath("overlap.edithere");
+        saveBytes(filename, serializeDocument(page.withEdits(jsPage), true));
+        const auto reloaded = loadDocument(filename);
+        QCOMPARE(renderDocumentResult(reloaded).pixelColor(90, 30), QColor(Qt::red));
+        QCOMPARE(renderDocumentResult(page.document).pixelColor(90, 30), QColor(Qt::blue));
+    }
+
+    void workbenchMapsSharedMovementAndKeepsGeneratedIdsUnique() {
+        B2Page page;
+        page.id = "shared";
+        QImage image(220, 130, QImage::Format_RGB32);
+        image.fill(Qt::yellow);
+        page.document = fromImage(image, "file", "Shared movement");
+        const QRectF source(10, 10, 60, 40), dest(130, 10, 60, 40);
+        page.document.layout = importLayoutSequences({{source, {dest}},
+            {QRectF(10, 70, 30, 30), {QRectF(140, 70, 30, 30)}}}, image.size());
+        for (const auto &id : {"saved-move-shared-1", "saved-move-shared-1-2"}) {
+            Note note;
+            note.id = id;
+            note.comment = "Keep this";
+            note.isPoint = false;
+            note.movementSource = QRectF(20, 20, 10, 10);
+            note.rect = QRect(140, 20, 10, 10);
+            page.document.notes.append(note);
+        }
+        const auto snapshot = page.toJson();
+        const auto annotations = snapshot["annotations"].toArray();
+        QCOMPARE(annotations.size(), 3);
+        const auto first = annotations[0].toObject();
+        const auto second = annotations[1].toObject();
+        const auto orphan = annotations[2].toObject();
+        QVERIFY(first.contains("movement"));
+        QCOMPARE(second["movement"], first["movement"]);
+        QCOMPARE(second["blockId"], first["blockId"]);
+        QVERIFY(orphan["id"] != first["id"] && orphan["id"] != second["id"]);
+        QCOMPARE(orphan["blockId"], snapshot["blocks"].toArray()[1].toObject()["id"]);
+        const auto restored = page.withEdits(snapshot);
+        QCOMPARE(restored.notes[1].movementSource, page.document.notes[1].movementSource);
+        QCOMPARE(restored.notes[1].rect, page.document.notes[1].rect);
+        QCOMPARE(documentAnnotationCount(restored), 3);
+        QVERIFY(!serializeDocument(restored, true).isEmpty());
+        auto broken = snapshot;
+        broken.remove("annotations");
+        QVERIFY_EXCEPTION_THROWN(page.withEdits(broken), std::runtime_error);
+        broken["annotations"] = QJsonArray{};
+        QCOMPARE(page.withEdits(broken).notes.size(), 0);
+    }
+
+    void workbenchRejectsLatePageCommandsEvenWhenIdsAreReused() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        B2Window window(quietSettings(), dir.filePath("settings.ini"));
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        QJsonObject response;
+        StartupFlowTestAccess::observeRpcResult(window, response);
+        QImage image(40, 32, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        auto doc = fromImage(image, "file", "Same page");
+        doc.blocksDetected = true;
+        window.openCapturedDocument(doc);
+        const auto old = StartupFlowTestAccess::snapshot(window).value("generation");
+        window.openCapturedDocument(doc, true);
+        auto second = fromImage(image, "file", "Second page");
+        second.blocksDetected = true;
+        window.openCapturedDocument(second);
+        const auto before = StartupFlowTestAccess::snapshot(window);
+        QVERIFY(before["generation"] != old);
+        const auto active = StartupFlowTestAccess::activePage(window);
+        QSignalSpy changed(&window, &B2Window::workspaceChanged);
+        for (const auto *method : {"page.select", "page.remove", "page.favorite", "page.rename", "page.move", "page.reorder"}) {
+            response = {};
+            StartupFlowTestAccess::rpc(window, method, {{"pageId", doc.id}, {"generation", old},
+                {"favorite", true}, {"name", "Wrong"}, {"offset", 1}, {"targetIndex", 1}});
+            QVERIFY2(!response["ok"].toBool(true), method);
+            QCOMPARE(StartupFlowTestAccess::snapshot(window), before);
+            QCOMPARE(StartupFlowTestAccess::activePage(window), active);
+        }
+        QCOMPARE(changed.size(), 0);
+        StartupFlowTestAccess::rpc(window, "page.move", {{"pageId", doc.id}, {"generation", before["generation"]}, {"offset", 1}});
+        QVERIFY(response["ok"].toBool());
+        QCOMPARE(StartupFlowTestAccess::pages(window).last().id, doc.id);
+        QCOMPARE(changed.size(), 1);
+    }
+
+    void workbenchRejectsLateImportsAndDeferredCapture() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        B2Window window(quietSettings(), dir.filePath("settings.ini"));
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        QJsonObject result;
+        StartupFlowTestAccess::observeRpcResult(window, result);
+        QSignalSpy capture(&window, &B2Window::captureRequested);
+        QSignalSpy video(&window, &B2Window::openVideoRequested);
+        QImage image(40, 32, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        const auto initial = StartupFlowTestAccess::snapshot(window).value("generation");
+        const QJsonObject request{{"generation", initial}, {"name", "first.png"},
+                                  {"base64", QString::fromLatin1(encodePng(image).toBase64())}};
+        StartupFlowTestAccess::rpc(window, "capture.start", {{"generation", initial}});
+        QVERIFY(result["ok"].toBool());
+        StartupFlowTestAccess::rpc(window, "image.import", request);
+        QVERIFY(result["ok"].toBool());
+        const auto snapshot = StartupFlowTestAccess::snapshot(window);
+        QVERIFY(snapshot["generation"] != initial);
+        QCOMPARE(result["data"].toObject()["generation"], snapshot["generation"]);
+        StartupFlowTestAccess::drop(window, initial, dir.filePath("unrelated.mp4"));
+        for (const auto *method : {"image.import", "clipboard.pasteImage", "capture.start", "video.openPath"}) {
+            result = {};
+            StartupFlowTestAccess::rpc(window, method, request);
+            QCOMPARE(result["ok"], QJsonValue(false));
+        }
+        QCoreApplication::processEvents();
+        QCOMPARE(capture.count(), 0);
+        QCOMPARE(video.count(), 0);
+        QCOMPARE(StartupFlowTestAccess::pages(window).size(), 1);
+        auto next = request;
+        next["generation"] = snapshot["generation"];
+        StartupFlowTestAccess::rpc(window, "image.import", next);
+        QCOMPARE(result["ok"], QJsonValue(true));
+        QCOMPARE(StartupFlowTestAccess::pages(window).size(), 2);
+    }
+
+    void workbenchAiRepliesOnceAndIgnoresOlderCancellation() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        B2Window window(quietSettings(), dir.filePath("settings.ini"));
+        QJsonObject response;
+        StartupFlowTestAccess::observeRpcResult(window, response);
+        auto *client = StartupFlowTestAccess::pendingAnalysis(window, 45, 7);
+        StartupFlowTestAccess::rpc(window, "ai.cancel", {{"runId", 6}});
+        QCOMPARE(response["data"].toObject()["cancelled"], QJsonValue(false));
+        emit client->usageAvailable(123, 77);
+        emit client->completed("result");
+        QCOMPARE(response["id"], QJsonValue(45));
+        QCOMPARE(response["data"].toObject()["inputTokens"], QJsonValue(123));
+        QCOMPARE(response["data"].toObject()["outputTokens"], QJsonValue(77));
+        response = {};
+        emit client->cancelled();
+        emit client->failed("late failure");
+        QVERIFY(response.isEmpty());
+        StartupFlowTestAccess::pendingAnalysis(window, 46, 8);
+        emit client->completed("second");
+        QCOMPARE(response["id"], QJsonValue(46));
+        QCOMPARE(response["data"].toObject()["inputTokens"], QJsonValue(0));
+    }
+
+    void workbenchIsolatesAgentRequestsOnTheSameWorkspace() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        B2Window window(quietSettings(), dir.filePath("settings.ini"));
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        QImage image(40, 32, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        window.openCapturedDocument(fromImage(image, "screen", "Screenshot"));
+        window.setPageContext("For the current request");
+        QJsonObject result;
+        StartupFlowTestAccess::observeRpcResult(window, result);
+        QSignalSpy cancelled(&window, &B2Window::agentSessionCancelled);
+        const auto previous = dir.filePath("previous.json");
+        const auto current = dir.filePath("current.json");
+        window.setAgentSession(true, previous);
+        QJsonObject request{{"agentGeneration", StartupFlowTestAccess::agentGeneration(window)},
+                            {"payload", StartupFlowTestAccess::snapshot(window)}};
+        window.setAgentSession(true, current);
+        for (const auto *method : {"agent.complete", "agent.cancel"}) {
+            result = {};
+            StartupFlowTestAccess::rpc(window, method, request);
+            QCOMPARE(result["ok"], QJsonValue(false));
+            QVERIFY(window.isAgentSessionActive());
+            QVERIFY(!QFileInfo::exists(previous));
+            QVERIFY(!QFileInfo::exists(current));
+        }
+        QCOMPARE(cancelled.count(), 0);
+        request["agentGeneration"] = StartupFlowTestAccess::agentGeneration(window);
+        StartupFlowTestAccess::rpc(window, "agent.complete", request);
+        QCOMPARE(result["ok"], QJsonValue(true));
+        QVERIFY(QFileInfo::exists(current));
+        QVERIFY(!window.isAgentSessionActive());
+    }
+
+    void workbenchSettingsAreAtomicAndOcrExportStaysIndependent() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        auto settings = quietSettings();
+        settings.updateSource = "github";
+        settings.includeRecognizedText = false;
+        settings.regionOcrEnabled = false;
+        const auto file = dir.filePath("settings.ini");
+        B2Window window(settings, file);
+        QJsonObject response;
+        StartupFlowTestAccess::observeRpcResult(window, response);
+        QSignalSpy changes(&window, &B2Window::preferencesUpdated);
+        StartupFlowTestAccess::rpc(window, "settings.save", {{"includeOcr", true}});
+        QVERIFY2(response["ok"].toBool(), qPrintable(response["error"].toString()));
+        const auto prefs = response["data"].toObject();
+        QCOMPARE(prefs["includeOcr"].toBool(), true);
+        QCOMPARE(prefs["includeRecognizedText"].toBool(true), false);
+        QCOMPARE(changes.size(), 1);
+        const auto saved = loadSettings(file);
+        QVERIFY(saved.regionOcrEnabled && !saved.includeRecognizedText);
+        StartupFlowTestAccess::rpc(window, "settings.save", {{"includeOcr", false}, {"includeRecognizedText", "true"}});
+        QCOMPARE(response["errorCode"].toString(), QString("invalid_settings"));
+        QVERIFY(loadSettings(file).regionOcrEnabled);
+        QCOMPARE(changes.size(), 1);
+        window.offerUpdate(offeredRelease());
+        QCOMPARE(StartupFlowTestAccess::updateState(window)["updateSource"].toString(), QString("github"));
+        window.setSettingsApplyHandler([](const AppSettings &) { return QStringLiteral("Rejected"); });
+        StartupFlowTestAccess::rpc(window, "settings.resetDefaults");
+        QVERIFY(!response["ok"].toBool(true));
+        QVERIFY(!StartupFlowTestAccess::updateState(window).isEmpty());
+        QCOMPARE(changes.size(), 1);
+        window.setSettingsApplyHandler({});
+        StartupFlowTestAccess::rpc(window, "settings.resetShortcuts");
+        QVERIFY(response["ok"].toBool());
+        QCOMPARE(changes.size(), 2);
+        StartupFlowTestAccess::rpc(window, "settings.resetDefaults");
+        QVERIFY(response["ok"].toBool());
+        QCOMPARE(changes.size(), 3);
+        QCOMPARE(loadSettings(file).updateSource, defaultSettings().updateSource);
+        QVERIFY(StartupFlowTestAccess::updateState(window).isEmpty());
+    }
+
+    void workbenchRejectsOversizedEmbeddedClipboardBatchAtomically() {
+        if (QGuiApplication::platformName() != "offscreen") QSKIP("Uses an isolated test clipboard.");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        B2Window window(quietSettings(), dir.filePath("settings.ini"));
+        QJsonObject response;
+        StartupFlowTestAccess::observeRpcResult(window, response);
+        QImage image(16, 16, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        QList<QUrl> urls;
+        for (int i = 0; i <= MaxEmbeddedImages; ++i) {
+            const auto path = dir.filePath(QString("image-%1.png").arg(i));
+            QVERIFY(image.save(path));
+            urls.append(QUrl::fromLocalFile(path));
+        }
+        const auto paste = [&] {
+            auto *files = new QMimeData;
+            files->setUrls(urls);
+            QGuiApplication::clipboard()->setMimeData(files);
+            StartupFlowTestAccess::rpc(window, "clipboard.pasteImage", {{"embed", true}});
+        };
+        paste();
+        QVERIFY(!response["ok"].toBool(true));
+        QVERIFY(!window.hasDocument());
+        urls.removeLast();
+        paste();
+        QVERIFY(response["ok"].toBool());
+        QCOMPARE(response["data"].toObject()["images"].toArray().size(), MaxEmbeddedImages);
+        QVERIFY(!window.hasDocument());
+        QGuiApplication::clipboard()->clear();
+    }
+
+    void workbenchRestoresActiveIdAfterReorderAndRemoval() {
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        auto settings = quietSettings();
+        settings.confirmBeforeDiscard = false;
+        B2Window window(settings, fixture.filePath("settings.ini"));
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        QImage image(40, 32, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        for (const auto *name : {"First", "Second", "Third"})
+            window.openCapturedDocument(fromImage(image, "file", name));
+        const auto &pages = StartupFlowTestAccess::pages(window);
+        const auto firstId = pages[0].id, secondId = pages[1].id, thirdId = pages[2].id;
+        StartupFlowTestAccess::rpc(window, "page.select", {{"pageId", secondId}});
+        StartupFlowTestAccess::rpc(window, "page.reorder", {{"pageId", firstId}, {"targetIndex", 2}});
+        StartupFlowTestAccess::rpc(window, "page.reorder", {{"pageId", thirdId}, {"targetIndex", 0}});
+        const auto file = fixture.filePath("gallery.edithere");
+        saveBytes(file, StartupFlowTestAccess::imageSetProject(window));
+        QVERIFY(window.openMediaPath(file));
+        QCOMPARE(pages.first().id, thirdId);
+        QCOMPARE(StartupFlowTestAccess::activePage(window), secondId);
+        StartupFlowTestAccess::rpc(window, "page.remove", {{"pageId", secondId}});
+        QCOMPARE(StartupFlowTestAccess::activePage(window), firstId);
+        saveBytes(file, StartupFlowTestAccess::imageSetProject(window));
+        QVERIFY(window.openMediaPath(file));
+        QCOMPARE(pages.size(), 2);
+        QCOMPARE(StartupFlowTestAccess::activePage(window), firstId);
+    }
+
+    void workbenchRejectsOverLimitBatchesWithoutAddingAnyPages() {
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        QJsonObject response;
+        B2Window window(quietSettings(), fixture.filePath("settings.ini"));
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        StartupFlowTestAccess::observeRpcResult(window, response);
+        QImage image(32, 32, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        B2Page page;
+        page.name = "Page";
+        page.document = fromImage(image, "file", page.name);
+        StartupFlowTestAccess::appendFiles(window, QVector<B2Page>(63, page));
+        const auto &pages = StartupFlowTestAccess::pages(window);
+        const auto active = StartupFlowTestAccess::activePage(window);
+        const auto before = StartupFlowTestAccess::snapshot(window);
+        QVERIFY(!window.hasUnsavedChanges());
+        QVERIFY_EXCEPTION_THROWN(StartupFlowTestAccess::appendFiles(window, {page, page}), std::runtime_error);
+        QCOMPARE(pages.size(), 63);
+        QCOMPARE(StartupFlowTestAccess::activePage(window), active);
+        QCOMPARE(StartupFlowTestAccess::snapshot(window), before);
+        QVERIFY(!window.hasUnsavedChanges());
+        StartupFlowTestAccess::appendFiles(window, {page});
+        QCOMPARE(pages.size(), 64);
+        StartupFlowTestAccess::rpc(window, "image.import", {
+            {"name", "extra.png"}, {"base64", QString::fromLatin1(encodePng(image).toBase64())}});
+        QCOMPARE(response["ok"].toBool(true), false);
+        QVERIFY(!response["error"].toString().isEmpty());
+        QCOMPARE(pages.size(), 64);
+        QVERIFY(!StartupFlowTestAccess::imageSetProject(window).isEmpty());
+
+        // Shared image storage keeps the test small while checking the decoded pixel limit.
+        page.document.image = QImage(2000, 2000, QImage::Format_Grayscale8);
+        window.openCapturedDocument(fromImage(image, "screen", "New"), true);
+        QVERIFY_EXCEPTION_THROWN(StartupFlowTestAccess::appendFiles(window, QVector<B2Page>(32, page)), std::runtime_error);
+        QCOMPARE(pages.size(), 1);
+        QVERIFY(!window.hasUnsavedChanges());
+    }
+
+    void workbenchImageReplacementChecksTheWholeSetBeforeCommit() {
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        B2Window window(quietSettings(), fixture.filePath("settings.ini"));
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        B2Page page;
+        page.name = "Shared image";
+        QImage image(2000, 2000, QImage::Format_Grayscale8);
+        image.fill(Qt::white);
+        page.document = fromImage(image, "file", page.name);
+        page.document.blocksDetected = true;
+        StartupFlowTestAccess::appendFiles(window, QVector<B2Page>(32, page));
+        const auto before = StartupFlowTestAccess::snapshot(window);
+        QJsonObject response;
+        StartupFlowTestAccess::observeRpcResult(window, response);
+        image = QImage(2001, 2000, QImage::Format_Grayscale8);
+        image.fill(Qt::black);
+        StartupFlowTestAccess::rpc(window, "image.updatePage", {
+            {"pageId", StartupFlowTestAccess::activePage(window)}, {"generation", before["generation"]},
+            {"pngBase64", QString::fromLatin1(encodePng(image).toBase64())}});
+        QCOMPARE(response.value("ok"), QJsonValue(false));
+        QCOMPARE(StartupFlowTestAccess::snapshot(window), before);
+        QVERIFY(!window.hasUnsavedChanges());
     }
 
     void workbenchRenamesAndReordersWithoutReplacingPages() {

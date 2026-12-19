@@ -613,6 +613,13 @@ async function run() {
       await page.locator('#file-input').setInputFiles(videoFixture); await visible('#video-controls');
       await page.waitForFunction(() => document.querySelector('#video').readyState >= 2 && !document.querySelector('#play').disabled);
       assert.equal(await page.locator('#frame-list button').count(), 0);
+      // A cancelled note on the first displayed frame must neither need a seek nor save a frame.
+      await ensureGlobal();await page.locator('#global').click();await visible('#note-dialog');
+      await page.keyboard.press('Escape');
+      const linkedSource=await page.locator('#video').getAttribute('src');
+      await page.locator('#video-input').setInputFiles({name:'broken.mp4',mimeType:'video/mp4',buffer:Buffer.from('invalid')});
+      await page.waitForFunction(()=>document.body.dataset.busy!=='true');
+      assert.equal(await page.locator('#video').getAttribute('src'),linkedSource,'a failed relink keeps the working player');
       await page.locator('#play').click();
       await page.waitForFunction(() => !document.querySelector('#video').paused && document.querySelector('#video').currentTime > .1);
       await page.locator('#play').click();

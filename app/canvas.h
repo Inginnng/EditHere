@@ -7,6 +7,8 @@ class QTimer;
 class QPainter;
 namespace h2d {
 // Shared by the annotation canvas and the component editor.
+double boundedCanvasZoom(double value, QSize size);
+QVector<QPointF> controlPoints(QRectF rect);
 bool backgroundBounds(QRectF bounds, QSize canvas);
 void paintMovement(QPainter &p, const MovementMarker &movement, double zoom, bool hovered, double phase);
 int movementAt(const QVector<MovementMarker> &movements, QPointF screen, double zoom, QSize viewport);
@@ -46,7 +48,7 @@ class Canvas final : public QWidget {
     QPoint toImage(QPointF position) const;
   signals:
     void editRequested(h2d::Note note, bool fresh, QPoint global);
-    void geometryChanged(h2d::Note note);
+    void geometryChanged(h2d::Note note, QRectF layerRect = {});
     void selectionChanged(QString id);
     void hintChanged(QString text);
     void zoomRequested(double zoom, QPointF anchor = {});
@@ -79,6 +81,7 @@ class Canvas final : public QWidget {
     QPointF noteAnchor(const Note &note) const;
     int hitMovement(QPointF screen) const;
     void updateAnnotationHover(QPointF screen);
+    void updateMovePreview(QPoint position);
     void updateHint();
     void rebuildDisplay();
     void stopMiddlePan(bool suppressMouse = false);
@@ -92,6 +95,7 @@ class Canvas final : public QWidget {
     bool middlePanning_ = false, suppressMouse_ = false;
     QPoint start_, end_, panStart_, windowStart_, middlePanLast_;
     Note original_, preview_;
+    QRectF previewLayerRect_;
     int handle_ = -1;
     std::optional<Candidate> pending_;
     bool layoutPreview_ = false;

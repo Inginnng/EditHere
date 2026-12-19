@@ -372,10 +372,19 @@ test('desktop-locator caches --version and --help probes by path/mtime and clear
 });
 
 test('capture-web and warm browser pool settle fast on pages with open SSE streams and evict on idle', async (t) => {
-  const localPw = 'e:\\Project\\EditHere总包\\EditHere宣传\\动画\\node_modules\\playwright-core\\index.js';
+  const localPw = path.join(ROOT, 'frontend', 'node_modules', 'playwright-core');
   const prevPwEnv = process.env.EDITHERE_PLAYWRIGHT_MODULE;
   const prevBrowserEnv = process.env.EDITHERE_BROWSER_PATH;
   const prevIdleEnv = process.env.EDITHERE_BROWSER_IDLE_MS;
+
+  t.after(() => {
+    if (prevPwEnv === undefined) delete process.env.EDITHERE_PLAYWRIGHT_MODULE;
+    else process.env.EDITHERE_PLAYWRIGHT_MODULE = prevPwEnv;
+    if (prevBrowserEnv === undefined) delete process.env.EDITHERE_BROWSER_PATH;
+    else process.env.EDITHERE_BROWSER_PATH = prevBrowserEnv;
+    if (prevIdleEnv === undefined) delete process.env.EDITHERE_BROWSER_IDLE_MS;
+    else process.env.EDITHERE_BROWSER_IDLE_MS = prevIdleEnv;
+  });
 
   if (!prevPwEnv && fs.existsSync(localPw)) {
     process.env.EDITHERE_PLAYWRIGHT_MODULE = localPw;
@@ -446,12 +455,6 @@ test('capture-web and warm browser pool settle fast on pages with open SSE strea
     sseConnections.clear();
     server.close();
     fs.rmSync(outDir, { recursive: true, force: true });
-    if (prevPwEnv === undefined) delete process.env.EDITHERE_PLAYWRIGHT_MODULE;
-    else process.env.EDITHERE_PLAYWRIGHT_MODULE = prevPwEnv;
-    if (prevBrowserEnv === undefined) delete process.env.EDITHERE_BROWSER_PATH;
-    else process.env.EDITHERE_BROWSER_PATH = prevBrowserEnv;
-    if (prevIdleEnv === undefined) delete process.env.EDITHERE_BROWSER_IDLE_MS;
-    else process.env.EDITHERE_BROWSER_IDLE_MS = prevIdleEnv;
   });
 
   const startedAt = Date.now();

@@ -87,6 +87,16 @@ QColor ocrBackground(const QImage &image) {
     // A mostly transparent crop is commonly a glyph mask, not a white sheet.
     // Ignore invisible RGB values and choose the opposite of the visible ink;
     // white lettering must not disappear onto a white canvas.
+    // A small white label on a long transparent strip may fall entirely
+    // between the nearest-neighbour samples. Probe the source only on a miss.
+    if (transparent && !weight) {
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = 0; x < image.width(); ++x) {
+                const QColor ink = image.pixelColor(x, y);
+                if (ink.alpha()) return qGray(ink.rgb()) > 127 ? QColor(Qt::black) : QColor(Qt::white);
+            }
+        return Qt::white;
+    }
     if (transparent && opaquePixels < sample.width() * sample.height() / 2)
         return weight > 0 && luminance / weight > 127 ? QColor(Qt::black) : QColor(Qt::white);
     QRgb dominant = qRgb(255, 255, 255);
@@ -312,30 +322,18 @@ QImage stretchOcrContrast(const QImage &image) {
     if (image.isNull())
         return image;
     const QImage gray = image.convertToFormat(QImage::Format_Grayscale8);
-    int histogram[256] = {0};
+    // Keep even a single faint glyph. Once the observed range is large
+    // enough, scanning the remaining rows cannot change the decision.
+    int low = 255, high = 0;
     for (int y = 0; y < gray.height(); ++y) {
-        const uchar *row = gray.constScanLine(y);
-        for (int x = 0; x < gray.width(); ++x)
-            ++histogram[row[x]];
+        const auto *row = gray.constScanLine(y);
+        const auto bounds = std::minmax_element(row, row + gray.width());
+        low = std::min(low, int(*bounds.first));
+        high = std::max(high, int(*bounds.second));
+        if (high - low >= kOcrTuning.minimumContrastRange)
+            return image;
     }
-    // The extremes are the text itself: a one-line label covers far less than a
-    // percent of the crop, so a fixed percentile could discard every glyph.
-    // Keep the observed extrema; robust outlier clipping needs a labelled corpus
-    // showing a recognition benefit before adding a second threshold policy.
-    const qint64 edge = 1;
-    int low = 0, high = 255;
-    for (qint64 seen = 0, value = 0; value < 256; ++value) {
-        seen += histogram[value];
-        if (seen >= edge) { low = int(value); break; }
-    }
-    for (qint64 seen = 0, value = 255; value >= 0; --value) {
-        seen += histogram[value];
-        if (seen >= edge) { high = int(value); break; }
-    }
-    // A crop that already uses most of the range needs nothing; one that does not
-    // (grey labels on a dark toolbar) is stretched, which is what lifts faint text
-    // far enough for the recogniser to see it at all.
-    if (high - low >= kOcrTuning.minimumContrastRange || high <= low)
+    if (high <= low)
         return image;
     const int span = high - low;
     QImage result = image.convertToFormat(QImage::Format_RGB32);
@@ -404,7 +402,9 @@ QVector<QRect> ocrBands(const QSize &size, int maxDimension, int overlap) {
     }
     // Consecutive bands share a few rows so a line of text that straddles a
     // boundary is still read in full by the band that contains all of it.
-    const int step = std::max(1, maxDimension - std::max(0, overlap));
+    // Leave room for a complete enlarged text line and context on both
+    // sides, but never allow an unusually small limit to produce 1px steps.
+    const int step = maxDimension - std::clamp(overlap, 0, maxDimension / 2);
     for (int top = 0; top < size.height(); top += step) {
         const int height = std::min(maxDimension, size.height() - top);
         bands.append(QRect(0, top, size.width(), height));
@@ -459,6 +459,43 @@ QRectF ocrBandBoxToImage(const QRectF &box, const QRect &band, const QSize &size
     const QRectF placed(box.x() + band.x(), box.y() + band.y(), box.width(), box.height());
     return QRectF(placed.x() / size.width(), placed.y() / size.height(),
                   placed.width() / size.width(), placed.height() / size.height());
+}
+
+void mergeOcrBand(QVector<OcrLine> &result, const QVector<OcrLine> &lines,
+                  const QRect &overlap, const QSize &size) {
+    if (overlap.isEmpty() || size.isEmpty() || lines.isEmpty() || result.isEmpty()) {
+        result += lines;
+        return;
+    }
+    const qreal top = qreal(overlap.y()) / size.height();
+    const qreal bottom = qreal(overlap.y() + overlap.height()) / size.height();
+    const qreal tolerance = 2.0 / size.height();
+    // Limit comparisons to the shared rows, not the whole scrolling capture.
+    QVector<qsizetype> candidates;
+    for (qsizetype i = 0; i < result.size(); ++i)
+        if (result.at(i).box.bottom() > top) candidates.append(i);
+    for (const auto &line : lines) {
+        bool duplicate = false;
+        if (line.box.top() < bottom) {
+            for (auto index : candidates) {
+                auto &previous = result[index];
+                const auto common = previous.box.intersected(line.box);
+                if (common.isEmpty() ||
+                    common.width() < 0.7 * std::max(previous.box.width(), line.box.width()) ||
+                    common.height() < 0.7 * std::min(previous.box.height(), line.box.height()))
+                    continue;
+                // Prefer the reading away from a crop edge. Different labels
+                // elsewhere, even with identical text, remain independent.
+                const bool cutBelow = previous.box.bottom() >= bottom - tolerance;
+                const bool cutAbove = line.box.top() <= top + tolerance;
+                if (!cutBelow && !cutAbove && previous.text != line.text) continue;
+                if (cutBelow && !cutAbove) previous = line;
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate) result.append(line);
+    }
 }
 
 bool parseOcrPayload(const QByteArray &payload, const QRect &band, const QSize &size, QString *language,
@@ -629,7 +666,6 @@ void OcrEngine::cancel() {
     delete scratch_;
     scratch_ = nullptr;
     bands_.clear();
-    bandPaths_.clear();
     prepared_ = {};
     bandIndex_ = 0;
 }
@@ -685,15 +721,6 @@ void OcrEngine::begin(const QImage &image, OcrLanguageMode language, OcrCallback
         return;
     }
     bands_ = ocrBands(prepared_.image.size(), ocrMaxImageDimension());
-    bandPaths_.clear();
-    for (int index = 0; index < bands_.size(); ++index) {
-        const QString path = scratch_->filePath(QStringLiteral("band-%1.png").arg(index));
-        if (!prepared_.image.copy(bands_.at(index)).save(path, "PNG")) {
-            finish(failure(OcrFailure::Unavailable, tr("无法写入临时图片，请检查磁盘空间与访问权限。")));
-            return;
-        }
-        bandPaths_.append(path);
-    }
     bandIndex_ = 0;
     startNextBand();
 #elif defined(Q_OS_APPLE)
@@ -758,11 +785,6 @@ void OcrEngine::begin(const QImage &image, OcrLanguageMode language, OcrCallback
     scratch_ = new QTemporaryDir;
     if (!scratch_->isValid()) { finish(failure(OcrFailure::Unavailable, tr("无法创建文字识别临时目录。"))); return; }
     bands_ = ocrBands(prepared_.image.size(), ocrMaxImageDimension());
-    for (int i = 0; i < bands_.size(); ++i) {
-        const auto path = scratch_->filePath(QString("band-%1.png").arg(i));
-        if (!prepared_.image.copy(bands_[i]).save(path)) { finish(failure(OcrFailure::Unavailable, tr("无法写入待识别图片。"))); return; }
-        bandPaths_.append(path);
-    }
     startNextBand();
 #else
     Q_UNUSED(language);
@@ -771,7 +793,7 @@ void OcrEngine::begin(const QImage &image, OcrLanguageMode language, OcrCallback
 }
 
 void OcrEngine::startNextBand() {
-    if (bandIndex_ >= bandPaths_.size()) {
+    if (bandIndex_ >= bands_.size()) {
         if (lines_.isEmpty())
             qWarning("ocr: no text found in %dx%d using \"%s\" for %d", prepared_.image.width(), prepared_.image.height(),
                      qUtf8Printable(language_), int(request_));
@@ -782,6 +804,18 @@ void OcrEngine::startNextBand() {
         finish(std::move(result));
         return;
     }
+    // The previous helper has exited. Encode only the band about to run
+    // and reuse its scratch path. A single-band screenshot needs no copy.
+    const QString path = scratch_->filePath(QStringLiteral("band.png"));
+    const auto rect = bands_.at(bandIndex_);
+    if (!(rect == prepared_.image.rect() ? prepared_.image : prepared_.image.copy(rect)).save(path, "PNG")) {
+#ifdef Q_OS_WIN
+        finish(failure(OcrFailure::Unavailable, tr("无法写入临时图片，请检查磁盘空间与访问权限。")));
+#else
+        finish(failure(OcrFailure::Unavailable, tr("无法写入待识别图片。")));
+#endif
+        return;
+    }
 #ifdef Q_OS_WIN
     QString script = bridgeScript();
     if (script.isEmpty()) {
@@ -789,7 +823,7 @@ void OcrEngine::startNextBand() {
         return;
     }
     const QString output = scratch_->filePath(QStringLiteral("result-%1.json").arg(bandIndex_));
-    script = prepareOcrBridge(script, bandPaths_.at(bandIndex_), output, preferred_);
+    script = prepareOcrBridge(script, path, output, preferred_);
     QProcess *process = new QProcess(this);
     process_ = process;
     // The bridge writes its answer to a file, so neither stream needs a pipe: what
@@ -829,7 +863,7 @@ void OcrEngine::startNextBand() {
                                                     : payload);
                     return;
                 }
-                collectBand(payload, readTextFile(logs + QStringLiteral(".err")));
+                collectBand(payload);
             });
     timeout->start();
     process->start(QString::fromLatin1(kPowerShell),
@@ -862,20 +896,17 @@ void OcrEngine::startNextBand() {
             !parseTesseractTsv(file.readAll(), bands_[bandIndex_], prepared_.image.size(), &lines)) {
             finish(failure(OcrFailure::Failed, tr("无法读取文字识别结果，请重试。"))); return;
         }
-        lines_ += lines;
         process_ = nullptr;
         process->deleteLater();
-        ++bandIndex_;
-        startNextBand();
+        acceptBand(lines);
     });
     process->start(QStandardPaths::findExecutable("tesseract"),
-                   {bandPaths_[bandIndex_], "stdout", "-l", preferred_, "tsv"});
+                   {path, "stdout", "-l", preferred_, "tsv"});
     timer->start();
 #endif
 }
 
-void OcrEngine::collectBand(const QString &payload, const QString &diagnostic) {
-    Q_UNUSED(diagnostic);
+void OcrEngine::collectBand(const QString &payload) {
     QString language;
     QVector<OcrLine> lines;
     QString error;
@@ -887,7 +918,12 @@ void OcrEngine::collectBand(const QString &payload, const QString &diagnostic) {
     }
     if (language_.isEmpty())
         language_ = language;
-    lines_ += lines;
+    acceptBand(lines);
+}
+
+void OcrEngine::acceptBand(const QVector<OcrLine> &lines) {
+    const QRect overlap = bandIndex_ ? bands_[bandIndex_ - 1].intersected(bands_[bandIndex_]) : QRect{};
+    mergeOcrBand(lines_, lines, overlap, prepared_.image.size());
     ++bandIndex_;
     startNextBand();
 }
@@ -950,7 +986,6 @@ void OcrEngine::finish(OcrResult result) {
     delete scratch_;
     scratch_ = nullptr;
     bands_.clear();
-    bandPaths_.clear();
     prepared_ = {};
     // Whichever path produced it, the language the recogniser answered in is what the
     // next call reports. Vision hands it back in the outcome and the Windows bridge in

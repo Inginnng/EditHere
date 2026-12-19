@@ -161,6 +161,31 @@ class CocoaCaptureTests : public QObject {
         scrollingSession.reset();
         QCoreApplication::sendPostedEvents();
     }
+    void headlessCaptureFollowsTheMainDisplayEvenWhenEnumeratedLast() {
+        EHTestShareableItem *secondary = [EHTestShareableItem new];
+        secondary.displayID = 7;
+        EHTestShareableItem *primary = [EHTestShareableItem new];
+        primary.displayID = 12;
+        NSArray<SCDisplay *> *displays = (id)@[secondary, primary];
+        QVERIFY(headlessDisplay(displays, -1, 12) == (id)primary);
+        QVERIFY(headlessDisplay(displays, 0, 12) == (id)secondary);
+        QVERIFY(headlessDisplay(displays, -1, 99) == nil);
+        QVERIFY(headlessDisplay(displays, -2, 12) == nil);
+        QVERIFY(headlessDisplay(displays, 2, 12) == nil);
+    }
+    void headlessCaptureUsesNativePixelsAndRejectsInvalidSizes() {
+        const CGRect bounds = CGRectMake(-720, 100, 400, 640);
+        SCStreamConfiguration *window = headlessConfiguration(bounds, 2, true);
+        QVERIFY(window != nil);
+        QCOMPARE(QSize(int(window.width), int(window.height)), QSize(800, 1280));
+        QVERIFY(window.ignoreShadowsSingleWindow);
+        SCStreamConfiguration *screen = headlessConfiguration(bounds, 1, false);
+        QVERIFY(screen != nil);
+        QCOMPARE(QSize(int(screen.width), int(screen.height)), QSize(400, 640));
+        QVERIFY(headlessConfiguration(bounds, 0, true) == nil);
+        QVERIFY(headlessConfiguration(CGRectZero, 2, false) == nil);
+        QVERIFY(headlessConfiguration(CGRectMake(0, 0, 5000, 2000), 2, true) == nil);
+    }
     void firstFrameDoesNotRequireAnOwnApplicationEntry_data() {
         QTest::addColumn<bool>("ownApplication");
         QTest::addColumn<bool>("ownWindow");

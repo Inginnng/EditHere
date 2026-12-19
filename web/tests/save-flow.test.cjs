@@ -51,6 +51,17 @@ async function main(){
     assert.equal(JSON.parse(await page.evaluate(()=>window.copiedJSON)).image.mode,'none','text defaults independently to no image');await menu();await page.locator('#save-options [data-save-mode="content"]').click();await page.locator('#copy-content-options-toggle').click();await page.locator('#copy-content-options [data-copy-image="embedded"]').click();await page.locator('#save-json').click();assert.equal(await page.evaluate(()=>window.copiedJSON),initial);assert(await page.locator('#save-options').isHidden());
     assert.equal(await page.locator('#save-json').getAttribute('aria-label'),'复制 JSON 内容');
     await page.reload();assert.equal(await page.locator('body').getAttribute('data-save-mode'),'content');await note();
+    for (const width of [320, 350, 375, 420, 480]) {
+      await page.setViewportSize({width,height:720});
+      const toolbar = await page.locator('.view-controls').evaluate(async el => {
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const rect = el.getBoundingClientRect();
+        return {center:rect.x + rect.width/2, overflow:el.scrollWidth - el.clientWidth};
+      });
+      assert(Math.abs(toolbar.center-width/2)<1 && toolbar.overflow<=1, 'text copy keeps all zoom buttons centered and visible at '+width);
+      await page.locator('#copy-content-options-toggle').click();
+      await page.locator('#copy-content-options [data-copy-image="embedded"]').click();
+    }
     await viewJson();assert.equal(await page.locator('#image-mode,#include-preview').count(),0);assert.equal(await page.locator('#embed-image').isChecked(),true);
     await page.locator('#copy-json-options-toggle').click();await page.locator('#copy-json-options [data-copy-image="none"]').click();
     await page.locator('#copy-json').click();const light=await page.evaluate(()=>window.copiedJSON);assert.equal(JSON.parse(light).image.mode,'none');assert(!Object.hasOwn(JSON.parse(light).image,'dataUrl'));assert(Buffer.byteLength(light)<Buffer.byteLength(initial)/10);assert.equal(await page.locator('#embed-image').isChecked(),true);

@@ -16,10 +16,14 @@ QVector<Rule> rules(const QImage &gray, bool horizontal) {
     const int minimum = horizontal ? 24 : 14;
     QVector<Rule> found;
     QVector<int> previous;
-    auto pixel = [&](int lane, int at) {
-        return horizontal ? gray.constScanLine(lane)[at] : gray.constScanLine(at)[lane];
-    };
-    for (int lane = 0; lane < lanes; ++lane) {
+    // Keep both directions at native resolution. Hoist the scanline lookup
+    // and padding-aware strides out of the inner contrast loop.
+    const auto *pixels = gray.constBits();
+    const qsizetype laneStep = horizontal ? gray.bytesPerLine() : 1;
+    const qsizetype pixelStep = horizontal ? 1 : gray.bytesPerLine();
+    for (int lane = 1; lane + 1 < lanes; ++lane) {
+        const auto *line = pixels + lane * laneStep;
+        const int maxRadius = std::min({5, lane, lanes - 1 - lane});
         QVector<int> current;
         int begin = -1, end = -1, count = 0;
         auto finish = [&] {
@@ -48,13 +52,13 @@ QVector<Rule> rules(const QImage &gray, bool horizontal) {
             count = 0;
         };
         for (int at = 0; at < across; ++at) {
-            const int center = pixel(lane, at);
+            const auto *pixel = line + at * pixelStep;
+            const int center = *pixel;
             bool ink = false;
-            for (int radius : {1, 3, 5}) {
-                if (lane < radius || lane + radius >= lanes)
-                    continue;
-                const int a = pixel(lane - radius, at) - center;
-                const int b = pixel(lane + radius, at) - center;
+            for (int radius = 1; radius <= maxRadius; radius += 2) {
+                const auto offset = radius * laneStep;
+                const int a = pixel[-offset] - center;
+                const int b = pixel[offset] - center;
                 if ((a >= 4 && b >= 4) || (a <= -4 && b <= -4)) {
                     ink = true;
                     break;
@@ -123,7 +127,12 @@ QVector<Candidate> detectTableBlocks(const QImage &original) {
     if (original.isNull() || qint64(original.width()) * original.height() > MaxPixels)
         return {};
     const auto gray = original.convertToFormat(QImage::Format_Grayscale8);
-    const auto horizontal = rules(gray, true), vertical = rules(gray, false);
+    // Even a single closed frame needs a pair of rules along each axis.
+    if (gray.isNull()) return {};
+    const auto horizontal = rules(gray, true);
+    if (horizontal.size() < 2) return {};
+    const auto vertical = rules(gray, false);
+    if (vertical.size() < 2) return {};
     Union lines(horizontal.size() + vertical.size());
     for (int h = 0; h < horizontal.size(); ++h)
         for (int v = 0; v < vertical.size(); ++v) {

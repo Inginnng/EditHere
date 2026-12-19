@@ -168,6 +168,32 @@ class OcrTests : public QObject {
         }
         QCOMPARE(covered, size.height());
     }
+    void overlappingBandsPreferWholeLinesWithoutLosingRepeatedLabels() {
+        const QSize size(900, 12000);
+        const auto bands = ocrBands(size, ocrMaxImageDimension());
+        QCOMPARE(bands.size(), 2);
+        const auto seam = bands.first().intersected(bands.last());
+        QVERIFY(seam.height() >= 64);
+        const auto line = [&](QString text, int x, int y, int h) {
+            return OcrLine{text, ocrBandBoxToImage(QRectF(x, y, 120, h), QRect({}, size), size)};
+        };
+        const auto first = line("Repeat", 10, seam.top() - 10, 25);
+        const auto middle = line("Repeat", 10, seam.top() + 30, 23);
+        const auto right = line("Repeat", 260, seam.top() + 30, 23);
+        const auto whole = line("Complete", 10, seam.bottom() - 12, 28);
+        const auto last = line("Repeat", 10, seam.bottom() + 35, 22);
+        QVector<OcrLine> result{first, middle, right, line("Comp", 10, seam.bottom() - 12, 13)};
+        mergeOcrBand(result, {line("eat", 10, seam.top(), 15),
+                              line("Repeat", 11, seam.top() + 31, 22), right, whole, last}, seam, size);
+        QCOMPARE(result.size(), 5);
+        QCOMPARE(result.first().text, first.text);
+        QCOMPARE(result.first().box, first.box);
+        QCOMPARE(result.at(1).box, middle.box);
+        QCOMPARE(result.at(2).box, right.box);
+        QCOMPARE(result.at(3).text, whole.text);
+        QCOMPARE(result.at(3).box, whole.box);
+        QCOMPARE(result.last().box, last.box);
+    }
     void pictureThatFitsIsStillOneBand() {
         const auto bands = ocrBands(QSize(640, 480), ocrMaxImageDimension());
         QCOMPARE(bands.size(), 1);
@@ -342,6 +368,21 @@ class OcrTests : public QObject {
         const auto padded = padForOcr(white, 6);
         QCOMPARE(padded.pixelColor(1, 1), QColor(Qt::black));
         QCOMPARE(padded.pixelColor(31, 21), QColor(128, 128, 128));
+    }
+    void sparseTransparentLabelsSurviveWideHighDpiCrops() {
+        for (const QColor ink : {QColor(Qt::white), QColor(Qt::black)}) {
+            QImage mask(4096, 32, QImage::Format_RGBA8888_Premultiplied);
+            mask.fill(Qt::transparent);
+            {
+                QPainter painter(&mask);
+                painter.fillRect(QRect(2, 6, 12, 16), ink);
+            }
+            mask.setDevicePixelRatio(2);
+            const auto padded = padForOcr(mask, 6);
+            QCOMPARE(padded.pixelColor(12, 16), ink);
+            QCOMPARE(padded.pixelColor(26, 16), ink == QColor(Qt::white) ? QColor(Qt::black) : QColor(Qt::white));
+            QCOMPARE(padded.devicePixelRatio(), 2.0);
+        }
     }
     void completePreparationIncludesTheMarginInTheWidthLimit() {
         QImage wide(1000, 60, QImage::Format_RGB32);

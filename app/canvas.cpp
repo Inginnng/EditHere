@@ -15,8 +15,44 @@
 #include <algorithm>
 #include <cmath>
 #include <exception>
+#include <utility>
 namespace h2d {
+QVector<QPointF> controlPoints(QRectF r) {
+    return {r.topLeft(),     {r.center().x(), r.top()},    r.topRight(),   {r.right(), r.center().y()},
+            r.bottomRight(), {r.center().x(), r.bottom()}, r.bottomLeft(), {r.left(), r.center().y()}};
+}
 namespace {
+const EmbeddedImage *linkedLayer(const Document &doc, const Note &note) {
+    if (note.embeddedImageId.isEmpty()) return nullptr;
+    const auto it = std::find_if(doc.embeddedImages.cbegin(), doc.embeddedImages.cend(),
+        [&](const EmbeddedImage &layer) { return layer.id == note.embeddedImageId; });
+    return it == doc.embeddedImages.cend() ? nullptr : &*it;
+}
+
+QVector<QPointF> annotationHandles(const Document &doc, const Note &note, QRectF preview = {}) {
+    const auto *layer = linkedLayer(doc, note);
+    if (!layer) return controlPoints(note.rect);
+    auto image = *layer;
+    if (!preview.isEmpty()) image.rect = preview;
+    const auto transform = embeddedImageTransform(image);
+    auto points = controlPoints(image.rect);
+    for (auto &point : points) point = transform.map(point);
+    return points;
+}
+
+// Resize in the image's own axes. Its unrotated extent may overhang the
+// screenshot, so only the layer size limit applies in this coordinate space.
+QRectF resizedLayer(const EmbeddedImage &layer, QPoint delta, int handle) {
+    const auto transform = embeddedImageTransform(layer);
+    const auto localDelta = QTransform().rotate(-layer.rotation).map(QPointF(delta));
+    QRectF local(QPointF(), layer.rect.size());
+    if (handle == 0 || handle == 6 || handle == 7) local.moveRight(MaxImageSide);
+    if (handle == 0 || handle == 1 || handle == 2) local.moveBottom(MaxImageSide);
+    auto result = resizeLayoutRect(local, localDelta, handle, {MaxImageSide, MaxImageSide});
+    result.moveCenter(transform.map(layer.rect.center() + (result.center() - local.center())));
+    return result;
+}
+
 constexpr QSize magnifierSize(210, 162);
 
 QRectF magnifierPlacement(const QRectF &viewport, const QRectF &image, QPointF cursor) {
@@ -42,6 +78,12 @@ QRectF magnifierPlacement(const QRectF &viewport, const QRectF &image, QPointF c
 }
 
 } // namespace
+double boundedCanvasZoom(double value, QSize size) {
+    // At 3% a supported 32,767-pixel screenshot is still 983 pixels tall.
+    // Allow long images to fit while keeping the usual zoom range for small ones.
+    const double minimum = std::min(.03, 80.0 / std::max({1, size.width(), size.height()}));
+    return std::clamp(value, minimum, 10.0);
+}
 bool backgroundBounds(QRectF bounds, QSize canvas) {
     const double fraction = bounds.width() * bounds.height() /
                             std::max(1.0, double(canvas.width()) * canvas.height());
@@ -146,8 +188,8 @@ void Canvas::setMode(Mode mode) {
     update();
 }
 void Canvas::setZoom(double value) {
-    zoom_ = std::clamp(value, .03, 10.0);
     const auto size = imageSize();
+    zoom_ = boundedCanvasZoom(value, size);
     if (!size.isEmpty())
         setFixedSize(std::max(1, qRound(size.width() * zoom_)),
                      std::max(1, qRound(size.height() * zoom_)));
@@ -262,8 +304,10 @@ int Canvas::hit(QPointF p, bool rectangles) const {
     if (rectangles)
         for (int i = doc_->notes.size() - 1; i >= 0; --i) {
             const auto &note = doc_->notes[i];
-            if (!note.isGlobal && !note.isPoint && containsPixel(note.rect, toImage(p)))
-                return i;
+            if (note.isGlobal || note.isPoint || !containsPixel(note.rect, toImage(p))) continue;
+            if (const auto *layer = linkedLayer(*doc_, note))
+                if (!layer->rect.contains(embeddedImageTransform(*layer).inverted().map(p / zoom_))) continue;
+            return i;
         }
     return -1;
 }
@@ -383,6 +427,18 @@ void Canvas::paintScene(QPainter &p, QRect exposed, bool magnified) {
         // Stretching to the rounded widget rect also resamples native 1:1 views.
         p.drawImage(QRectF(QPointF(), QSizeF(image.size()) * zoom_), image);
     }
+    if (!doc_->embeddedImages.isEmpty()) {
+        p.save();
+        p.scale(zoom_, zoom_);
+        for (const auto &layer : std::as_const(doc_->embeddedImages)) {
+            if (moving_ && layer.id == original_.embeddedImageId && !previewLayerRect_.isEmpty()) {
+                auto preview = layer;
+                preview.rect = previewLayerRect_;
+                paintEmbeddedImage(p, preview);
+            } else paintEmbeddedImage(p, layer);
+        }
+        p.restore();
+    }
     auto outline = [&](QRect r, QColor color, bool fill, bool dashed) {
         QRectF scaled(r.x() * zoom_, r.y() * zoom_, r.width() * zoom_, r.height() * zoom_);
         p.setPen(QPen(color, 2, dashed ? Qt::DashLine : Qt::SolidLine));
@@ -433,8 +489,9 @@ void Canvas::paintScene(QPainter &p, QRect exposed, bool magnified) {
         if (mode_ == Adjust && chosen && !n.isPoint) {
             p.setPen(QPen(accent(), 1));
             p.setBrush(Qt::white);
-            for (QPoint handle : handles(n.rect)) {
-                QPointF pos = QPointF(handle) * zoom_;
+            const auto preview = moving_ && n.id == original_.id ? previewLayerRect_ : QRectF();
+            for (QPointF handle : annotationHandles(*doc_, n, preview)) {
+                QPointF pos = handle * zoom_;
                 p.drawRect(QRectF(pos.x() - 4, pos.y() - 4, 8, 8));
             }
         }
@@ -523,7 +580,7 @@ void Canvas::mousePressEvent(QMouseEvent *e) {
         for (int i = 0; i < doc_->notes.size(); i++) {
             const auto &n = doc_->notes[i];
             if (n.id == selected_ && !n.isPoint && !n.isGlobal) {
-                auto hs = handles(n.rect);
+                const auto hs = annotationHandles(*doc_, n);
                 for (int h = 0; h < hs.size(); h++)
                     if (QLineF(e->position(), QPointF(hs[h]) * zoom_).length() < 9) {
                         index = i;
@@ -539,6 +596,7 @@ void Canvas::mousePressEvent(QMouseEvent *e) {
             return;
         }
         original_ = preview_ = note;
+        previewLayerRect_ = {};
         moving_ = true;
         start_ = point;
     } else if (mode_ == Adjust) {
@@ -561,6 +619,27 @@ void Canvas::mousePressEvent(QMouseEvent *e) {
         start_ = end_ = point;
     }
     update();
+}
+void Canvas::updateMovePreview(QPoint p) {
+    preview_ = original_;
+    QPoint delta = p - start_;
+    if (original_.isPoint)
+        preview_.point = {std::clamp(original_.point.x() + delta.x(), 0, doc_->image.width() - 1),
+                          std::clamp(original_.point.y() + delta.y(), 0, doc_->image.height() - 1)};
+    else if (const auto *layer = linkedLayer(*doc_, original_)) {
+        auto image = *layer;
+        if (handle_ < 0) {
+            const auto moved = moveRect(original_.rect, delta, doc_->image.size());
+            image.rect.translate(moved.topLeft() - original_.rect.topLeft());
+        } else if (!delta.isNull()) image.rect = resizedLayer(*layer, delta, handle_);
+        const auto bounds = embeddedAnnotationRect(image, doc_->image.rect());
+        if (bounds.isEmpty() || image.rect == layer->rect) previewLayerRect_ = {};
+        else {
+            previewLayerRect_ = image.rect;
+            preview_.rect = bounds;
+        }
+    } else
+        preview_.rect = moveRect(original_.rect, delta, doc_->image.size(), handle_);
 }
 void Canvas::mouseMoveEvent(QMouseEvent *e) {
     pointer_=e->position(); pointerInside_=true; update();
@@ -588,13 +667,7 @@ void Canvas::mouseMoveEvent(QMouseEvent *e) {
     if (!moving_ && !drawing_)
         updateAnnotationHover(e->position());
     if (moving_) {
-        preview_ = original_;
-        QPoint delta = p - start_;
-        if (original_.isPoint)
-            preview_.point = {std::clamp(original_.point.x() + delta.x(), 0, doc_->image.width() - 1),
-                              std::clamp(original_.point.y() + delta.y(), 0, doc_->image.height() - 1)};
-        else
-            preview_.rect = moveRect(original_.rect, delta, doc_->image.size(), handle_);
+        updateMovePreview(p);
         update();
     } else if (drawing_) {
         end_ = p;
@@ -619,10 +692,12 @@ void Canvas::mouseReleaseEvent(QMouseEvent *e) {
     }
     if (!doc_) return;
     if (moving_) {
+        // Fast drags may deliver a release without a final move event.
+        updateMovePreview(toImage(e->position()));
         moving_ = false;
-        if (original_.point != preview_.point || original_.rect != preview_.rect) {
+        if (original_.point != preview_.point || original_.rect != preview_.rect || !previewLayerRect_.isEmpty()) {
             preview_.updatedAt = timestamp();
-            emit geometryChanged(preview_);
+            emit geometryChanged(preview_, previewLayerRect_);
         }
         update();
         return;

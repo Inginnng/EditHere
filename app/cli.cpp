@@ -167,15 +167,16 @@ int main(int argc, char **argv) {
         try {
             if (isImageSetFile(input)) {
                 const auto project = loadImageSet(input);
-                writeNewFeedbackBundle(output, buildImageSetFeedbackBundle(project, options));
-                return printResult({{"ok", true}, {"command", "export"}, {"output", output}, {"annotations", imageSetAnnotationCount(project)}, {"pages", project.pages.size()}, {"imageIncluded", options.mode != ImageExportMode::None}, {"schemaVersion", ImageSetFeedbackVersion}});
+                const auto bundle = buildImageSetFeedbackBundle(project, options);
+                writeNewFeedbackBundle(output, bundle);
+                return printResult({{"ok", true}, {"command", "export"}, {"output", output}, {"annotations", bundle.annotationCount}, {"pages", project.pages.size()}, {"imageIncluded", options.mode != ImageExportMode::None}, {"schemaVersion", ImageSetFeedbackVersion}});
             }
             if (isVideoProjectFile(input)) {
                 const auto project = loadVideoProject(input);
                 const auto bundle = buildVideoFeedbackBundle(project, options);
                 writeNewFeedbackBundle(output, bundle);
                 return printResult({{"ok", true}, {"command", "export"}, {"output", output},
-                                    {"annotations", videoAnnotationCount(project)},
+                                    {"annotations", bundle.annotationCount},
                                     {"frames", project.frames.size()}, {"imageIncluded", options.mode != ImageExportMode::None},
                                     {"imageFile", QJsonValue(QJsonValue::Null)}, {"previewFile", QJsonValue(QJsonValue::Null)},
                                     {"schemaVersion", "video-feedback-1"}});
@@ -184,7 +185,7 @@ int main(int argc, char **argv) {
             const auto bundle = buildFeedbackBundle(doc, options);
             writeNewFeedbackBundle(output, bundle);
             return printResult({{"ok", true}, {"command", "export"}, {"output", output},
-                                {"annotations", doc.notes.size()}, {"imageIncluded", options.mode != ImageExportMode::None},
+                                {"annotations", bundle.annotationCount}, {"imageIncluded", options.mode != ImageExportMode::None},
                                 {"imageFile", receiptPath(bundle.imageFile)}, {"previewFile", receiptPath(bundle.previewFile)},
                                 {"schemaVersion", FeedbackSchemaVersion}});
         } catch (const std::exception &error) { return printResult(agentError("io_error", QString::fromUtf8(error.what()))); }

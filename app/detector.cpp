@@ -1,8 +1,10 @@
 #include "detector.h"
 #include <algorithm>
 #include <functional>
+#include <utility>
 namespace h2d {
 namespace {
+constexpr double duplicateOverlap = .87;
 qint64 area(QRect r) {
     return qint64(r.width()) * r.height();
 }
@@ -54,13 +56,14 @@ bool isOversizedDetection(QRectF bounds, QSize canvas) {
 QVector<Candidate> detectBlocks(const QImage &original) {
     if (original.width() < 16 || original.height() < 16)
         return {};
-    QImage image = original.scaled(1100, 1100, Qt::KeepAspectRatio, Qt::SmoothTransformation)
-                       .convertToFormat(QImage::Format_RGB32);
-    if (original.width() <= 1100 && original.height() <= 1100)
-        image = original.convertToFormat(QImage::Format_RGB32);
+    constexpr int maxSide = 1100;
+    const QImage sample = original.width() > maxSide || original.height() > maxSide
+        ? original.scaled(maxSide, maxSide, Qt::KeepAspectRatio, Qt::SmoothTransformation) : original;
+    const QImage image = sample.convertToFormat(QImage::Format_RGB32);
     const int w = image.width(), h = image.height();
-    QVector<int> colors(w * h), edges(w * h);
+    QVector<int> colors(w * h);
     QVector<Candidate> proposals;
+    const int sampleSpan = (std::max(original.width(), original.height()) + maxSide - 1) / maxSide;
     auto add = [&](QRect r, QString method, QString label) {
         int x = int(std::floor(double(r.x()) * original.width() / w)),
             y = int(std::floor(double(r.y()) * original.height() / h));
@@ -73,7 +76,7 @@ QVector<Candidate> detectBlocks(const QImage &original) {
         target["source"] = "vision";
         target["label"] = label;
         target["method"] = method;
-        proposals.append({b, target});
+        proposals.append({b, target, sampleSpan});
     };
     for (int y = 0; y < h; y++) {
         const auto row = reinterpret_cast<const QRgb *>(image.constScanLine(y));
@@ -104,21 +107,21 @@ QVector<Candidate> detectBlocks(const QImage &original) {
         return std::max(
             {std::abs(qRed(a) - qRed(b)), std::abs(qGreen(a) - qGreen(b)), std::abs(qBlue(a) - qBlue(b))});
     };
-    for (int y = 1; y < h - 1; y++) {
-        auto row = reinterpret_cast<const QRgb *>(image.constScanLine(y));
-        auto below = reinterpret_cast<const QRgb *>(image.constScanLine(y + 1));
-        for (int x = 1; x < w - 1; x++)
-            if (difference(row[x], row[x + 1]) > 36 || difference(row[x], below[x]) > 36)
-                edges[y * w + x] = 1;
-    }
-    QVector<int> summed((w + 1) * (h + 1)), dilated(w * h);
-    for (int y = 0; y < h; y++) {
-        int row = 0;
-        for (int x = 0; x < w; x++) {
-            row += edges[y * w + x];
-            summed[(y + 1) * (w + 1) + x + 1] = summed[y * (w + 1) + x + 1] + row;
+    // Integrate edges in one pass. No full-size edge map is needed, and
+    // the completed color pass can lend its storage to the dilation mask.
+    QVector<int> summed((w + 1) * (h + 1));
+    for (int y = 0; y < h; ++y) {
+        const auto *row = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+        const auto *below = y + 1 < h ? reinterpret_cast<const QRgb *>(image.constScanLine(y + 1)) : nullptr;
+        int count = 0;
+        for (int x = 0; x < w; ++x) {
+            if (y > 0 && below && x > 0 && x + 1 < w &&
+                (difference(row[x], row[x + 1]) > 36 || difference(row[x], below[x]) > 36))
+                ++count;
+            summed[(y + 1) * (w + 1) + x + 1] = summed[y * (w + 1) + x + 1] + count;
         }
     }
+    auto dilated = std::move(colors);
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++) {
             int l = std::max(0, x - 3), r = std::min(w, x + 4), t = std::max(0, y - 1),
@@ -139,7 +142,7 @@ QVector<Candidate> detectBlocks(const QImage &original) {
     for (const auto &p : proposals) {
         bool duplicate = false;
         for (const auto &c : output)
-            if (overlap(p.bounds, c.bounds) > .87) {
+            if (overlap(p.bounds, c.bounds) > duplicateOverlap) {
                 duplicate = true;
                 break;
             }
@@ -164,7 +167,7 @@ QVector<Candidate> detectBlocks(const QImage &original) {
     QVector<Candidate> other;
     for (const auto &candidate : output) {
         const bool duplicate = std::any_of(structured.cbegin(), structured.cend(), [&](const auto &table) {
-            return overlap(candidate.bounds, table.bounds) > .87;
+            return overlap(candidate.bounds, table.bounds) > duplicateOverlap;
         });
         if (!duplicate)
             other.append(candidate);
@@ -173,5 +176,30 @@ QVector<Candidate> detectBlocks(const QImage &original) {
     for (int i = 0; i < count; ++i)
         structured.append(other[count == 1 ? 0 : qint64(i) * (other.size() - 1) / (count - 1)]);
     return structured;
+}
+void mergeDetectedBlocks(QVector<Candidate> &captured, QVector<Candidate> detected) {
+    if (captured.isEmpty()) {
+        captured = std::move(detected);
+        return;
+    }
+    // Keep the already published screen bounds, order and native metadata. Only
+    // compare across passes: a table can legitimately contain a nearly full row.
+    detected.removeIf([&](const Candidate &candidate) {
+        const QRect b = candidate.bounds;
+        return std::any_of(captured.cbegin(), captured.cend(), [&](const Candidate &prior) {
+            const QRect a = prior.bounds;
+            if (a == b)
+                return true;
+            // Each pass can round an edge by half a sample. Cap the combined
+            // allowance so that large nested panels keep their own borders.
+            const int edgeTolerance = std::clamp((prior.sampleSpan + candidate.sampleSpan + 1) / 2, 3, 5);
+            return std::abs(a.left() - b.left()) <= edgeTolerance &&
+                   std::abs(a.top() - b.top()) <= edgeTolerance &&
+                   std::abs(a.right() - b.right()) <= edgeTolerance &&
+                   std::abs(a.bottom() - b.bottom()) <= edgeTolerance &&
+                   overlap(a, b) > duplicateOverlap && prior.target.value("source") != "manual";
+        });
+    });
+    captured += std::move(detected);
 }
 } // namespace h2d

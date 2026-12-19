@@ -61,6 +61,9 @@ export function resolveDesktopCli({ env = process.env } = {}) {
 
   const bundleDir = path.dirname(fileURLToPath(import.meta.url));
   const candidates = [[path.resolve(bundleDir, '..', exeName), 'bundled']];
+  if (fs.existsSync(path.resolve(bundleDir, '../.edithere-build'))) {
+    candidates.push([path.resolve(bundleDir, '../..', exeName), 'bundled']);
+  }
   if (process.platform === 'win32' && env.LOCALAPPDATA) {
     candidates.push([path.join(env.LOCALAPPDATA, 'Programs', 'EditHere', 'edithere-cli.exe'), 'default-install']);
   } else if (process.platform === 'darwin') {

@@ -203,7 +203,10 @@ class ScrollStitchTests : public QObject {
         const auto captured = [&](int offset, const QColor &color) {
             QImage image = frame(source, offset);
             QPainter painter(&image);
-            painter.fillRect(0, 0, 180, 480, color);
+            // A wide fallback font must not paint over the body being compared.
+            const QRect sidebar(0, 0, 180, image.height());
+            painter.setClipRect(sidebar);
+            painter.fillRect(sidebar, color);
             painter.setPen(Qt::white);
             painter.drawText(20, 80, QStringLiteral("Fixed sidebar"));
             painter.drawText(20, 170, QStringLiteral("Current account"));

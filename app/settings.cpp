@@ -289,6 +289,11 @@ static bool exportPreferenceEnabled(const QString &key, const QString &filePath)
     const auto value = source.value(key, true).toString().toLower();
     return value != "false" && value != "0";
 }
+FeedbackExportOptions applyExportPreferences(FeedbackExportOptions options, const AppSettings &settings) {
+    options.includeRecognizedText &= settings.includeRecognizedText;
+    options.includeWindowTitle &= settings.includeWindowTitle;
+    return options;
+}
 bool recognizedTextExportEnabled(const QString &filePath) { return exportPreferenceEnabled("defaults/includeRecognizedText", filePath); }
 bool windowTitleExportEnabled(const QString &filePath) { return exportPreferenceEnabled("defaults/includeWindowTitle", filePath); }
 AppSettings loadSettings(const QString &filePath) {

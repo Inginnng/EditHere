@@ -1,4 +1,5 @@
 #include "videoproject.h"
+#include "feedbackpaths.h"
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -62,16 +63,6 @@ QString resolvedSource(const QString &source, const QString &projectPath) {
         return QDir::cleanPath(QFileInfo(projectPath).dir().absoluteFilePath(source));
     return source;
 }
-bool annotated(const Document &document) {
-    if (!document.notes.isEmpty() || !document.embeddedImages.isEmpty())
-        return true;
-    if (document.layout) {
-        for (const auto &movement : layoutMovements(*document.layout))
-            if (movement.source != movement.destination)
-                return true;
-    }
-    return false;
-}
 QVector<const VideoFrame *> orderedFrames(const VideoProject &project) {
     if (!project.capture.isEmpty()) validateCaptureContext(project.capture);
     if (project.source.trimmed().isEmpty() || project.source.size() > 32768 || project.source.contains(QChar::Null))
@@ -105,7 +96,7 @@ QVector<const VideoFrame *> orderedFrames(const VideoProject &project) {
             dimensions = document.image.size();
         else if (dimensions != document.image.size())
             fail(tr("视频标注帧尺寸必须一致"));
-        if (!annotated(document))
+        if (!hasEditableVideoFrame(document))
             continue;
         pixels += qint64(document.image.width()) * document.image.height();
         encodedBytes += ((qint64(document.png.size()) + 2) / 3) * 4;
@@ -233,6 +224,16 @@ VideoProject loadVideoFeedbackRoot(const QJsonObject &root, const QString &path)
     return project;
 }
 } // namespace
+bool hasEditableVideoFrame(const Document &document) {
+    if (!document.notes.isEmpty() || !document.embeddedImages.isEmpty())
+        return true;
+    if (document.layout) {
+        for (const auto &movement : layoutMovements(*document.layout))
+            if (movement.source != movement.destination)
+                return true;
+    }
+    return false;
+}
 
 bool isVideoFile(const QString &path) {
     const auto extension = QFileInfo(path).suffix().toLower();
@@ -326,7 +327,7 @@ VideoProject loadVideoProject(const QString &path) {
             annotations += layoutMovements(*restored.layout).size();
         if (annotations > MaxVideoAnnotations)
             fail(tr("视频项目的批注和移动总数不能超过 10000"));
-        if (!annotated(restored))
+        if (!hasEditableVideoFrame(restored))
             fail(tr("视频项目只能包含有批注或移动的帧"));
         ids.insert(restored.id);
         times.insert(time);
@@ -365,9 +366,7 @@ FeedbackBundle buildVideoFeedbackBundle(const VideoProject &project, const Feedb
     QJsonArray frames, objects;
     QSize dimensions;
     for (const auto *frame : ordered) {
-        auto frameOptions = options;
-        frameOptions.imageFile = "frame-" + frame->document.id + ".png";
-        frameOptions.previewFile = "frame-" + frame->document.id + ".annotated.png";
+        const auto frameOptions = videoFrameOptions(options, frame->document.id);
         const auto feedback = appendFeedbackPage(frame->document, frameOptions, bundle);
         if (feedback.isEmpty()) continue;
         if (frames.isEmpty()) dimensions = frame->document.image.size();
@@ -404,19 +403,8 @@ QByteArray serializeVideoFeedback(const VideoProject &project, bool embed, bool 
 }
 int videoAnnotationCount(const VideoProject &project) {
     int count = 0;
-    for (const auto *frame : orderedFrames(project)) {
-        // Child annotations are nested under the component that moved, so walk
-        // them too instead of reporting fewer notes than the user made.
-        QList<QJsonObject> pending;
-        for (const auto &value : exportFeedback(frame->document)["objects"].toArray())
-            pending.append(value.toObject());
-        while (!pending.isEmpty()) {
-            const auto object = pending.takeFirst();
-            ++count;
-            for (const auto &child : object["children"].toArray())
-                if (child.isObject()) pending.append(child.toObject());
-        }
-    }
+    for (const auto *frame : orderedFrames(project))
+        count += documentAnnotationCount(frame->document);
     return count;
 }
 QString videoTimeLabel(qint64 ms) {

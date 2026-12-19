@@ -125,6 +125,97 @@ test('DSH server creates, extends and completes a set with only annotated images
   }
 });
 
+test('reviews in one directory keep previous images and leave no files behind on a rejected submission', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'edithere-dsh-companions-'));
+  const {server, store, port} = await startServer({port:0, directory:path.join(root, 'data')});
+  try {
+    const create = output => request(port, '/__edithere_dsh/sessions', {method:'POST', key:store.key,
+      body:{name:'测试组图', output:path.join(root, output)}});
+    const submit = (session, annotated) => request(port, '/__edithere_dsh/feedback?token=' + session.token,
+      {method:'POST', token:true, body:{feedback:setFeedback(), annotated}});
+    const images = path.join(root, 'images');
+    fs.mkdirSync(images);
+    const existing = path.join(images, 'page-1-settings-annotated.png');
+    fs.writeFileSync(existing, 'previous review');
+    const first = await create('first.json');
+    const receipt = await submit(first, [{id:'p2', dataUrl:PNG}]);
+    assert.equal(fs.readFileSync(existing, 'utf8'), 'previous review');
+    const before = fs.readdirSync(images);
+    const second = await create('second.json');
+    const preview = {id:'p2', dataUrl:PNG};
+    await assert.rejects(submit(second, [preview, {id:'p1', dataUrl:PNG}]), /no matching feedback page/i);
+    assert.deepEqual(fs.readdirSync(images), before);
+    assert(!fs.existsSync(second.output));
+    const link = fs.linkSync;
+    const interrupted = t.mock.method(fs, 'linkSync', (from, to) => {
+      if (to === second.output) throw Object.assign(new Error('Simulated publish failure'), {code:'EIO'});
+      return link(from, to);
+    });
+    try { await assert.rejects(submit(second, [preview]), /Simulated publish failure/); }
+    finally { interrupted.mock.restore(); }
+    assert.deepEqual(fs.readdirSync(images), before, 'a failed JSON publish rolls back only new companions');
+    const other = await submit(second, [preview]);
+    assert.notEqual(receipt.pages[0].sourcePath, other.pages[0].sourcePath);
+    assert.notEqual(receipt.pages[0].annotatedPath, other.pages[0].annotatedPath);
+    for (const result of [receipt, other]) {
+      const json = JSON.parse(fs.readFileSync(result.output, 'utf8'));
+      const page = result.pages[0];
+      assert.equal(json.pages[0].imageFile, json.pageIndex[1].imageFile);
+      assert.equal(json.pages[0].annotatedImage, json.pageIndex[1].annotatedImage);
+      assert.equal(path.resolve(root, json.pages[0].imageFile), page.sourcePath);
+      assert.equal(path.resolve(root, json.pages[0].annotatedImage), page.annotatedPath);
+      assert.deepEqual(fs.readFileSync(page.sourcePath), Buffer.from(PNG.split(',')[1], 'base64'));
+      assert.deepEqual(fs.readFileSync(page.annotatedPath), fs.readFileSync(page.sourcePath));
+    }
+    assert.equal(fs.readFileSync(existing, 'utf8'), 'previous review');
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(root, {recursive:true, force:true});
+  }
+});
+
+test('an inbox draft survives a restart and catches up only on pages newer than the saved review', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'edithere-dsh-resume-'));
+  const directory = path.join(root, 'data');
+  let service = await startServer({port:0, directory});
+  let session;
+  const close = async () => {
+    if (session) service.store.stopInbox(session.sessionId);
+    await new Promise(resolve => service.server.close(resolve));
+  };
+  try {
+    session = await request(service.port, '/__edithere_dsh/sessions', {method:'POST', key:service.store.key,
+      body:{name:'Live review', output:path.join(root, 'feedback.json')}});
+    const endpoint = '/__edithere_dsh/session?token=' + session.token;
+    const addPages = (...ids) => request(service.port, '/__edithere_dsh/sessions/' + session.sessionId + '/pages',
+      {method:'POST', key:service.store.key, body:{images:ids.map(id => ({id, name:id, dataUrl:PNG}))}});
+    assert.equal((await request(service.port, endpoint)).revision, 0);
+    await addPages('kept', 'removed');
+    const initial = await request(service.port, endpoint);
+    const draft = {schemaVersion:'edithere-web-project-1', kind:'set', name:'Live review', width:1, height:1,
+      activeId:'kept', dshRevision:initial.revision, groupNotes:[],
+      pages:[{id:'kept', name:'kept', width:1, height:1, image:PNG, timestampUs:null, layout:null,
+        notes:[{id:'n1', source:null, text:'Keep this note on the first page'}]}]};
+    await request(service.port, '/__edithere_dsh/draft?token=' + session.token, {method:'POST', token:true, body:{project:draft}});
+    await close();
+    service = await startServer({port:0, directory});
+    await addPages('third', 'fourth');
+    const resumed = await request(service.port, endpoint);
+    assert.deepEqual(resumed.draft, draft);
+    assert.equal(resumed.revision, initial.revision + 2);
+    const delta = await request(service.port, endpoint + '&since=' + resumed.draft.dshRevision);
+    assert.deepEqual(delta.pages.map(page => page.id), ['third', 'fourth']);
+    assert.deepEqual(delta.pages.map(page => page.revision), [initial.revision + 1, resumed.revision]);
+    assert(delta.pages.every(page => page.dataUrl === PNG));
+    assert(!Object.hasOwn(delta, 'draft'), 'the incremental response must not reattach the saved images');
+    assert.deepEqual((await request(service.port, endpoint + '&since=' + delta.revision)).pages, []);
+    assert.equal(fs.existsSync(session.output), false, 'receiving pages must not submit the draft');
+  } finally {
+    await close();
+    fs.rmSync(root, {recursive:true, force:true});
+  }
+});
+
 test('DSH server rejects malformed and unauthenticated requests', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'edithere-dsh-reject-'));
   const {server, store, port} = await startServer({port:0, directory:path.join(root, 'data')});

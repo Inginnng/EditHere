@@ -11,10 +11,10 @@
   let session = null, sending = false, events = null, receipt = null;
   let draftTimer = null, draftTail = Promise.resolve(), draftRevision = -1;
   app.bindAgent();
-  async function request(route, value) {
+  async function request(route, value, since) {
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 30000);
     try {
-      const response = await fetch(API + '/' + route + '?token=' + encodeURIComponent(token), {
+      const response = await fetch(API + '/' + route + '?token=' + encodeURIComponent(token) + (since===undefined?'':'&since='+since), {
         method:value === undefined ? 'GET' : 'POST',
         headers:value === undefined ? {} : {'Content-Type':'application/json'},
         body:value === undefined ? undefined : JSON.stringify(value),
@@ -58,7 +58,7 @@
       };
     } else {
       restore();
-      submit.disabled = true;
+      submit.disabled = $('workspace').hidden;
       app.notify(message || (state === 'expired' ? 'AI 批注会话已超时，当前编辑仍可保存或导出' : 'AI 批注会话已取消，当前编辑仍可保存或导出'));
       document.body.dataset.agentState = state;
     }
@@ -78,11 +78,11 @@
     if (sending || !session || document.body.dataset.dshState !== 'pending') return;
     const revision = app.projectRevision();
     if (revision === draftRevision) return;
-    const project = app.project();
+    const project = {...app.project(),dshRevision:session.revision};
     const result = await request('draft', {project});
     if (result.state !== 'pending') return;
     draftRevision = revision;
-    document.body.dataset.draftState = 'saved';
+    if (revision === app.projectRevision()) document.body.dataset.draftState = 'saved';
   }
   function scheduleDraft() {
     if (sending || !session || document.body.dataset.dshState !== 'pending') return;
@@ -100,14 +100,29 @@
     events = new EventSource(API + '/events?token=' + encodeURIComponent(token));
     events.onopen = () => { document.body.dataset.dshConnection = 'live'; };
     events.onerror = () => { document.body.dataset.dshConnection = 'reconnecting'; };
-    events.addEventListener('page', event => {
-      try { app.addAgentPages([JSON.parse(event.data)]); }
-      catch (error) { app.notify('新截图加入失败：' + error.message); }
-    });
+    // Images can arrive between the initial fetch and the event stream, or
+    // while disconnected. Catch up on hello and decode events in source order.
+    let tail = Promise.resolve();
+    function enqueue(event) {
+      tail = tail.then(async () => {
+        const value = JSON.parse(event.data);
+        if (value.revision <= session.revision || document.body.dataset.dshState !== 'pending') return;
+        const batch = event.type === 'page' && value.revision === session.revision + 1
+          ? {pages:[value], revision:value.revision}
+          : await request('session', undefined, session.revision);
+        await app.addAgentPages(batch.pages);
+        session.revision = batch.revision;
+      }).catch(error => app.notify('新截图加入失败：' + error.message));
+    }
+    events.addEventListener('hello', enqueue);
+    events.addEventListener('page', enqueue);
     events.addEventListener('state', event => {
       let value;
       try { value = JSON.parse(event.data); } catch { return; }
-      if (value.state && value.state !== 'pending') endSession(value.state);
+      if (value.state && value.state !== 'pending') {
+        if (value.state === 'completed') receipt = value;
+        endSession(value.state);
+      }
     });
   }
   function notifyParent(value) {
@@ -148,6 +163,7 @@
     sending = true; submit.disabled = true; cancel.disabled = true;
     try {
       const result = await request('cancel', {});
+      if (result.state === 'completed') receipt = result;
       endSession(result.state === 'completed' ? 'completed' : 'cancelled', 'AI 批注会话已取消，当前编辑仍可保存或导出');
     } catch (error) {
       submit.disabled = false; cancel.disabled = false; app.notify(error.message);
@@ -169,7 +185,7 @@
         if (value.draft.kind === 'set') {
           await app.loadAgentSetProject(value.draft,{editablePages:true});
           const known = new Set(value.draft.pages.map(page => page.id));
-          const missing = value.pages.filter(page => !known.has(page.id));
+          const missing = value.pages.filter(page => !known.has(page.id) && page.revision > (value.draft.dshRevision ?? 0));
           if (missing.length) await app.addAgentPages(missing);
         } else if (value.draft.kind === 'image') {
           const image = value.draft.document?.image;

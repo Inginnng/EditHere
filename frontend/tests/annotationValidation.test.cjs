@@ -36,6 +36,17 @@ test('validation uses UTF-16 lengths and accepts empty movement or image notes',
   ]);
 });
 
+test('only native movement cards keep optional text after their visible offset rounds to zero', () => {
+  const notes = [
+    { ...region('saved-card', ''), movementCard: true, ocrtext: 'Title' },
+    { ...region('ordinary-ocr', ''), ocrtext: 'Title' },
+    { ...region('ordinary', ' ') },
+    { id: 'point', kind: 'point', number: 4, point: { x: 1, y: 1 }, text: '', movementCard: true },
+  ];
+  assert.deepEqual(collectPreviewIssues([page('one', notes)], []).map(({ noteId, reason }) => [noteId, reason]),
+    [['ordinary-ocr', 'empty_text'], ['ordinary', 'empty_text'], ['point', 'empty_text']]);
+});
+
 test('identical IDs across pages are valid and a duplicate on the same page resolves by position', () => {
   const pages = [page('one', [region('shared', 'First')]),
     page('two', [region('shared', 'Second', 11), region('shared', 'Third', 27)])];

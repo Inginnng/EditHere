@@ -1,6 +1,7 @@
 #include "windowscapture.h"
 #include "platform.h"
 #include "webview2host.h"
+#include "webviewtestprofile.h"
 #include <QApplication>
 #include <QColorSpace>
 #include <QElapsedTimer>
@@ -10,7 +11,6 @@
 #include <QScreen>
 #include <QScopeGuard>
 #include <QSignalSpy>
-#include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
 #include <qfloat16.h>
@@ -64,21 +64,13 @@ class WindowsCaptureTests final : public QObject {
     void webView2StartsAndReceivesPageMessages() {
         if (!WebView2Host::runtimeAvailable()) QSKIP("Requires the WebView2 Runtime");
 
-        QTemporaryDir fixture;
-        QVERIFY(fixture.isValid());
-        QFile page(fixture.filePath("bridge.html"));
+        WebViewTestProfile profile;
+        QVERIFY(profile.activate());
+        QFile page(profile.fixture.filePath("bridge.html"));
         QVERIFY(page.open(QIODevice::WriteOnly));
         const QByteArray html = R"(<script>chrome.webview.postMessage({kind: "ready"});</script>)";
         QCOMPARE(page.write(html), html.size());
         page.close();
-
-        const char profileSetting[] = "WEBVIEW2_USER_DATA_FOLDER";
-        const auto originalProfile = qgetenv(profileSetting);
-        QVERIFY(qputenv(profileSetting, fixture.filePath("profile").toUtf8()));
-        const auto restoreProfile = qScopeGuard([&] {
-            if (originalProfile.isNull()) qunsetenv(profileSetting);
-            else qputenv(profileSetting, originalProfile);
-        });
 
         WebView2Host host;
         QSignalSpy failed(&host, &WebView2Host::failed);

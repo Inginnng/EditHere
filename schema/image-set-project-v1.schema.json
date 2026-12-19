@@ -7,6 +7,7 @@
   "properties": {
     "schemaVersion": {"const": "edithere-image-set-1"},
     "name": {"type": "string", "minLength": 1, "maxLength": 200},
+    "activeId": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$"},
     "groupNotes": {"type": "array", "maxItems": 1000, "items": {
       "type": "object", "required": ["text"],
       "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 10000}}

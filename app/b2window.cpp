@@ -4,7 +4,9 @@
 #include "autostart.h"
 #include "detector.h"
 #include "diagnostics.h"
+#include "feedbackclipboard.h"
 #include "i18n.h"
+#include "projectfiles.h"
 #include "skillsync.h"
 #include "ui.h"
 #include "webview2host.h"
@@ -55,12 +57,36 @@ namespace h2d {
 
 namespace {
 
-bool hasGroupNotes(const QJsonObject &payload) {
-    const auto notes = payload.value("groupNotes").toArray();
-    return std::any_of(notes.cbegin(), notes.cend(), [](const QJsonValue &note) {
-        return !note.toObject().value("text").toString().trimmed().isEmpty();
-    });
+// Manual workbench exports and AI analysis do not request OCR. Agent requests
+// carry their own options, also constrained by the user's export preferences.
+FeedbackExportOptions manualExportOptions(ImageExportMode mode) {
+    FeedbackExportOptions options;
+    options.mode = mode;
+    options.includeRecognizedText = false;
+    return options;
 }
+
+struct BooleanPreference {
+    const char *name;
+    bool AppSettings::*member;
+};
+
+constexpr BooleanPreference booleanPreferences[] = {
+    {"captureOnStartup", &AppSettings::captureOnStartup},
+    {"launchAtLogin", &AppSettings::launchAtLogin},
+    {"fitImageOnOpen", &AppSettings::fitImageOnOpen},
+    {"confirmBeforeDiscard", &AppSettings::confirmBeforeDiscard},
+    {"aiAnalysisEnabled", &AppSettings::aiAnalysisEnabled},
+    {"includeOcr", &AppSettings::regionOcrEnabled},
+    {"includeRecognizedText", &AppSettings::includeRecognizedText},
+    {"includeWindowTitle", &AppSettings::includeWindowTitle},
+    {"copyJsonTextWithImage", &AppSettings::copyJsonTextWithImage},
+    {"scrollAutoCrop", &AppSettings::scrollAutoCrop},
+    {"scrollUltraLong", &AppSettings::scrollUltraLong},
+    {"checkUpdatesOnStartup", &AppSettings::checkUpdatesOnStartup},
+    {"autoSyncSkills", &AppSettings::autoSyncSkills},
+    {"showInstalledSkillsOnly", &AppSettings::showInstalledSkillsOnly},
+};
 
 QString themeModeToString(ThemeMode mode) {
     switch (mode) {
@@ -69,12 +95,6 @@ QString themeModeToString(ThemeMode mode) {
     case ThemeMode::System: return "system";
     }
     return "light";
-}
-
-ThemeMode stringToThemeMode(const QString &value) {
-    if (value == "dark") return ThemeMode::Dark;
-    if (value == "light") return ThemeMode::Light;
-    return ThemeMode::System;
 }
 
 QString languageModeToString(LanguageMode lang) {
@@ -87,12 +107,12 @@ QString languageModeToString(LanguageMode lang) {
     }
 }
 
-LanguageMode stringToLanguageMode(const QString &value, LanguageMode fallback) {
+std::optional<LanguageMode> stringToLanguageMode(const QString &value) {
     if (value == "en" || value == "English") return LanguageMode::English;
     if (value == "zh_TW" || value == QString::fromUtf8("繁體中文")) return LanguageMode::TraditionalChinese;
     if (value == "zh_CN" || value == QString::fromUtf8("简体中文")) return LanguageMode::SimplifiedChinese;
     if (value == "system" || value == QString::fromUtf8("跟随系统")) return LanguageMode::System;
-    return fallback;
+    return std::nullopt;
 }
 
 QString ocrLanguageModeToString(OcrLanguageMode mode) {
@@ -104,13 +124,6 @@ QString ocrLanguageModeToString(OcrLanguageMode mode) {
     }
 }
 
-OcrLanguageMode stringToOcrLanguageMode(const QString &value, OcrLanguageMode fallback) {
-    if (value == "zh_CN" || value == QString::fromUtf8("简体中文")) return OcrLanguageMode::SimplifiedChinese;
-    if (value == "en" || value == "English") return OcrLanguageMode::English;
-    if (value == "system" || value == QString::fromUtf8("跟随系统")) return OcrLanguageMode::System;
-    return fallback;
-}
-
 QString exportModeToString(ImageExportMode mode) {
     switch (mode) {
     case ImageExportMode::Embedded: return "embedded";
@@ -118,14 +131,6 @@ QString exportModeToString(ImageExportMode mode) {
     case ImageExportMode::File:
     default: return "file";
     }
-}
-
-QJsonObject rectToJson(const QRectF &r) {
-    return QJsonObject{{"x1", r.left()}, {"y1", r.top()}, {"x2", r.right()}, {"y2", r.bottom()}};
-}
-
-QString savedMovementId(const B2Page &page, int index) {
-    return QString("saved-move-%1-%2").arg(page.id).arg(index);
 }
 
 QString normalizeAiProtocol(const QString &value) {
@@ -202,58 +207,35 @@ B2Window::B2Window(const AppSettings &settings, const QString &settingsFile, QWi
         emit webviewFailed(reason);
     });
 
-    connect(aiClient_, &AiFeedbackClient::usageAvailable, this, [this](qint64 inTok, qint64 outTok) {
-        lastInputTokens_ = inTok;
-        lastOutputTokens_ = outTok;
+    connect(aiClient_, &AiFeedbackClient::usageAvailable, this, [this](qint64 input, qint64 output) {
+        if (!pendingAi_) return;
+        pendingAi_->inputTokens = input;
+        pendingAi_->outputTokens = output;
     });
     connect(aiClient_, &AiFeedbackClient::completed, this, [this](const QString &text) {
-        if (!pendingAiTestId_.isNull() && !pendingAiTestId_.isUndefined()) {
-            const QJsonValue id = pendingAiTestId_;
-            pendingAiTestId_ = QJsonValue();
-            sendRpcResult(id, true, QJsonObject{{"ok", true}, {"reply", text}});
-            return;
-        }
-        if (!pendingAiAnalyzeId_.isNull() && !pendingAiAnalyzeId_.isUndefined()) {
-            const QJsonValue id = pendingAiAnalyzeId_;
-            pendingAiAnalyzeId_ = QJsonValue();
-            sendRpcResult(id, true, QJsonObject{
-                {"ok", true},
-                {"text", text},
-                {"inputTokens", double(lastInputTokens_)},
-                {"outputTokens", double(lastOutputTokens_)},
-            });
-        }
+        const auto request = std::exchange(pendingAi_, std::nullopt);
+        if (!request) return;
+        if (request->kind == AiRequest::ConnectionTest)
+            return sendRpcResult(request->id, true, QJsonObject{{"ok", true}, {"reply", text}});
+        sendRpcResult(request->id, true, QJsonObject{{"ok", true}, {"text", text},
+            {"inputTokens", double(request->inputTokens)}, {"outputTokens", double(request->outputTokens)}});
     });
-    connect(aiClient_, &AiFeedbackClient::failed, this, [this](const QString &message) {
-        if (!pendingAiTestId_.isNull() && !pendingAiTestId_.isUndefined()) {
-            const QJsonValue id = pendingAiTestId_;
-            pendingAiTestId_ = QJsonValue();
-            sendRpcResult(id, false, {}, message);
-        }
-        if (!pendingAiAnalyzeId_.isNull() && !pendingAiAnalyzeId_.isUndefined()) {
-            const QJsonValue id = pendingAiAnalyzeId_;
-            pendingAiAnalyzeId_ = QJsonValue();
-            sendRpcResult(id, false, {}, message);
-        }
-    });
-    connect(aiClient_, &AiFeedbackClient::cancelled, this, [this]() {
-        if (!pendingAiTestId_.isNull() && !pendingAiTestId_.isUndefined()) {
-            const QJsonValue id = pendingAiTestId_;
-            pendingAiTestId_ = QJsonValue();
-            sendRpcResult(id, false, {}, tr("已取消测试连接。"));
-        }
-        if (!pendingAiAnalyzeId_.isNull() && !pendingAiAnalyzeId_.isUndefined()) {
-            const QJsonValue id = pendingAiAnalyzeId_;
-            pendingAiAnalyzeId_ = QJsonValue();
-            sendRpcResult(id, false, {}, tr("已取消 AI 解析。"));
-        }
+    const auto failAi = [this](const QString &message) {
+        if (const auto request = std::exchange(pendingAi_, std::nullopt))
+            sendRpcResult(request->id, false, {}, message);
+    };
+    connect(aiClient_, &AiFeedbackClient::failed, this, failAi);
+    connect(aiClient_, &AiFeedbackClient::cancelled, this, [this, failAi] {
+        if (pendingAi_) failAi(pendingAi_->kind == AiRequest::ConnectionTest
+            ? tr("已取消测试连接。") : tr("已取消 AI 解析。"));
     });
 
     updater_ = new UpdateChecker(this);
     connect(updater_, &UpdateChecker::finished, this, [this] {
+        const auto id = std::exchange(pendingUpdateCheckId_, QJsonValue());
+        if (id.isNull() || id.isUndefined()) return;
         updateResult_ = updater_->lastResult();
-        sendRpcResult(pendingUpdateCheckId_, true, updateResultJson());
-        pendingUpdateCheckId_ = QJsonValue();
+        sendRpcResult(id, true, updateResultJson());
     });
     connect(updater_, &UpdateChecker::downloadProgress, this, [this](qint64 received, qint64 total) {
         pushEvent("updates.progress", {{"phase", "downloading"}, {"received", received}, {"total", total}});
@@ -341,11 +323,13 @@ void B2Window::closeEvent(QCloseEvent *event) {
 
     if (agentSession_) {
         const QScopedValueRollback guard(checkingReplacement_, true);
+        const auto generation = workspaceGeneration_;
+        const auto agent = agentGeneration_;
         const auto choice = QMessageBox::question(
             this, tr("结束标注会话"),
             tr("当前正在等待提交批注返回给 AI。\n确定要取消本次会话并返回吗？"),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-        if (choice != QMessageBox::Yes)
+        if (choice != QMessageBox::Yes || generation != workspaceGeneration_ || agent != agentGeneration_)
             return;
         if (agentSession_) {
             setAgentSession(false, {}, {}, "cancelled");
@@ -363,14 +347,8 @@ void B2Window::closeEvent(QCloseEvent *event) {
 }
 
 void B2Window::resetWorkspace() {
-    resetBlockDetectionQueue();
-    pages_.clear();
-    groupNotes_ = QJsonArray();
+    workspace_ = {};
     server_.clearImages();
-    activePageId_.clear();
-    setTitle_.clear();
-    pageContext_.clear();
-    isImageSetProject_ = false;
     dirty_ = false;
     workspaceSnapshot_ = {};
     ++workspaceGeneration_;
@@ -390,8 +368,8 @@ void B2Window::trackWorkspaceChanges() {
 }
 
 QJsonObject B2Window::requestWorkspaceSnapshot() {
-    if (!jsReady_ || pages_.isEmpty())
-        return {{"pages", buildPagesJson()}, {"groupNotes", groupNotes_},
+    if (!jsReady_ || workspace_.pages.isEmpty())
+        return {{"pages", workspace_.pagesJson()}, {"groupNotes", workspace_.groupNotes},
                 {"generation", workspaceGeneration_}};
 
     if (!workspaceSnapshot_.isEmpty())
@@ -419,6 +397,8 @@ bool B2Window::allowReplace() {
         return true;
 
     const QScopedValueRollback guard(checkingReplacement_, true);
+    const auto generation = workspaceGeneration_;
+    const auto agent = agentGeneration_;
     setWindowState(windowState() & ~Qt::WindowMinimized);
     show();
     raise();
@@ -426,18 +406,21 @@ bool B2Window::allowReplace() {
     const auto choice = QMessageBox::question(
         this, tr("保留当前修改？"), tr("当前工作台有未保存的截图或批注。是否先保存项目？"),
         QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
+    if (generation != workspaceGeneration_ || agent != agentGeneration_) return false;
     if (choice == QMessageBox::Discard)
         return true;
     if (choice != QMessageBox::Save)
         return false;
 
     const auto snapshot = requestWorkspaceSnapshot();
+    if (generation != workspaceGeneration_ || agent != agentGeneration_) return false;
     if (snapshot.isEmpty()) {
         QMessageBox::warning(this, tr("保存项目失败"), tr("无法取得当前批注，请重试保存。"));
         return false;
     }
     try {
-        return !saveProject(snapshot, QStringLiteral("edithere-project.edithere")).isEmpty() && !dirty_;
+        return !saveProject(snapshot, QStringLiteral("edithere-project.edithere")).isEmpty() &&
+               !dirty_ && generation == workspaceGeneration_ && agent == agentGeneration_;
     } catch (const std::exception &e) {
         QMessageBox::warning(this, tr("保存项目失败"), QString::fromUtf8(e.what()));
         return false;
@@ -467,19 +450,35 @@ static B2Page capturedPage(Document doc) {
     return page;
 }
 
+static B2Page filePage(Document doc, const QFileInfo &file) {
+    B2Page page;
+    const bool isImage = doc.source == "file" && doc.title == file.fileName();
+    page.name = isImage || doc.title.trimmed().isEmpty() ? file.completeBaseName() : doc.title;
+    page.routeHint = file.fileName();
+    page.document = std::move(doc);
+    return page;
+}
+
 void B2Window::openCapturedDocument(Document doc, bool replaceExisting) {
     if (doc.image.isNull()) return;
     if (doc.png.isEmpty()) doc.png = encodePng(doc.image);
 
-    if (replaceExisting)
-        resetWorkspace();
-
-    appendPages({capturedPage(std::move(doc))});
+    try {
+        appendPages({capturedPage(std::move(doc))}, false, replaceExisting);
+    } catch (const std::runtime_error &error) {
+        if (replaceExisting) throw;
+        // The capture overlay has already closed. Bring the unchanged workspace back.
+        if (isMinimized()) setWindowState(windowState() & ~Qt::WindowMinimized);
+        show();
+        raise();
+        activateWindow();
+        QMessageBox::warning(this, tr("EditHere"), QString::fromUtf8(error.what()));
+    }
 }
 
 QString B2Window::uniquePageName(const QString &baseName) const {
     QString name = baseName.left(200);
-    for (int number = 2; std::any_of(pages_.cbegin(), pages_.cend(), [&name](const B2Page &page) {
+    for (int number = 2; std::any_of(workspace_.pages.cbegin(), workspace_.pages.cend(), [&name](const B2Page &page) {
              return page.name.compare(name, Qt::CaseInsensitive) == 0;
          }); ++number) {
         const QString suffix = QStringLiteral(" %1").arg(number);
@@ -488,12 +487,21 @@ QString B2Window::uniquePageName(const QString &baseName) const {
     return name;
 }
 
-void B2Window::appendPages(QVector<B2Page> additions, bool fromFileDialog) {
+ImageSetSize B2Window::imageSetSize() const {
+    ImageSetSize size;
+    for (const auto &page : workspace_.pages) size.add(page.document);
+    return size;
+}
+
+void B2Window::appendPages(QVector<B2Page> additions, bool fromFileDialog, bool replaceExisting) {
     if (additions.isEmpty()) return;
-    const bool hadPages = !pages_.isEmpty();
+    // Reject the entire batch before registering any media or replacing the current project.
+    auto size = replaceExisting ? ImageSetSize{} : imageSetSize();
+    for (const auto &page : std::as_const(additions)) size.add(page.document);
+    if (replaceExisting) resetWorkspace();
+    const bool hadPages = !workspace_.pages.isEmpty();
     QSet<QString> ids;
-    for (const auto &page : std::as_const(pages_)) ids.insert(page.id);
-    QStringList pending;
+    for (const auto &page : std::as_const(workspace_.pages)) ids.insert(page.id);
     for (auto &page : additions) {
         auto &doc = page.document;
         if (doc.id.isEmpty() || ids.contains(doc.id)) doc.id = uniqueId();
@@ -502,12 +510,10 @@ void B2Window::appendPages(QVector<B2Page> additions, bool fromFileDialog) {
         page.name = uniquePageName(page.name);
         doc.title = page.name;
         page.mediaUrl = server_.registerImage(page.id, doc.image, doc.png);
-        page.blocksDetected = !doc.candidates.isEmpty();
-        if (!page.blocksDetected) pending.append(page.id);
-        pages_.append(std::move(page));
+        workspace_.pages.append(std::move(page));
     }
-    activePageId_ = pages_.constLast().id;
-    if (fromFileDialog && pages_.size() > 1) isImageSetProject_ = true;
+    workspace_.activePageId = workspace_.pages.constLast().id;
+    if (fromFileDialog && workspace_.pages.size() > 1) workspace_.imageSetProject = true;
     if (!hadPages) {
         dirty_ = false;
         workspaceSnapshot_ = {};
@@ -517,7 +523,7 @@ void B2Window::appendPages(QVector<B2Page> additions, bool fromFileDialog) {
 
     // Publish one coherent gallery and prioritize its visible page, even on multi-file paste.
     pushWorkspaceState();
-    enqueueBlockDetection(pending, true);
+    detectNextPage();
     if (!fromFileDialog) {
         if (isMinimized()) setWindowState(windowState() & ~Qt::WindowMinimized);
         show();
@@ -531,12 +537,11 @@ bool B2Window::openMediaPath(const QString &path) {
     if (agentSession_ || !allowReplace())
         return false;
     const QFileInfo fi(path);
-    QStringList pagesNeedingDetect;
     if (isImageSetFile(path)) {
         ImageSet set = loadImageSet(path);
         resetWorkspace();
-        isImageSetProject_ = true;
-        setTitle_ = set.name;
+        workspace_.imageSetProject = true;
+        workspace_.setTitle = set.name;
 
         for (int i = 0; i < set.pages.size(); ++i) {
             auto setPage = set.pages[i];
@@ -548,22 +553,12 @@ bool B2Window::openMediaPath(const QString &path) {
             page.routeHint = QFileInfo(setPage.document.imageFile).fileName();
             if (page.routeHint.isEmpty()) page.routeHint = page.id;
             page.document = std::move(setPage.document);
-            page.blocksDetected = !page.document.candidates.isEmpty();
             page.mediaUrl = server_.registerImage(page.id, page.document.image, page.document.png);
-            if (!page.blocksDetected) pagesNeedingDetect.append(page.id);
-            pages_.append(std::move(page));
+            workspace_.pages.append(std::move(page));
         }
 
-        int num = 0;
-        for (const auto &v : set.groupNotes) {
-            const auto obj = v.toObject();
-            groupNotes_.append(QJsonObject{
-                {"id", QString("g-%1").arg(++num)},
-                {"number", obj.value("number").toInt(num)},
-                {"text", obj.value("text").toString()},
-            });
-        }
-        activePageId_ = pages_.isEmpty() ? QString() : pages_.first().id;
+        workspace_.groupNotes = editableGroupNotes(set.groupNotes);
+        workspace_.activePageId = set.activeId;
     } else {
         Document doc = loadDocument(path);
         if (doc.image.isNull()) throw std::runtime_error(tr("无法读取图片或项目文件").toStdString());
@@ -571,18 +566,12 @@ bool B2Window::openMediaPath(const QString &path) {
 
         resetWorkspace();
 
-        B2Page page;
-        page.id = doc.id.isEmpty() ? uniqueId() : doc.id;
-        const bool isImage = doc.source == "file" && doc.title == fi.fileName();
-        page.name = isImage || doc.title.trimmed().isEmpty() ? fi.completeBaseName() : doc.title;
-        doc.title = page.name;
-        page.routeHint = fi.fileName();
-        page.document = std::move(doc);
-        page.blocksDetected = !page.document.candidates.isEmpty();
+        auto page = filePage(std::move(doc), fi);
+        page.id = page.document.id.isEmpty() ? uniqueId() : page.document.id;
+        page.document.title = page.name;
         page.mediaUrl = server_.registerImage(page.id, page.document.image, page.document.png);
-        if (!page.blocksDetected) pagesNeedingDetect.append(page.id);
-        pages_.append(std::move(page));
-        activePageId_ = pages_.first().id;
+        workspace_.pages.append(std::move(page));
+        workspace_.activePageId = workspace_.pages.first().id;
     }
 
     dirty_ = false;
@@ -591,21 +580,28 @@ bool B2Window::openMediaPath(const QString &path) {
     raise();
     activateWindow();
 
-    if (!pagesNeedingDetect.isEmpty()) {
-        enqueueBlockDetection(pagesNeedingDetect, true);
-    }
+    detectNextPage();
     navigateToView("workspace");
     return true;
 }
 
 void B2Window::setPageContext(const QString &pageContext) {
-    pageContext_ = pageContext;
-    if (!pages_.isEmpty() && !pageContext.isEmpty()) {
-        for (auto &p : pages_) {
-            if (p.routeHint.isEmpty()) p.routeHint = pageContext;
-        }
+    const auto text = pageContext.trimmed();
+    validatePageContext(text);
+    for (auto &page : workspace_.pages) {
+        if (page.id != workspace_.activePageId) continue;
+        auto &doc = page.document;
+        auto capture = doc.capture;
+        if (capture.isEmpty()) capture = {{"source", doc.source}, {"capturedAt", doc.createdAt}};
+        capture["page"] = text;
+        capture["pageSource"] = "agent";
+        validateCaptureContext(capture);
+        if (capture == doc.capture) return;
+        doc.capture = std::move(capture);
+        markWorkspaceDirty();
+        pushWorkspaceState();
+        return;
     }
-    pushWorkspaceState();
 }
 
 void B2Window::setAgentSession(bool active, const QString &outputPath,
@@ -613,6 +609,7 @@ void B2Window::setAgentSession(bool active, const QString &outputPath,
                                 const QString &sessionId) {
     if (active)
         agentDiagnosticSession_ = sessionId.isEmpty() ? uniqueId() : sessionId;
+    ++agentGeneration_;
     agentSession_ = active;
     agentOutput_ = outputPath;
     agentExportOptions_ = options;
@@ -620,6 +617,12 @@ void B2Window::setAgentSession(bool active, const QString &outputPath,
 }
 
 void B2Window::applyPreferences(const AppSettings &settings) {
+    QJsonValue canceledCheck;
+    if (settings_.updateSource != settings.updateSource) {
+        updater_->cancelCheck();
+        updateResult_.reset();
+        canceledCheck = std::exchange(pendingUpdateCheckId_, QJsonValue());
+    }
     if (settings_.aiAnalysisEnabled && !settings.aiAnalysisEnabled) {
         aiClient_->cancel();
         apiKeys_.clear();
@@ -629,6 +632,8 @@ void B2Window::applyPreferences(const AppSettings &settings) {
     settings_ = settings;
     hasDarkOverride_ = false;
     syncDwmTitleBar(isEffectiveDark());
+    if (!canceledCheck.isNull() && !canceledCheck.isUndefined())
+        sendRpcResult(canceledCheck, false, {}, tr("更新源已更改，请重新检查。"));
 }
 
 void B2Window::setPreferences(const AppSettings &settings) {
@@ -654,7 +659,9 @@ QJsonObject B2Window::updateResultJson() const {
     QString status = "failed";
     if (result.status == UpdateChecker::Available) status = "available";
     else if (result.status != UpdateChecker::Failed) status = "upToDate";
-    return {{"status", status}, {"tagName", result.tagName}, {"currentVersion", EDITHERE_VERSION},
+    // Switching sources always cancels pending checks and drops their cached results.
+    return {{"updateSource", settings_.updateSource}, {"status", status},
+            {"tagName", result.tagName}, {"currentVersion", EDITHERE_VERSION},
             {"url", result.url.toString()}, {"message", result.message},
             {"canInstall", UpdateChecker::canAutoInstall(result, UpdateChecker::installedCopy(), true)}};
 }
@@ -699,16 +706,16 @@ void B2Window::sendRpcFailure(const QJsonValue &id, const std::exception &error,
     QJsonArray issues;
     if (validation) {
         for (auto issue : validation->issues) {
-            if (issue.scope == "page_note" && issue.pageIndex == 0 && pages_.size() == 1) {
+            if (issue.scope == "page_note" && issue.pageIndex == 0 && workspace_.pages.size() == 1) {
                 issue.pageIndex = 1;
-                issue.pageId = pages_.first().id;
+                issue.pageId = workspace_.pages.first().id;
             }
             issues.append(issue.json());
         }
     }
     if (agentComplete) {
         QJsonObject fields{{"code", validation ? "validation_failed" : "error"},
-                           {"isImageSet", hasImageSet()}, {"pageCount", int(pages_.size())},
+                           {"isImageSet", hasImageSet()}, {"pageCount", int(workspace_.pages.size())},
                            {"session", agentDiagnosticSession_}};
         if (validation) {
             const auto first = issues.first().toObject();
@@ -740,181 +747,47 @@ void B2Window::pushWorkspaceState() {
 
 void B2Window::pushAgentSessionState(const QString &reason) {
     if (!jsReady_) return;
-    pushEvent("agent.state", {{"active", agentSession_}, {"agentMode", agentSession_}, {"reason", reason}});
+    pushEvent("agent.state", {{"active", agentSession_}, {"agentMode", agentSession_},
+                              {"agentGeneration", agentGeneration_}, {"reason", reason}});
 }
 
-void B2Window::resetBlockDetectionQueue() {
-    ++detectGeneration_;
-    detectQueue_.clear();
-    detectPending_.clear();
-    detectRunning_ = false;
-}
-
-void B2Window::enqueueBlockDetection(const QStringList &pageIds, bool prioritizeActive) {
-    for (const QString &pageId : pageIds) {
-        if (pageId.isEmpty() || detectPending_.contains(pageId)) continue;
-        const auto it = std::find_if(pages_.cbegin(), pages_.cend(),
-                                     [&pageId](const B2Page &p) { return p.id == pageId && !p.blocksDetected; });
-        if (it == pages_.cend()) continue;
-        detectPending_.insert(pageId);
-        if (prioritizeActive && pageId == activePageId_) {
-            detectQueue_.prepend(pageId);
-        } else {
-            detectQueue_.append(pageId);
-        }
-    }
-    pumpBlockDetectionQueue();
-}
-
-void B2Window::pumpBlockDetectionQueue() {
+void B2Window::detectNextPage() {
+    // At most 64 pages. The gallery itself is the queue, so deleting,
+    // replacing or selecting a page cannot leave a second queue out of sync.
     if (detectRunning_) return;
-    while (!detectQueue_.isEmpty()) {
-        const QString pageId = detectQueue_.takeFirst();
-        auto it = std::find_if(pages_.cbegin(), pages_.cend(),
-                               [&pageId](const B2Page &p) { return p.id == pageId && !p.blocksDetected; });
-        if (it == pages_.cend() || it->document.image.isNull()) {
-            detectPending_.remove(pageId);
-            continue;
+    const B2Page *next = nullptr;
+    for (const auto &page : std::as_const(workspace_.pages)) {
+        if (page.document.blocksDetected || page.document.image.isNull()) continue;
+        if (!next) next = &page;
+        if (page.id == workspace_.activePageId) {
+            next = &page;
+            break;
         }
-        const QImage img = it->document.image;
-        const quint64 gen = detectGeneration_;
-        detectRunning_ = true;
-        auto *watcher = new QFutureWatcher<QVector<Candidate>>(this);
-        connect(watcher, &QFutureWatcher<QVector<Candidate>>::finished, this,
-                [this, watcher, pageId, gen]() {
-                    const QVector<Candidate> result = watcher->result();
-                    watcher->deleteLater();
-                    if (gen != detectGeneration_) return;
-                    detectPending_.remove(pageId);
-                    detectRunning_ = false;
-                    for (auto &page : pages_) {
-                        if (page.id == pageId) {
-                            if (!page.blocksDetected) {
-                                page.document.candidates = result;
-                                page.blocksDetected = true;
-                                if (jsReady_) {
-                                    pushEvent("page.blocksUpdated", QJsonObject{
-                                        {"generation", workspaceGeneration_},
-                                        {"pageId", pageId},
-                                        {"blocks", blocksForPage(page)},
-                                    });
-                                }
-                            }
-                            break;
-                        }
-                    }
-                    pumpBlockDetectionQueue();
-                });
-        watcher->setFuture(QtConcurrent::run([img]() { return detectBlocks(img); }));
-        return;
     }
-}
+    if (!next) return;
 
-static QVector<MovementMarker> pageMarkers(const B2Page &page) {
-    return page.document.layout ? movementMarkers(*page.document.layout, page.document.notes)
-                                : QVector<MovementMarker>{};
-}
-
-QJsonArray B2Window::blocksForPage(const B2Page &page) const {
-    return blocksForPage(page, pageMarkers(page));
-}
-
-QJsonArray B2Window::blocksForPage(const B2Page &page, const QVector<MovementMarker> &markers) const {
-    QJsonArray out;
-    const QSize imgSize = page.document.image.size();
-    const auto &cands = page.document.candidates;
-    QSet<QRect> seen;
-    for (int index = 0; index < markers.size(); ++index) {
-        const auto &marker = markers[index];
-        seen.insert(marker.source.toAlignedRect());
-        out.append(QJsonObject{{"id", savedMovementId(page, index)},
-                              {"source", rectToJson(marker.source)}, {"dest", rectToJson(marker.destination)}});
-    }
-    int idx = 0;
-    for (const auto &c : cands) {
-        const QRect r = c.bounds.intersected(QRect(QPoint(0, 0), imgSize));
-        if (r.width() < 14 || r.height() < 14) continue;
-        if (isOversizedDetection(r, imgSize) || seen.contains(r)) continue;
-        seen.insert(r);
-        const QJsonObject rectObj = rectToJson(r);
-        out.append(QJsonObject{
-            {"id", QString("cand-%1-%2").arg(page.id).arg(++idx)},
-            {"source", rectObj},
-            {"dest", rectObj},
-        });
-    }
-    return out;
-}
-
-QJsonArray B2Window::buildPagesJson() const {
-    QJsonArray arr;
-    for (const auto &page : pages_) {
-        QJsonArray annArr;
-        const auto markers = pageMarkers(page);
-        const auto writeMovement = [&page, &markers](QJsonObject &annotation, int index) {
-            const auto &marker = markers[index];
-            annotation["kind"] = "region";
-            annotation["rect"] = rectToJson(marker.destination);
-            annotation["blockId"] = savedMovementId(page, index);
-            annotation["movement"] = QJsonObject{
-                {"source", rectToJson(marker.source)}, {"rect", rectToJson(marker.destination)},
-                {"dx", marker.destination.x() - marker.source.x()}, {"dy", marker.destination.y() - marker.source.y()},
-                {"scaleX", marker.destination.width() / marker.source.width()},
-                {"scaleY", marker.destination.height() / marker.source.height()},
-            };
-        };
-        for (int noteIndex = 0; noteIndex < page.document.notes.size(); ++noteIndex) {
-            const auto &note = page.document.notes[noteIndex];
-            QJsonObject a;
-            a["id"] = note.id;
-            a["number"] = noteIndex + 1;
-            a["kind"] = note.isGlobal ? "global" : (note.isPoint ? "point" : "region");
-            a["text"] = note.comment;
-            if (!note.embeddedImageId.isEmpty()) a["embeddedImageId"] = note.embeddedImageId;
-            if (!note.isGlobal) {
-                if (note.isPoint) {
-                    a["point"] = QJsonObject{{"x", note.point.x()}, {"y", note.point.y()}};
-                } else {
-                    a["rect"] = rectToJson(note.rect);
-                }
+    detectRunning_ = true;
+    const QImage image = next->document.image;
+    auto *watcher = new QFutureWatcher<QVector<Candidate>>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this,
+            [this, watcher, generation = workspaceGeneration_, id = next->id, key = image.cacheKey()] {
+        watcher->deleteLater();
+        detectRunning_ = false;
+        if (generation == workspaceGeneration_) {
+            for (auto &page : workspace_.pages) {
+                auto &doc = page.document;
+                if (page.id != id || doc.image.cacheKey() != key || doc.blocksDetected) continue;
+                mergeDetectedBlocks(doc.candidates, watcher->result());
+                doc.blocksDetected = true;
+                if (jsReady_)
+                    pushEvent("page.blocksUpdated", {{"generation", generation}, {"pageId", id},
+                                                     {"imageUrl", page.mediaUrl}, {"blocks", page.blocks()}});
+                break;
             }
-            const QString ocrText = note.recognizedText.value("text").toString();
-            if (!ocrText.isEmpty()) a["ocrtext"] = ocrText;
-            if (note.parent)
-                a["parent"] = QJsonObject{{"source", rectToJson(note.parent->source)},
-                                          {"confirmed", note.parent->state == ParentState::Child}};
-            for (int index = 0; index < markers.size(); ++index)
-                if (markers[index].noteIndex == noteIndex || note.movementSource == markers[index].source) {
-                    writeMovement(a, index);
-                    break;
-                }
-            annArr.append(a);
         }
-        for (int index = 0; index < markers.size(); ++index) {
-            if (markers[index].noteIndex >= 0) continue;
-            QJsonObject a{{"id", savedMovementId(page, index)}, {"number", annArr.size() + 1}, {"text", ""}};
-            writeMovement(a, index);
-            annArr.append(a);
-        }
-
-        QJsonObject item{
-            {"id", page.id},
-            {"name", page.name},
-            {"routeHint", page.routeHint},
-            {"favorite", page.document.favorite},
-            {"width", page.document.image.width()},
-            {"height", page.document.image.height()},
-            {"imageUrl", page.mediaUrl},
-            {"imageBytes", double(page.document.png.size())},
-            {"isVideo", page.document.source == "video"},
-            {"blocks", blocksForPage(page, markers)},
-            {"blocksDetected", page.blocksDetected},
-            {"annotations", annArr},
-        };
-        if (!page.document.embeddedImages.isEmpty()) item.insert("embeddedImages", embeddedImagesForProject(page.document));
-        arr.append(item);
-    }
-    return arr;
+        detectNextPage();
+    });
+    watcher->setFuture(QtConcurrent::run([image] { return detectBlocks(image); }));
 }
 
 QJsonObject B2Window::buildDiagnosticsJson() const {
@@ -953,70 +826,41 @@ QJsonObject B2Window::buildPreferencesJson() const {
         });
     }
 
-    return QJsonObject{
+    QJsonObject result{
         {"theme", themeModeToString(settings_.theme)},
         {"language", languageModeToString(settings_.language)},
         {"effectiveLanguage", resolveLanguage(settings_.language)},
         {"ocrLanguage", ocrLanguageModeToString(settings_.ocrLanguage)},
-        {"captureOnStartup", settings_.captureOnStartup},
-        {"launchAtLogin", effectiveLaunch},
         {"launchAtLoginNotice", loginNotice},
-        {"fitImageOnOpen", settings_.fitImageOnOpen},
-        {"confirmBeforeDiscard", settings_.confirmBeforeDiscard},
-        {"aiAnalysisEnabled", settings_.aiAnalysisEnabled},
         {"defaultTool", settings_.defaultTool},
         {"traySingleClick", settings_.traySingleClick},
         {"trayDoubleClick", settings_.trayDoubleClick},
         {"trayActions", trayActionsArr},
         {"includeCoordinates", true},
-        {"includeOcr", settings_.regionOcrEnabled},
-        {"includeRecognizedText", settings_.includeRecognizedText},
-        {"includeWindowTitle", settings_.includeWindowTitle},
         {"exportMode", exportModeToString(settings_.imageExportMode)},
-        {"copyJsonTextWithImage", settings_.copyJsonTextWithImage},
         {"workspaceExportAction", settings_.workspaceExportAction},
         {"captureShadow", settings_.captureStyle.shadow},
         {"captureCornerRadius", settings_.captureStyle.cornerRadius},
         {"feedbackDir", settings_.feedbackDir},
         {"scrollAxis", settings_.scrollAxis == Qt::Horizontal ? "horizontal" : "vertical"},
-        {"scrollAutoCrop", settings_.scrollAutoCrop},
-        {"scrollUltraLong", settings_.scrollUltraLong},
-        {"checkUpdatesOnStartup", settings_.checkUpdatesOnStartup},
-        {"autoSyncSkills", settings_.autoSyncSkills},
-        {"showInstalledSkillsOnly", settings_.showInstalledSkillsOnly},
         {"updateSource", settings_.updateSource},
         {"shortcuts", shortcutsObj},
         {"shortcutDefinitions", shortcutDefsArr},
     };
+    for (const auto &field : booleanPreferences)
+        result.insert(field.name, settings_.*field.member);
+    result.insert("launchAtLogin", effectiveLaunch);
+    return result;
 }
 
 QJsonObject B2Window::buildDoctorSnapshotJson() const {
     const QString wvVer = webview_->runtimeVersion().isEmpty() ? tr("内置运行") : webview_->runtimeVersion();
-    const QString cliPath = []() {
-        const QDir appDir(QCoreApplication::applicationDirPath());
-        QString resolved = QDir::cleanPath(appDir.filePath("cli/unified-mcp.mjs"));
-        if (!QFileInfo::exists(resolved)) {
-            const QString devPath = QDir::cleanPath(appDir.filePath("../cli/unified-mcp.mjs"));
-            if (QFileInfo::exists(devPath)) {
-                resolved = devPath;
-            }
-        }
-        return QDir::fromNativeSeparators(resolved);
-    }();
-    const QJsonObject snippetObj{
-        {"mcpServers", QJsonObject{
-            {"edithere", QJsonObject{
-                {"command", "node"},
-                {"args", QJsonArray{cliPath}},
-            }},
-        }},
-    };
 
     return QJsonObject{
         {"activeRoute", "desktop"},
         {"desktopVersion", QString("%1 (Qt6 + WebView2 %2)").arg(EDITHERE_VERSION, wvVer)},
         {"nodeVersion", "Desktop Native"},
-        {"unifiedMcpSnippet", QString::fromUtf8(QJsonDocument(snippetObj).toJson(QJsonDocument::Indented))},
+        {"unifiedMcpSnippet", unifiedMcpSnippet(resolveBundledMcpPath())},
         {"checks", QJsonArray{
             QJsonObject{
                 {"id", "core"},
@@ -1088,8 +932,8 @@ void B2Window::runStartupSkillCheckIfNeeded() {
 }
 
 QJsonObject B2Window::buildWorkspaceStateJson() const {
-    return {{"hasDesktopPages", !pages_.isEmpty()}, {"workspaceGeneration", workspaceGeneration_},
-            {"activePageId", activePageId_}, {"pages", buildPagesJson()}, {"groupNotes", groupNotes_}};
+    return {{"hasDesktopPages", !workspace_.pages.isEmpty()}, {"workspaceGeneration", workspaceGeneration_},
+            {"activePageId", workspace_.activePageId}, {"pages", workspace_.pagesJson()}, {"groupNotes", workspace_.groupNotes}};
 }
 
 QJsonObject B2Window::buildSessionStateJson() const {
@@ -1102,6 +946,7 @@ QJsonObject B2Window::buildSessionStateJson() const {
     state.insert("runtimeVersion", webview_->runtimeVersion());
     state.insert("agentMode", agentSession_);
     state.insert("agentSessionActive", agentSession_);
+    state.insert("agentGeneration", agentGeneration_);
     state.insert("update", updateResultJson());
     state.insert("view", pendingView_);
     state.insert("preferences", buildPreferencesJson());
@@ -1184,13 +1029,23 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
     if (message.value("type").toString() != "rpc") return;
     const QJsonValue id = message.value("id");
     const QString method = message.value("method").toString();
-    const QJsonObject params = message.value("params").toObject();
+    try {
+        dispatchRpc(id, method, message.value("params"));
+    } catch (const ImageReadError &error) {
+        sendRpcResult(id, false, {}, QString::fromUtf8(error.what()), error.code());
+    } catch (const std::exception &error) {
+        sendRpcFailure(id, error, method == "agent.complete");
+    }
+}
+
+void B2Window::dispatchRpc(const QJsonValue &id, const QString &method, const QJsonValue &arguments) {
+    const QJsonObject params = arguments.toObject();
 
     if (method == "bridge.handshake") {
         jsReady_ = true;
         diagnostics::write(diagnostics::Level::Info, "b2.bridge_handshake",
                            "WebView2 JS bridge connected",
-                           {{"pages", pages_.size()}, {"agentMode", agentSession_}});
+                           {{"pages", workspace_.pages.size()}, {"agentMode", agentSession_}});
         sendRpcResult(id, true, buildSessionStateJson());
         pendingView_.clear();
         runStartupSkillCheckIfNeeded();
@@ -1198,7 +1053,7 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
     }
 
     if (method == "workspace.changed") {
-        if (!pages_.isEmpty() && params.value("generation").toInt(-1) == workspaceGeneration_)
+        if (!workspace_.pages.isEmpty() && params.value("generation").toInt(-1) == workspaceGeneration_)
             markWorkspaceDirty();
         sendRpcResult(id, true);
         return;
@@ -1214,83 +1069,33 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
     }
 
     if (method == "capture.start") {
+        requireCurrentSnapshot(params);
         const bool append = params.value("append").toBool();
-        QTimer::singleShot(0, this, [this, append]() { emit captureRequested(append); });
+        QTimer::singleShot(0, this, [this, append, generation = workspaceGeneration_] {
+            if (generation == workspaceGeneration_) emit captureRequested(append);
+        });
         sendRpcResult(id, true, QJsonObject{{"started", true}});
         return;
     }
 
     if (method == "file.openDialog") {
-        handleOpenFilesDialog(id);
-        return;
+        requireCurrentSnapshot(params);
+        return handleOpenFilesDialog(id);
     }
 
     if (method == "image.import") {
-        try {
-            const QString encoded = params.value("base64").toString();
-            if (encoded.size() > ((MaxImageFileBytes + 2) / 3) * 4)
-                throw ImageReadError(ImageReadError::FileTooLarge);
-            const auto decoded = QByteArray::fromBase64Encoding(encoded.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
-            if (!decoded || decoded.decoded.isEmpty())
-                throw ImageReadError(ImageReadError::Unreadable);
-            QBuffer buffer;
-            buffer.setData(decoded.decoded);
-            buffer.open(QIODevice::ReadOnly);
-            const QFileInfo file(params.value("name").toString());
-            const auto image = readImage(buffer, file.suffix().toLatin1());
-            appendPages({capturedPage(fromImage(image, "file", file.completeBaseName().trimmed().left(200)))});
-            sendRpcResult(id, true);
-        } catch (const ImageReadError &e) {
-            sendRpcResult(id, false, {}, QString::fromUtf8(e.what()), e.code());
-        } catch (const std::exception &e) {
-            sendRpcResult(id, false, {}, QString::fromUtf8(e.what()));
-        }
-        return;
+        requireCurrentSnapshot(params);
+        auto bytes = decodeImageBytes(params.value("base64").toString());
+        QBuffer buffer(&bytes);
+        buffer.open(QIODevice::ReadOnly);
+        const QFileInfo file(params.value("name").toString());
+        const auto image = readImage(buffer, file.suffix().toLatin1());
+        appendPages({capturedPage(fromImage(image, "file", file.completeBaseName().trimmed().left(200)))});
+        return sendRpcResult(id, true, QJsonObject{{"generation", workspaceGeneration_}});
     }
-
     if (method == "clipboard.pasteImage") {
-        try {
-            const auto *mime = QGuiApplication::clipboard()->mimeData();
-            QList<Document> documents;
-            if (mime) {
-                std::exception_ptr failure;
-                const auto image = readMimeImage(*mime, failure);
-                if (!image.isNull()) {
-                    documents.append(fromImage(image, "clipboard", QStringLiteral("Clipboard")));
-                } else {
-                    for (const auto &path : mimeImagePaths(*mime)) {
-                        try {
-                            auto doc = loadDocument(path);
-                            doc.title = QFileInfo(doc.title).completeBaseName();
-                            documents.append(std::move(doc));
-                        } catch (const std::exception &) {
-                            retainImageFailure(failure, std::current_exception());
-                        }
-                    }
-                }
-                if (documents.isEmpty() && failure) std::rethrow_exception(failure);
-            }
-            const bool pasted = !documents.isEmpty();
-            QJsonObject result{{"pasted", pasted}};
-            if (params["embed"].toBool()) {
-                QJsonArray images;
-                for (const auto &doc : documents)
-                    images.append(QJsonObject{{"name", doc.capture.value("fileName").toString("Clipboard.png")},
-                        {"dataUrl", "data:image/png;base64," + QString::fromLatin1(doc.png.toBase64())}});
-                result.insert("images", images);
-            } else {
-                QVector<B2Page> additions;
-                additions.reserve(documents.size());
-                for (auto &doc : documents) additions.append(capturedPage(std::move(doc)));
-                appendPages(std::move(additions));
-            }
-            sendRpcResult(id, true, result);
-        } catch (const ImageReadError &e) {
-            sendRpcResult(id, false, {}, QString::fromUtf8(e.what()), e.code());
-        } catch (const std::exception &e) {
-            sendRpcResult(id, false, {}, QString::fromUtf8(e.what()));
-        }
-        return;
+        requireCurrentSnapshot(params);
+        return sendRpcResult(id, true, pasteImages(params.value("embed").toBool()));
     }
 
     if (method == "clipboard.readFilePaths") {
@@ -1310,6 +1115,7 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
     }
 
     if (method == "video.openPath") {
+        requireCurrentSnapshot(params);
         const QString path = params.value("path").toString();
         const bool opened = openVideoByPath(path);
         sendRpcResult(id, true, QJsonObject{{"opened", opened}});
@@ -1323,107 +1129,30 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
     }
 
     if (method == "window.close") {
-        sendRpcResult(id, true);
+        requireCurrentSnapshot(params);
+        if (params.contains("agentGeneration") && params.value("agentGeneration").toInt(-1) != agentGeneration_)
+            return sendRpcResult(id, false, {}, tr("当前没有等待返回的 AI 会话。"));
         if (isFullScreen()) toggleFullscreen();
-        else QTimer::singleShot(0, this, [this]() { close(); });
+        else QTimer::singleShot(0, this, [this, generation = workspaceGeneration_, agent = agentGeneration_] {
+            if (generation == workspaceGeneration_ && agent == agentGeneration_) close();
+        });
+        sendRpcResult(id, true);
         return;
     }
 
     if (method == "page.select" || method == "page.remove" || method == "page.rename" ||
-        method == "page.move" || method == "page.favorite" || method == "page.reorder") {
-        const QString pageId = params.value("pageId").toString();
-        const auto page = std::find_if(pages_.cbegin(), pages_.cend(),
-                                       [&pageId](const B2Page &p) { return p.id == pageId; });
-        if (page == pages_.cend()) {
-            sendRpcResult(id, false, {}, QStringLiteral("Page not found"));
-            return;
-        }
-        if (method == "page.select") {
-            activePageId_ = pageId;
-            // Prioritize a newly selected page without starting a second detector.
-            if (detectQueue_.removeOne(pageId))
-                detectQueue_.prepend(pageId);
-            sendRpcResult(id, true);
-            return;
-        }
-
-        const auto index = page - pages_.cbegin();
-        if (method == "page.reorder") {
-            const int targetIndex = params.value("targetIndex").toInt(-1);
-            if (targetIndex < 0) {
-                sendRpcResult(id, false, {}, QStringLiteral("targetIndex is required"));
-                return;
-            }
-            const int clamped = qBound(0, targetIndex, int(pages_.size()) - 1);
-            if (clamped != index) {
-                pages_.move(index, clamped);
-                markWorkspaceDirty();
-                pushWorkspaceState();
-            }
-            sendRpcResult(id, true, QJsonObject{{"pageId", pageId}, {"targetIndex", clamped}});
-            return;
-        }
-        if (method == "page.favorite") {
-            const auto favorite = params.value("favorite");
-            if (!favorite.isBool()) {
-                sendRpcResult(id, false, {}, QStringLiteral("Favorite must be a boolean"));
-                return;
-            }
-            const bool changed = page->document.favorite != favorite.toBool();
-            if (changed) {
-                pages_[index].document.favorite = favorite.toBool();
-                markWorkspaceDirty();
-                pushEvent("page.favoriteUpdated", {{"generation", workspaceGeneration_},
-                                                 {"pageId", pageId}, {"favorite", favorite}});
-            }
-            sendRpcResult(id, true, QJsonObject{{"pageId", pageId}, {"favorite", favorite}, {"changed", changed}});
-            return;
-        }
-        if (method == "page.rename" || method == "page.move") {
-            const auto name = params.value("name").toString().trimmed();
-            const auto offset = params.value("offset").toInt();
-            if (method == "page.rename" && !name.isEmpty() && name.size() <= 200 && name != page->name) {
-                pages_[index].name = name;
-                pages_[index].document.title = name;
-            } else if (method == "page.move" && (offset == -1 || offset == 1) &&
-                       index + offset >= 0 && index + offset < pages_.size()) {
-                pages_.move(index, index + offset);
-            } else {
-                sendRpcResult(id, true);
-                return;
-            }
-            markWorkspaceDirty();
-            pushWorkspaceState();
-            sendRpcResult(id, true);
-            return;
-        }
-        pages_.removeAt(index);
-        server_.removeImage(pageId);
-        detectPending_.remove(pageId);
-        detectQueue_.removeAll(pageId);
-        if (pages_.isEmpty()) {
-            resetWorkspace();
-            emit workspaceChanged();
-        } else {
-            if (activePageId_ == pageId)
-                activePageId_ = pages_.at(std::min(index, pages_.size() - 1)).id;
-            markWorkspaceDirty();
-        }
-        pushWorkspaceState();
-        sendRpcResult(id, true);
-        return;
-    }
+        method == "page.move" || method == "page.favorite" || method == "page.reorder")
+        return handlePageCommand(id, method, params);
 
     if (method == "ocr.recognizeRect") {
-        handleOcrRect(id, params);
-        return;
+        requireCurrentSnapshot(params);
+        return handleOcrRect(id, params);
     }
 
     if (method == "pin.page") {
+        requireCurrentSnapshot(params);
         // Pin only the composited pixels the user saw, never the unedited page.
-        const auto bytes = QByteArray::fromBase64(params.value("pngBase64").toString().toLatin1(),
-                                                  QByteArray::AbortOnBase64DecodingErrors);
-        const auto rendered = QImage::fromData(bytes, "PNG");
+        const auto rendered = renderedPng(params.value("pngBase64")).image;
         if (rendered.isNull()) {
             sendRpcResult(id, false, {}, tr("图像编码失败。"));
             return;
@@ -1433,44 +1162,18 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
         return;
     }
 
-    if (method == "image.updatePage") {
-        handleUpdatePageImage(id, params);
-        return;
-    }
-
-    if (method == "clipboard.copyImage") {
-        handleCopyImage(id, params);
-        return;
-    }
-
-    if (method == "file.saveImage") {
-        handleSaveImageDialog(id, params);
-        return;
-    }
-
-    if (method == "file.saveProject") {
-        handleSaveProjectDialog(id, params);
-        return;
-    }
-
-    if (method == "clipboard.copyFeedbackBundle") {
-        handleCopyFeedbackBundle(id, params);
-        return;
-    }
+    if (method == "image.updatePage") return handleUpdatePageImage(id, params);
+    if (method == "clipboard.copyImage") return handleCopyImage(id, params);
+    if (method == "file.saveImage") return handleSaveImageDialog(id, params);
+    if (method == "file.saveProject") return handleSaveProjectDialog(id, params);
+    if (method == "clipboard.copyFeedbackBundle") return handleCopyFeedbackBundle(id, params);
 
     if (method == "clipboard.copyJsonText") {
-        try {
-            FeedbackExportOptions options;
-            options.mode = settings_.copyJsonTextWithImage ? ImageExportMode::Embedded : ImageExportMode::None;
-            options.includeRecognizedText = false;
-            options.includeWindowTitle = settings_.includeWindowTitle;
-            const auto result = buildBundleFromPayload(params.value("payload").toObject(), options);
-            QGuiApplication::clipboard()->setText(QString::fromUtf8(result.bundle.json));
-            sendRpcResult(id, true, QJsonObject{{"copied", true}, {"annotations", result.annotations}});
-        } catch (const std::exception &e) {
-            sendRpcFailure(id, e);
-        }
-        return;
+        const auto options = manualExportOptions(settings_.copyJsonTextWithImage
+            ? ImageExportMode::Embedded : ImageExportMode::None);
+        const auto result = buildBundleFromPayload(params.value("payload").toObject(), options);
+        QGuiApplication::clipboard()->setText(QString::fromUtf8(result.bundle.json));
+        return sendRpcResult(id, true, QJsonObject{{"copied", true}, {"annotations", result.bundle.annotationCount}});
     }
 
     if (method == "clipboard.copyText") {
@@ -1480,10 +1183,7 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
         return;
     }
 
-    if (method == "file.saveText") {
-        handleSaveTextDialog(id, params);
-        return;
-    }
+    if (method == "file.saveText") return handleSaveTextDialog(id, params);
 
     if (method == "theme.sync") {
         uiDarkOverride_ = params.value("isDark").toBool();
@@ -1493,42 +1193,21 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
         return;
     }
 
-    if (method == "settings.save") {
-        handleSaveSettings(id, params);
-        return;
-    }
+    if (method == "settings.save") return handleSaveSettings(id, arguments);
 
     if (method == "settings.resetShortcuts") {
         AppSettings next = settings_;
         next.shortcuts = defaultSettings().shortcuts;
-        QString err = settingsApplyHandler_ ? settingsApplyHandler_(next) : validateSettings(next);
-        if (err.isEmpty() && !settingsApplyHandler_) saveSettings(next, &err, settingsFile_);
-        if (!err.isEmpty()) {
-            sendRpcResult(id, false, {}, err);
-            return;
-        }
-        settings_ = next;
-        sendRpcResult(id, true, buildPreferencesJson());
+        commitSettings(id, next);
         return;
     }
 
     if (method == "settings.resetDefaults") {
-        const auto previousLanguage = settings_.language;
         AppSettings next = defaultSettings();
         next.aiProviderId = settings_.aiProviderId;
         next.aiProviders = settings_.aiProviders;
         next.aiSystemPrompt = settings_.aiSystemPrompt;
-        QString err = settingsApplyHandler_ ? settingsApplyHandler_(next) : validateSettings(next);
-        if (err.isEmpty() && !settingsApplyHandler_) saveSettings(next, &err, settingsFile_);
-        if (!err.isEmpty()) {
-            sendRpcResult(id, false, {}, err);
-            return;
-        }
-        applyPreferences(next);
-        auto preferences = buildPreferencesJson();
-        if (previousLanguage != next.language)
-            preferences.insert("doctor", buildDoctorSnapshotJson());
-        sendRpcResult(id, true, preferences);
+        commitSettings(id, next);
         return;
     }
 
@@ -1549,20 +1228,9 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
         return;
     }
 
-    if (method == "diagnostics.export") {
-        handleDiagnosticsExport(id);
-        return;
-    }
-
-    if (method == "diagnostics.openFolder") {
-        handleDiagnosticsOpenFolder(id);
-        return;
-    }
-
-    if (method == "updates.check") {
-        handleUpdatesCheck(id);
-        return;
-    }
+    if (method == "diagnostics.export") return handleDiagnosticsExport(id);
+    if (method == "diagnostics.openFolder") return handleDiagnosticsOpenFolder(id);
+    if (method == "updates.check") return handleUpdatesCheck(id);
 
     if (method == "updates.downloadAndInstall") {
         if (updater_->busy() || updater_->downloading() || agentSession_ || !updateResult_ ||
@@ -1589,38 +1257,26 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
         return;
     }
 
-    if (method == "skills.sync") {
-        handleSkillsSync(id, params);
-        return;
-    }
+    if (method == "skills.sync") return handleSkillsSync(id, params);
 
-    if (method == "updates.openReleases") {
-        const QString requested = params.value("url").toString().trimmed();
-        const QUrl url = requested.startsWith("https://", Qt::CaseInsensitive)
-                             ? QUrl(requested)
-                             : UpdateChecker::releasesUrl(UpdateChecker::preferredSource(settings_.updateSource));
-        const bool opened = QDesktopServices::openUrl(url);
-        sendRpcResult(id, opened, QJsonObject{{"opened", opened}},
-                      opened ? QString() : tr("无法打开浏览器，请访问：%1").arg(url.toString()));
-        return;
-    }
-
-    if (method == "shell.openExternal") {
-        const QUrl url(params.value("url").toString().trimmed());
-        if (!url.isValid() || url.scheme().compare("https", Qt::CaseInsensitive) != 0) {
-            sendRpcResult(id, false, {}, tr("仅允许打开 HTTPS 链接。"));
-            return;
+    if (method == "updates.openReleases" || method == "shell.openExternal") {
+        QUrl url(params.value("url").toString().trimmed());
+        if (!url.isValid() || url.scheme().compare("https", Qt::CaseInsensitive) != 0 || url.host().isEmpty()) {
+            if (method == "shell.openExternal")
+                return sendRpcResult(id, false, {}, tr("仅允许打开 HTTPS 链接。"));
+            url = UpdateChecker::releasesUrl(UpdateChecker::preferredSource(settings_.updateSource));
         }
         const bool opened = QDesktopServices::openUrl(url);
-        sendRpcResult(id, opened, QJsonObject{{"opened", opened}},
-                      opened ? QString() : tr("无法打开浏览器，请访问：%1").arg(url.toString()));
-        return;
+        return sendRpcResult(id, opened, QJsonObject{{"opened", opened}},
+                             opened ? QString() : tr("无法打开浏览器，请访问：%1").arg(url.toString()));
     }
 
-    if (method == "agent.complete") {
-        handleAgentComplete(id, params);
-        return;
-    }
+    // A new client can reuse the same workspace with a different output path.
+    if ((method == "agent.complete" || method == "agent.cancel") && params.contains("agentGeneration") &&
+        params.value("agentGeneration").toInt(-1) != agentGeneration_)
+        return sendRpcResult(id, false, {}, tr("当前没有等待返回的 AI 会话。"));
+
+    if (method == "agent.complete") return handleAgentComplete(id, params);
 
     if (method == "agent.cancel") {
         const bool wasActive = agentSession_;
@@ -1642,35 +1298,140 @@ void B2Window::handleWebMessage(const QJsonObject &message) {
         return;
     }
 
-    if (method == "ai.saveProviders") {
-        handleAiSaveProviders(id, params);
-        return;
-    }
-
-    if (method == "ai.testConnection") {
-        handleAiTestConnection(id, params);
-        return;
-    }
-
-    if (method == "ai.analyze") {
-        handleAiAnalyze(id, params);
-        return;
-    }
+    if (method == "ai.saveProviders") return handleAiSaveProviders(id, params);
+    if (method == "ai.testConnection") return handleAiTestConnection(id, params);
+    if (method == "ai.analyze") return handleAiAnalyze(id, params);
 
     if (method == "ai.cancel") {
-        if (aiClient_) aiClient_->cancel();
-        sendRpcResult(id, true, QJsonObject{{"cancelled", true}});
+        const bool matches = pendingAi_ && (!params.contains("runId") ||
+            (pendingAi_->kind == AiRequest::Analysis && pendingAi_->runId == params.value("runId")));
+        if (matches) aiClient_->cancel();
+        sendRpcResult(id, true, QJsonObject{{"cancelled", matches}});
         return;
     }
 
     sendRpcResult(id, false, {}, QString("Unsupported RPC method: %1").arg(method));
 }
 
+QJsonObject B2Window::pasteImages(bool embed) {
+    const auto *mime = QGuiApplication::clipboard()->mimeData();
+    QVector<B2Page> additions;
+    QJsonArray images;
+    auto size = embed ? ImageSetSize{} : imageSetSize();
+    qint64 encodedBytes = 0;
+    const auto append = [&](Document doc) {
+        size.add(doc);
+        if (!embed) {
+            additions.append(capturedPage(std::move(doc)));
+            return;
+        }
+        if (images.size() >= MaxEmbeddedImages)
+            throw std::runtime_error(QCoreApplication::translate("h2d", "嵌入图片的格式、位置或大小无效。").toStdString());
+        // Reject an oversized batch before materializing all its base64 strings.
+        const auto prefix = QStringLiteral("data:image/png;base64,");
+        encodedBytes += prefix.size() + ((doc.png.size() + 2) / 3) * 4;
+        validateProjectStorageSize(encodedBytes);
+        images.append(QJsonObject{{"name", doc.capture.value("fileName").toString("Clipboard.png")},
+                                  {"dataUrl", prefix + QString::fromLatin1(doc.png.toBase64())}});
+    };
+    std::exception_ptr failure;
+    if (mime) {
+        const auto image = readMimeImage(*mime, failure);
+        if (!image.isNull()) {
+            append(fromImage(image, "clipboard", QStringLiteral("Clipboard")));
+        } else {
+            for (const auto &path : mimeImagePaths(*mime)) {
+                Document doc;
+                try {
+                    doc = loadDocument(path);
+                } catch (const std::exception &) {
+                    retainImageFailure(failure, std::current_exception());
+                    continue;
+                }
+                doc.title = QFileInfo(doc.title).completeBaseName();
+                append(std::move(doc));
+            }
+        }
+    }
+    const bool pasted = !additions.isEmpty() || !images.isEmpty();
+    if (!pasted && failure) std::rethrow_exception(failure);
+    QJsonObject result{{"pasted", pasted}};
+    if (embed) result.insert("images", images);
+    else appendPages(std::move(additions));
+    return result;
+}
+
+void B2Window::handlePageCommand(const QJsonValue &id, const QString &method, const QJsonObject &params) {
+    requireCurrentSnapshot(params);
+    const QString pageId = params.value("pageId").toString();
+    auto &pages = workspace_.pages;
+    const auto page = std::find_if(pages.cbegin(), pages.cend(),
+                                   [&pageId](const B2Page &p) { return p.id == pageId; });
+    if (page == pages.cend())
+        return sendRpcResult(id, false, {}, QStringLiteral("Page not found"));
+    const auto index = page - pages.cbegin();
+    if (method == "page.select") {
+        workspace_.activePageId = pageId;
+        return sendRpcResult(id, true);
+    }
+    if (method == "page.favorite") {
+        const auto favorite = params.value("favorite");
+        if (!favorite.isBool())
+            return sendRpcResult(id, false, {}, QStringLiteral("Favorite must be a boolean"));
+        const bool changed = page->document.favorite != favorite.toBool();
+        if (changed) {
+            pages[index].document.favorite = favorite.toBool();
+            markWorkspaceDirty();
+            pushEvent("page.favoriteUpdated", {{"generation", workspaceGeneration_},
+                                               {"pageId", pageId}, {"favorite", favorite}});
+        }
+        return sendRpcResult(id, true, QJsonObject{{"pageId", pageId}, {"favorite", favorite}, {"changed", changed}});
+    }
+
+    QJsonValue result;
+    if (method == "page.reorder" || method == "page.move") {
+        int target = params.value("targetIndex").toInt(-1);
+        if (method == "page.move") {
+            const int offset = params.value("offset").toInt();
+            if (offset != -1 && offset != 1) return sendRpcResult(id, true);
+            target = int(index) + offset;
+        } else if (target < 0) {
+            return sendRpcResult(id, false, {}, QStringLiteral("targetIndex is required"));
+        }
+        target = std::clamp(target, 0, int(pages.size()) - 1);
+        if (method == "page.reorder") result = QJsonObject{{"pageId", pageId}, {"targetIndex", target}};
+        if (target == index) return sendRpcResult(id, true, result);
+        pages.move(index, target);
+    } else if (method == "page.rename") {
+        const auto name = params.value("name").toString().trimmed();
+        if (name.isEmpty() || name.size() > 200 || name == page->name)
+            return sendRpcResult(id, true);
+        pages[index].name = name;
+        pages[index].document.title = name;
+    } else if (method == "page.remove") {
+        pages.removeAt(index);
+        server_.removeImage(pageId);
+        if (pages.isEmpty()) {
+            resetWorkspace();
+            emit workspaceChanged();
+            pushWorkspaceState();
+            return sendRpcResult(id, true);
+        }
+        if (workspace_.activePageId == pageId)
+            workspace_.activePageId = pages.at(std::min(index, pages.size() - 1)).id;
+    }
+    markWorkspaceDirty();
+    pushWorkspaceState();
+    sendRpcResult(id, true, result);
+}
+
 bool B2Window::openVideoByPath(const QString &path) {
     if (!isVideoFile(path) && !isVideoProjectFile(path))
         return false;
     const auto canonical = QFileInfo(path).absoluteFilePath();
-    QTimer::singleShot(0, this, [this, canonical] { emit openVideoRequested(canonical); });
+    QTimer::singleShot(0, this, [this, canonical, generation = workspaceGeneration_] {
+        if (generation == workspaceGeneration_) emit openVideoRequested(canonical);
+    });
     return true;
 }
 
@@ -1681,6 +1442,7 @@ void B2Window::handleDropFilePaths(const QJsonObject &message, const QStringList
         sendRpcResult(message.value("id"), true, QJsonObject{{"paths", result}});
         return;
     }
+    if (message.contains("generation") && message.value("generation").toInt(-1) != workspaceGeneration_) return;
     for (const auto &path : paths) {
         if (openVideoByPath(path))
             return;
@@ -1697,10 +1459,11 @@ void B2Window::handleDropFilePaths(const QJsonObject &message, const QStringList
 }
 
 void B2Window::handleOpenFilesDialog(const QJsonValue &rpcId) {
+    const int generation = workspaceGeneration_;
     const QStringList files = QFileDialog::getOpenFileNames(
         this, QCoreApplication::translate("h2d::Editor", "打开图片、视频或项目"), QString(),
         QCoreApplication::translate("h2d::Editor", "图片、视频或项目 (*.png *.jpg *.jpeg *.webp *.bmp *.mp4 *.mov *.mkv *.webm *.avi *.m4v *.json *.edithere);;所有文件 (*)"));
-    if (files.isEmpty()) {
+    if (files.isEmpty() || generation != workspaceGeneration_) {
         sendRpcResult(rpcId, true, QJsonObject{{"cancelled", true}});
         return;
     }
@@ -1714,9 +1477,8 @@ void B2Window::handleOpenFilesDialog(const QJsonValue &rpcId) {
                 sendRpcResult(rpcId, false, {}, tr("无法读取图片或项目文件"));
                 return;
             }
-            const auto path = *video;
+            openVideoByPath(*video);
             sendRpcResult(rpcId, true, QJsonObject{{"cancelled", true}});
-            QTimer::singleShot(0, this, [this, path] { emit openVideoRequested(path); });
             return;
         }
         if (files.size() == 1 && (isImageSetFile(files.first()) || files.first().endsWith(".edithere", Qt::CaseInsensitive))) {
@@ -1726,42 +1488,47 @@ void B2Window::handleOpenFilesDialog(const QJsonValue &rpcId) {
             }
         } else {
             QVector<B2Page> addedPages;
-            addedPages.reserve(files.size());
+            addedPages.reserve(std::min<qsizetype>(files.size(), MaxImageSetPages));
+            auto size = imageSetSize();
             for (const QString &file : files) {
                 Document doc = loadDocument(file);
                 if (doc.image.isNull()) continue;
                 if (doc.png.isEmpty()) doc.png = encodePng(doc.image);
+                size.add(doc);
 
-                B2Page page;
-                const QFileInfo fi(file);
-                const bool isImage = doc.source == "file" && doc.title == fi.fileName();
-                page.name = isImage || doc.title.trimmed().isEmpty() ? fi.completeBaseName() : doc.title;
-                page.routeHint = fi.fileName();
-                page.document = std::move(doc);
-                addedPages.append(std::move(page));
+                addedPages.append(filePage(std::move(doc), QFileInfo(file)));
             }
 
             appendPages(std::move(addedPages), true);
         }
         // The session event already carried the pages, including any embedded images.
-        sendRpcResult(rpcId, true, QJsonObject{{"opened", pages_.size()}, {"activePageId", activePageId_}});
+        sendRpcResult(rpcId, true, QJsonObject{{"opened", workspace_.pages.size()}, {"activePageId", workspace_.activePageId}});
     } catch (const std::exception &e) {
         sendRpcResult(rpcId, false, {}, QString::fromUtf8(e.what()));
     }
 }
 
+void B2Window::requireManualSaveTarget(const QString &dest, int generation) const {
+    if (generation != workspaceGeneration_)
+        throw std::runtime_error(tr("工作台已切换，请重新保存。").toStdString());
+    if (!agentSession_ || agentOutput_.isEmpty()) return;
+    QStringList pageIds;
+    if (hasImageSet())
+        for (const auto &page : workspace_.pages) pageIds.append(page.id);
+    requireUnreservedSavePath(dest, agentOutput_, agentExportOptions_, pageIds);
+}
+
 void B2Window::handleSaveTextDialog(const QJsonValue &rpcId, const QJsonObject &params) {
+    const int generation = workspaceGeneration_;
     try {
+        requireCurrentSnapshot(params);
         const auto payload = params.value("payload");
         const bool feedback = payload.isObject();
         const QString suggested = params.value("defaultName").toString(
             feedback ? "feedback.json" : "edithere-output.txt");
         FeedbackBundle bundle;
         if (feedback) {
-            FeedbackExportOptions options;
-            options.mode = settings_.imageExportMode;
-            options.includeRecognizedText = false;
-            options.includeWindowTitle = settings_.includeWindowTitle;
+            auto options = manualExportOptions(settings_.imageExportMode);
             options.imageFile = "feedback-" + uniqueId() + ".png";
             bundle = buildBundleFromPayload(payload.toObject(), options).bundle;
         } else {
@@ -1778,22 +1545,7 @@ void B2Window::handleSaveTextDialog(const QJsonValue &rpcId, const QJsonObject &
             sendRpcResult(rpcId, true, QJsonObject{{"saved", false}});
             return;
         }
-        if (!feedback && agentSession_ && !agentOutput_.isEmpty()) {
-            const auto normalized = [](const QString &path) {
-                const QFileInfo info(QDir::cleanPath(QFileInfo(path).absoluteFilePath()));
-                const auto file = info.canonicalFilePath();
-                if (!file.isEmpty()) return file;
-                const auto parent = QFileInfo(info.absolutePath()).canonicalFilePath();
-                return parent.isEmpty() ? info.absoluteFilePath() : QDir(parent).filePath(info.fileName());
-            };
-#ifdef Q_OS_WIN
-            constexpr auto sensitivity = Qt::CaseInsensitive;
-#else
-            constexpr auto sensitivity = Qt::CaseSensitive;
-#endif
-            if (normalized(dest).compare(normalized(agentOutput_), sensitivity) == 0)
-                throw std::runtime_error(tr("这个路径用于保存 AI 反馈，请将草稿另存为其他文件。").toStdString());
-        }
+        requireManualSaveTarget(dest, generation);
         if (bundle.files.isEmpty())
             saveBytes(dest, bundle.json);
         else
@@ -1812,7 +1564,7 @@ void B2Window::handleOcrRect(const QJsonValue &rpcId, const QJsonObject &params)
     const QString pageId = params.value("pageId").toString();
     const QJsonObject r = params.value("rect").toObject();
     const B2Page *targetPage = nullptr;
-    for (const auto &p : pages_) {
+    for (const auto &p : workspace_.pages) {
         if (p.id == pageId) {
             targetPage = &p;
             break;
@@ -1859,271 +1611,94 @@ void B2Window::handleOcrRect(const QJsonValue &rpcId, const QJsonObject &params)
     });
 }
 
-Document B2Window::buildDocumentFromJsPage(const B2Page &basePage, const QJsonObject &jsPage) const {
-    Document doc = basePage.document;
-    // All save, copy and AI paths pass through this boundary. A failed edit must
-    // never fall back to the original pixels, including a partially decoded PNG.
-    if (jsPage.contains("redactedPngBase64") || !jsPage.value("mosaics").toArray().isEmpty() ||
-        !jsPage.value("brushStrokes").toArray().isEmpty()) {
-        const auto bytes = QByteArray::fromBase64(jsPage.value("redactedPngBase64").toString().toLatin1(),
-                                                 QByteArray::AbortOnBase64DecodingErrors);
-        const auto redacted = QImage::fromData(bytes, "PNG");
-        if (redacted.isNull() || redacted.size() != doc.image.size())
-            throw std::runtime_error(tr("无法合成当前图片上的涂绘或马赛克，请重试。").toStdString());
-        doc.image = redacted;
-        doc.png = bytes;
-    }
-    if (!jsPage.isEmpty()) {
-        const auto layers = jsPage.value("embeddedImages");
-        doc.embeddedImages = layers.isArray() && layers.toArray().isEmpty()
-            ? QVector<EmbeddedImage>{} : readEmbeddedImages(layers, doc.image.size());
-    }
-    doc.notes.clear();
-    doc.layout.reset();
-
-    QVector<LayoutSequence> sequences;
-    const QSizeF imgBoundsF(doc.image.size());
-    const auto clipping = QRectF(QPointF(), imgBoundsF);
-    const auto readRect = [&clipping](const QJsonObject &r) {
-        return QRectF(QPointF(r.value("x1").toDouble(), r.value("y1").toDouble()),
-                      QPointF(r.value("x2").toDouble(), r.value("y2").toDouble())).intersected(clipping);
-    };
-    const auto addMovement = [&sequences](const QRectF &source, const QRectF &destination) {
-        if (source.width() < 1 || source.height() < 1 || destination.width() < 1 || destination.height() < 1)
-            return;
-        if (std::any_of(sequences.cbegin(), sequences.cend(),
-                        [&source](const LayoutSequence &item) { return item.source == source; })) return;
-        sequences.append(LayoutSequence{source, {destination}});
-    };
-    // The block order determines which moved slice is visible at an overlap.
-    for (const auto &value : jsPage.value("blocks").toArray()) {
-        const auto block = value.toObject();
-        const auto source = readRect(block.value("source").toObject());
-        const auto dest = readRect(block.value("dest").toObject());
-        if (std::abs(dest.x() - source.x()) >= 1 || std::abs(dest.y() - source.y()) >= 1 ||
-            std::abs(dest.right() - source.right()) >= 1 || std::abs(dest.bottom() - source.bottom()) >= 1 ||
-            std::abs(dest.width() - source.width()) >= 1 || std::abs(dest.height() - source.height()) >= 1)
-            addMovement(source, dest);
-    }
-    const QJsonArray anns = jsPage.value("annotations").toArray();
-    QHash<QString, const Note *> originalNotes;
-    for (const auto &note : basePage.document.notes)
-        originalNotes.insert(note.id, &note);
-    doc.notes.reserve(anns.size());
-    for (const auto &val : anns) {
-        const QJsonObject ann = val.toObject();
-        const QString id = ann.value("id").toString();
-        const auto *previous = originalNotes.value(id);
-        Note note = previous ? *previous : Note{.id = id};
-        note.snapshotNumber = ann.value("number").toInt();
-        note.comment = ann.value("text").toString();
-        note.embeddedImageId = ann.value("embeddedImageId").toString();
-        note.movementSource.reset();
-        const QString kind = ann.value("kind").toString("region");
-        note.isGlobal = kind == "global";
-        if (!note.isGlobal) {
-            QString ocrText = ann.value("ocrtext").toString().trimmed();
-            if (ocrText.size() > 500)
-                ocrText.truncate(500);
-            if (!ocrText.isEmpty() && ocrText.back().isHighSurrogate())
-                ocrText.chop(1);
-            if (!ocrText.isEmpty()) {
-                if (note.recognizedText.value("engine").toString().trimmed().isEmpty()) {
-#if defined(Q_OS_WIN)
-                    note.recognizedText.insert("engine", "windows-ocr");
-#elif defined(Q_OS_MACOS)
-                    note.recognizedText.insert("engine", "apple-vision");
-#else
-                    note.recognizedText.insert("engine", "tesseract");
-#endif
-                }
-                note.recognizedText.insert("text", ocrText);
-            }
-        }
-
-        if (kind == "global") {
-            note.isGlobal = true;
-            note.isPoint = false;
-        } else if (kind == "point") {
-            note.isPoint = true;
-            const QJsonObject pt = ann.value("point").toObject();
-            note.point = QPoint(pt.value("x").toInt(-1), pt.value("y").toInt(-1));
-        } else {
-            note.isPoint = false;
-            const QJsonObject r = ann.value("rect").toObject();
-            note.rect = readRect(r).toAlignedRect();
-
-            if (ann.contains("movement") && ann.value("movement").isObject() && !doc.image.isNull()) {
-                const QJsonObject mv = ann.value("movement").toObject();
-                const auto srcRect = readRect(mv.value("source").toObject());
-                const auto dstRect = readRect(mv.value("rect").toObject());
-                note.movementSource = QRectF();
-                if (srcRect.width() >= 1.0 && srcRect.height() >= 1.0 &&
-                    dstRect.width() >= 1.0 && dstRect.height() >= 1.0) {
-                    note.movementSource = srcRect;
-                    if (!note.rect.isEmpty()) note.rect = dstRect.toAlignedRect();
-                    addMovement(srcRect, dstRect);
-                }
-            }
-        }
-        if (ann.contains("parent")) {
-            note.parent.reset();
-            const auto parent = ann.value("parent").toObject();
-            const auto source = readRect(parent.value("source").toObject());
-            if (!note.isGlobal && !note.isPoint && !note.movementSource && !source.isEmpty())
-                note.parent = ParentLink{source, parent.value("confirmed").toBool() ? ParentState::Child : ParentState::Unknown};
-        }
-        doc.notes.append(std::move(note));
-    }
-
-    if (basePage.document.layout && basePage.document.layout->canvas == doc.image.size()) {
-        const auto original = movementMarkers(*basePage.document.layout, basePage.document.notes);
-        const bool sameLayout = original.size() == sequences.size() &&
-            std::all_of(original.cbegin(), original.cend(), [&sequences](const MovementMarker &marker) {
-                return std::any_of(sequences.cbegin(), sequences.cend(), [&marker](const LayoutSequence &item) {
-                    return item.source == marker.source && item.destinations.first() == marker.destination;
-                });
-            });
-        if (sameLayout) {
-            doc.layout = basePage.document.layout;
-            for (auto &note : doc.notes) {
-                const auto *previous = originalNotes.value(note.id);
-                if (note.movementSource && !note.movementSource->isEmpty() && !note.rect.isEmpty() &&
-                    previous && previous->movementSource) {
-                    note.movementSource = previous->movementSource;
-                    note.rect = previous->rect;
-                }
-            }
-        }
-    }
-    if (!doc.layout && !sequences.isEmpty())
-        doc.layout = importLayoutSequences(sequences, doc.image.size());
-    synchronizeEmbeddedImageNotes(doc);
-    return doc;
-}
-
-ImageSet B2Window::buildImageSetFromPayload(const QJsonObject &payload, bool confirmParents) const {
-    const QJsonArray jsPages = payload.value("pages").toArray();
-    const QJsonArray jsGroupNotes = payload.value("groupNotes").toArray();
-    ImageSet set;
-    set.name = setTitle_.isEmpty() ? QStringLiteral("EditHere Image Set") : setTitle_;
-    for (const auto &gnVal : jsGroupNotes) {
-        const auto obj = gnVal.toObject();
-        const QString text = obj.value("text").toString().trimmed();
-        if (!text.isEmpty()) set.groupNotes.append(QJsonObject{{"text", text}});
-    }
-    if (jsPages.size() != pages_.size())
-        throw std::runtime_error(tr("工作台页面尚未同步，请重新保存。").toStdString());
-    QHash<QString, int> positions;
-    for (int i = 0; i < jsPages.size(); ++i)
-        positions.insert(jsPages.at(i).toObject().value("id").toString(), i);
-    for (const auto &page : pages_) {
-        const int index = positions.value(page.id, -1);
-        if (index < 0)
-            throw std::runtime_error(tr("工作台页面尚未同步，请重新保存。").toStdString());
-        set.pages.append({page.id, page.name, buildDocumentFromJsPage(page, jsPages.at(index).toObject()), index + 1});
-    }
-    auto issues = collectImageSetNoteIssues(set, confirmParents);
-    issues += collectGroupNoteIssues(jsGroupNotes, true);
-    if (!issues.isEmpty()) throw DocumentValidationError(issues);
-    return set;
-}
-
-Document B2Window::singlePageFromPayload(const QJsonObject &payload) const {
-    const auto snapshot = payload.value("pages").toArray();
-    if (snapshot.size() != 1 || snapshot.first().toObject().value("id").toString() != pages_.first().id)
-        throw std::runtime_error(tr("工作台页面尚未同步，请重新保存。").toStdString());
-    return buildDocumentFromJsPage(pages_.first(), snapshot.first().toObject());
+void B2Window::requireCurrentSnapshot(const QJsonObject &payload) const {
+    if (payload.value("changedSinceSnapshot").toBool() ||
+        (payload.contains("generation") && payload.value("generation").toInt(-1) != workspaceGeneration_))
+        throw std::runtime_error(tr("生成反馈时工作台内容发生了变化，请重新提交。").toStdString());
 }
 
 B2Window::WorkspaceFeedback B2Window::buildBundleFromPayload(
-    const QJsonObject &payload, const FeedbackExportOptions &options) const {
-    if (pages_.isEmpty())
+    const QJsonObject &payload, const FeedbackExportOptions &requested) const {
+    requireCurrentSnapshot(payload);
+    const auto options = applyExportPreferences(requested, settings_);
+    if (workspace_.pages.isEmpty())
         throw std::runtime_error(tr("当前没有可导出的桌面截图页面。").toStdString());
-    const auto single = [&options](const Document &doc) -> WorkspaceFeedback {
-        return {buildFeedbackBundle(doc, options), int(doc.notes.size()), FeedbackSchemaVersion};
-    };
-    if (!hasImageSet() && !hasGroupNotes(payload))
-        return single(singlePageFromPayload(payload));
-
-    const auto set = buildImageSetFromPayload(payload, true);
-    if (set.groupNotes.isEmpty()) {
-        const ImageSetPage *onlyPage = nullptr;
-        for (const auto &page : set.pages) {
-            if (!hasPageFeedback(page.document, options.includeRecognizedText)) continue;
-            if (onlyPage) {
-                onlyPage = nullptr;
-                break;
-            }
-            onlyPage = &page;
-        }
-        if (onlyPage) return single(onlyPage->document);
-    }
-    return {buildImageSetFeedbackBundle(set, options), imageSetAnnotationCount(set), ImageSetFeedbackVersion};
+    const auto snapshot = workspace_.snapshot(payload, SnapshotPurpose::Feedback);
+    if (const auto *doc = std::get_if<Document>(&snapshot))
+        return {buildFeedbackBundle(*doc, options), FeedbackSchemaVersion};
+    const auto &set = std::get<ImageSet>(snapshot);
+    return {buildImageSetFeedbackBundle(set, options), ImageSetFeedbackVersion};
 }
 
 void B2Window::handleUpdatePageImage(const QJsonValue &rpcId, const QJsonObject &params) {
     const QString pageId = params.value("pageId").toString();
-    const QString b64 = params.value("pngBase64").toString();
-    const QByteArray bytes = QByteArray::fromBase64(b64.toLatin1());
-    QImage img;
-    if (bytes.isEmpty() || !img.loadFromData(bytes, "PNG") || img.isNull() ||
-        qint64(img.width()) * img.height() > MaxPixels) {
-        sendRpcResult(rpcId, false, {}, tr("无效的图像数据。"));
-        return;
-    }
-    for (auto &page : pages_) {
-        if (page.id == pageId) {
-            auto replacement = page;
-            replacement.document.image = img;
-            replacement.document.png = bytes;
-            replacement.document.candidates = detectBlocks(img);
-            try {
-                replacement.document = buildDocumentFromJsPage(replacement, params.value("layoutPage").toObject());
-            } catch (const std::exception &e) {
-                sendRpcResult(rpcId, false, {}, QString::fromUtf8(e.what()));
+    try {
+        requireCurrentSnapshot(params);
+        for (auto &page : workspace_.pages) {
+            if (page.id != pageId) continue;
+            const auto rendered = renderedPng(params.value("pngBase64"));
+            if (rendered.image.isNull()) {
+                sendRpcResult(rpcId, false, {}, tr("无效的图像数据。"));
                 return;
             }
-            page.document = std::move(replacement.document);
-            page.blocksDetected = true;
-            page.mediaUrl = server_.registerImage(page.id, page.document.image, page.document.png);
+            // Crop replaces the entire surface. Undo and redo supply the
+            // matching layout and layers. Validate the whole set before commit.
+            auto replacement = page;
+            replacement.document.image = rendered.image;
+            replacement.document.png = rendered.bytes;
+            replacement.document.embeddedImages.clear();
+            // A crop intentionally flattens the layers. Undo supplies a complete snapshot.
+            const auto edits = params.contains("layoutPage") ? params.value("layoutPage").toObject()
+                : QJsonObject{{"annotations", QJsonArray{}}};
+            auto doc = replacement.withEdits(edits);
+            ImageSetSize size;
+            for (const auto &item : std::as_const(workspace_.pages))
+                size.add(item.id == pageId ? doc : item.document);
+            doc.candidates = detectBlocks(doc.image);
+            doc.blocksDetected = true;
+            page.mediaUrl = server_.registerImage(page.id, doc.image, doc.png);
+            page.document = std::move(doc);
             markWorkspaceDirty();
             sendRpcResult(rpcId, true, QJsonObject{
-                {"ok", true},
-                {"mediaUrl", page.mediaUrl},
-                {"width", img.width()},
-                {"height", img.height()},
-                {"blocks", blocksForPage(page)},
+                {"ok", true}, {"mediaUrl", page.mediaUrl},
+                {"width", rendered.image.width()}, {"height", rendered.image.height()},
+                {"blocks", page.blocks()},
             });
             return;
         }
+    } catch (const std::exception &e) {
+        sendRpcFailure(rpcId, e);
+        return;
     }
     sendRpcResult(rpcId, false, {}, tr("未找到对应页面。"));
 }
 
 void B2Window::handleCopyImage(const QJsonValue &rpcId, const QJsonObject &params) {
+    requireCurrentSnapshot(params);
     QByteArray bytes;
     QImage img;
     if (params.value("page").isObject()) {
         const auto jsPage = params.value("page").toObject();
         const auto pageId = jsPage.value("id").toString();
-        const auto page = std::find_if(pages_.cbegin(), pages_.cend(), [&pageId](const B2Page &candidate) {
+        const auto page = std::find_if(workspace_.pages.cbegin(), workspace_.pages.cend(), [&pageId](const B2Page &candidate) {
             return candidate.id == pageId;
         });
-        if (page == pages_.cend()) {
+        if (page == workspace_.pages.cend()) {
             sendRpcResult(rpcId, false, {}, tr("未找到对应页面。"));
             return;
         }
         try {
-            img = previewImage(buildDocumentFromJsPage(*page, jsPage));
+            img = previewImage(page->withEdits(jsPage));
             bytes = encodePng(img);
         } catch (const std::exception &e) {
             sendRpcResult(rpcId, false, {}, QString::fromUtf8(e.what()));
             return;
         }
     } else {
-        bytes = QByteArray::fromBase64(params.value("pngBase64").toString().toLatin1());
-        if (bytes.isEmpty() || !img.loadFromData(bytes, "PNG") || img.isNull()) {
+        const auto rendered = renderedPng(params.value("pngBase64"));
+        img = rendered.image;
+        bytes = rendered.bytes;
+        if (img.isNull()) {
             sendRpcResult(rpcId, false, {}, tr("图像编码失败。"));
             return;
         }
@@ -2136,8 +1711,10 @@ void B2Window::handleCopyImage(const QJsonValue &rpcId, const QJsonObject &param
 }
 
 void B2Window::handleSaveImageDialog(const QJsonValue &rpcId, const QJsonObject &params) {
+    requireCurrentSnapshot(params);
+    const int generation = workspaceGeneration_;
     const QString suggested = params.value("defaultName").toString("edithere-annotated.png");
-    const QByteArray bytes = QByteArray::fromBase64(params.value("pngBase64").toString().toLatin1());
+    const auto bytes = renderedPng(params.value("pngBase64")).bytes;
     if (bytes.isEmpty()) {
         sendRpcResult(rpcId, false, {}, tr("没有可保存的图片内容。"));
         return;
@@ -2149,6 +1726,7 @@ void B2Window::handleSaveImageDialog(const QJsonValue &rpcId, const QJsonObject 
         return;
     }
     try {
+        requireManualSaveTarget(dest, generation);
         saveBytes(dest, bytes);
         sendRpcResult(rpcId, true, QJsonObject{{"saved", true}, {"path", dest}});
     } catch (const std::exception &e) {
@@ -2159,15 +1737,15 @@ void B2Window::handleSaveImageDialog(const QJsonValue &rpcId, const QJsonObject 
 QString B2Window::saveProject(const QJsonObject &payload, const QString &suggested) {
     if (savingProject_)
         return {};
-    if (pages_.isEmpty())
+    if (workspace_.pages.isEmpty())
         throw std::runtime_error(tr("请先截图或打开图片后再保存项目。").toStdString());
     const int generation = payload.value("generation").toInt(-1);
     if (generation != workspaceGeneration_)
         throw std::runtime_error(tr("工作台已切换，请重新保存。").toStdString());
 
-    const auto bytes = hasImageSet() || hasGroupNotes(payload)
-        ? serializeImageSet(buildImageSetFromPayload(payload))
-        : serializeDocument(singlePageFromPayload(payload), true);
+    const auto snapshot = workspace_.snapshot(payload, SnapshotPurpose::Project);
+    const auto *doc = std::get_if<Document>(&snapshot);
+    const auto bytes = doc ? serializeDocument(*doc, true) : serializeImageSet(std::get<ImageSet>(snapshot));
 
     const QScopedValueRollback saving(savingProject_, true);
     changedWhileSaving_ = payload.value("changedSinceSnapshot").toBool();
@@ -2181,9 +1759,7 @@ QString B2Window::saveProject(const QJsonObject &payload, const QString &suggest
             workspaceSnapshot_ = payload;
         return {};
     }
-    if (generation != workspaceGeneration_)
-        throw std::runtime_error(tr("工作台已切换，请重新保存。").toStdString());
-
+    requireManualSaveTarget(dest, generation);
     saveBytes(dest, bytes);
     workspaceSnapshot_ = {};
     if (!changedWhileSaving_)
@@ -2208,36 +1784,13 @@ void B2Window::handleSaveProjectDialog(const QJsonValue &rpcId, const QJsonObjec
 void B2Window::handleCopyFeedbackBundle(const QJsonValue &rpcId, const QJsonObject &params) {
     try {
         const QJsonObject payload = params.value("payload").toObject();
-        FeedbackExportOptions options;
-        options.mode = ImageExportMode::File;
-        options.includeRecognizedText = false;
-        options.includeWindowTitle = settings_.includeWindowTitle;
-        const auto result = buildBundleFromPayload(payload, options);
+        const auto result = buildBundleFromPayload(payload, manualExportOptions(ImageExportMode::File));
         const auto &bundle = result.bundle;
-
-        const QString cacheRoot =
-            settings_.feedbackDir.isEmpty()
-                ? QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation)).filePath("feedback")
-                : settings_.feedbackDir;
-        QDir().mkpath(cacheRoot);
-        const QString folderName = "edithere-b2-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") +
-                                   "-" + uniqueId();
-        const QDir parent(cacheRoot);
-        if (!parent.mkdir(folderName)) {
-            throw std::runtime_error("Unable to create temporary feedback bundle directory.");
-        }
-        const QDir bundleDir(parent.filePath(folderName));
-        const QString jsonPath = bundleDir.filePath("feedback.json");
-        writeNewFeedbackBundle(jsonPath, bundle);
-
-        QList<QUrl> urls{QUrl::fromLocalFile(jsonPath)};
-        for (auto it = bundle.files.cbegin(); it != bundle.files.cend(); ++it) {
-            urls.append(QUrl::fromLocalFile(bundleDir.filePath(it.key())));
-        }
+        const auto urls = writeClipboardFeedback(bundle, settings_.feedbackDir, ClipboardNaming::Fixed);
         auto *mime = new QMimeData();
         mime->setUrls(urls);
         QGuiApplication::clipboard()->setMimeData(mime);
-        sendRpcResult(rpcId, true, QJsonObject{{"copied", true}, {"files", int(urls.size())}, {"annotations", result.annotations}});
+        sendRpcResult(rpcId, true, QJsonObject{{"copied", true}, {"files", int(urls.size())}, {"annotations", result.bundle.annotationCount}});
     } catch (const std::exception &e) {
         sendRpcFailure(rpcId, e);
     }
@@ -2253,7 +1806,8 @@ void B2Window::handleAgentComplete(const QJsonValue &rpcId, const QJsonObject &p
     const QJsonObject payload = params.value("payload").toObject();
 
     try {
-        const auto [bundle, totalAnnotations, schemaVersion] = buildBundleFromPayload(payload, agentExportOptions_);
+        const auto [bundle, schemaVersion] = buildBundleFromPayload(payload, agentExportOptions_);
+        const int totalAnnotations = bundle.annotationCount;
 
         const QString completedOutput = agentOutput_;
         writeNewFeedbackBundle(completedOutput, bundle);
@@ -2346,17 +1900,16 @@ void B2Window::handleAiTestConnection(const QJsonValue &rpcId, const QJsonObject
         sendRpcResult(rpcId, false, {}, tr("请先填写或保存有效的 API Key。"));
         return;
     }
-    if (aiClient_->isRunning()) {
+    if (pendingAi_ || aiClient_->isRunning()) {
         sendRpcResult(rpcId, false, {}, tr("当前已有 AI 请求正在运行，请等待完成或先取消。"));
         return;
     }
-    pendingAiAnalyzeId_ = QJsonValue();
-    pendingAiTestId_ = rpcId;
+    pendingAi_ = AiRequest{rpcId, AiRequest::ConnectionTest, {}};
     aiClient_->testConnection(conn, key);
 }
 
 void B2Window::handleAiAnalyze(const QJsonValue &rpcId, const QJsonObject &params) {
-    if (pages_.isEmpty()) {
+    if (workspace_.pages.isEmpty()) {
         sendRpcResult(rpcId, false, {}, tr("当前为示例模式，请先「屏幕截图」或导入本地图片后再执行真实 AI 解析。"));
         return;
     }
@@ -2377,141 +1930,133 @@ void B2Window::handleAiAnalyze(const QJsonValue &rpcId, const QJsonObject &param
         sendRpcResult(rpcId, false, {}, tr("尚未配置「%1」的 API Key，请前往 设置 → 实验室 填写并保存。").arg(providerId));
         return;
     }
-    if (aiClient_->isRunning()) {
+    if (pendingAi_ || aiClient_->isRunning()) {
         sendRpcResult(rpcId, false, {}, tr("已有 AI 解析请求正在运行，请先等待或取消。"));
         return;
     }
 
     try {
         const QJsonObject payload = params.value("payload").toObject();
-        FeedbackExportOptions options;
-        options.mode = ImageExportMode::None;
-        options.includeRecognizedText = false;
-        options.includeWindowTitle = settings_.includeWindowTitle;
+        requireCurrentSnapshot(payload);
+        const auto options = applyExportPreferences(manualExportOptions(ImageExportMode::None), settings_);
 
-        AiFeedbackInput input;
-        if (hasImageSet() || hasGroupNotes(payload)) {
-            const ImageSet set = buildImageSetFromPayload(payload, true);
-            input = aiFeedbackSnapshot(set, options);
-        } else {
-            const Document doc = singlePageFromPayload(payload);
-            requireConfirmedNoteParents(doc);
-            input = aiFeedbackSnapshot(doc, options);
-        }
+        const auto snapshot = workspace_.snapshot(payload, SnapshotPurpose::Feedback);
+        const auto input = std::visit([&options](const auto &project) {
+            return aiFeedbackSnapshot(project, options);
+        }, snapshot);
 
-        lastInputTokens_ = 0;
-        lastOutputTokens_ = 0;
-        pendingAiTestId_ = QJsonValue();
-        pendingAiAnalyzeId_ = rpcId;
+        pendingAi_ = AiRequest{rpcId, AiRequest::Analysis, params.value("runId")};
         aiClient_->generate(conn, key, input, settings_.aiSystemPrompt);
     } catch (const std::exception &e) {
+        pendingAi_.reset();
         sendRpcFailure(rpcId, e);
     }
 }
 
-void B2Window::handleSaveSettings(const QJsonValue &rpcId, const QJsonObject &params) {
+void B2Window::handleSaveSettings(const QJsonValue &rpcId, const QJsonValue &patch) {
+    const auto invalid = [&](const QString &field) {
+        sendRpcResult(rpcId, false, {}, QCoreApplication::translate("h2d::Controller", "设置未能保存：") + field,
+                      "invalid_settings");
+    };
+    if (!patch.isObject()) return invalid("params");
+    const auto params = patch.toObject();
     AppSettings next = settings_;
-    if (params.contains("theme"))
-        next.theme = stringToThemeMode(params.value("theme").toString());
-    if (params.contains("language"))
-        next.language = stringToLanguageMode(params.value("language").toString(), next.language);
-    if (params.contains("ocrLanguage"))
-        next.ocrLanguage = stringToOcrLanguageMode(params.value("ocrLanguage").toString(), next.ocrLanguage);
-    if (params.contains("captureOnStartup"))
-        next.captureOnStartup = params.value("captureOnStartup").toBool();
-    if (params.contains("launchAtLogin"))
-        next.launchAtLogin = params.value("launchAtLogin").toBool();
-    if (params.contains("fitImageOnOpen"))
-        next.fitImageOnOpen = params.value("fitImageOnOpen").toBool();
-    if (params.contains("confirmBeforeDiscard"))
-        next.confirmBeforeDiscard = params.value("confirmBeforeDiscard").toBool();
-    if (params.value("aiAnalysisEnabled").isBool())
-        next.aiAnalysisEnabled = params.value("aiAnalysisEnabled").toBool();
+    for (const auto &field : booleanPreferences) {
+        const auto value = params.value(field.name);
+        if (value.isUndefined()) continue;
+        if (!value.isBool()) return invalid(field.name);
+        next.*field.member = value.toBool();
+    }
+    if (params.contains("theme")) {
+        const auto theme = params.value("theme").toString();
+        if (theme == "dark") next.theme = ThemeMode::Dark;
+        else if (theme == "light") next.theme = ThemeMode::Light;
+        else if (theme == "system") next.theme = ThemeMode::System;
+        else return invalid("theme");
+    }
+    if (params.contains("language")) {
+        const auto language = stringToLanguageMode(params.value("language").toString());
+        if (!language) return invalid("language");
+        next.language = *language;
+    }
+    if (params.contains("ocrLanguage")) {
+        const auto language = stringToLanguageMode(params.value("ocrLanguage").toString());
+        if (!language || *language == LanguageMode::TraditionalChinese) return invalid("ocrLanguage");
+        next.ocrLanguage = static_cast<OcrLanguageMode>(*language);
+    }
     if (params.contains("defaultTool"))
-        next.defaultTool = params.value("defaultTool").toInt(next.defaultTool);
+        next.defaultTool = params.value("defaultTool").toInt(-1);
     if (params.contains("traySingleClick"))
         next.traySingleClick = params.value("traySingleClick").toString();
     if (params.contains("trayDoubleClick"))
         next.trayDoubleClick = params.value("trayDoubleClick").toString();
-    if (params.contains("includeOcr")) {
-        next.regionOcrEnabled = params.value("includeOcr").toBool();
-        if (!params.contains("includeRecognizedText"))
-            next.includeRecognizedText = next.regionOcrEnabled;
-    }
-    if (params.contains("includeRecognizedText"))
-        next.includeRecognizedText = params.value("includeRecognizedText").toBool();
-    if (params.contains("includeWindowTitle"))
-        next.includeWindowTitle = params.value("includeWindowTitle").toBool();
     if (params.contains("exportMode")) {
-        const QString m = params.value("exportMode").toString();
-        next.imageExportMode = m == "embedded" ? ImageExportMode::Embedded
-                                               : (m == "none" ? ImageExportMode::None : ImageExportMode::File);
+        const auto mode = params.value("exportMode").toString();
+        if (mode == "embedded") next.imageExportMode = ImageExportMode::Embedded;
+        else if (mode == "none") next.imageExportMode = ImageExportMode::None;
+        else if (mode == "file") next.imageExportMode = ImageExportMode::File;
+        else return invalid("exportMode");
     }
-    const auto exportAction = params.value("workspaceExportAction").toString();
-    if (exportAction == "annotated" || exportAction == "original" || exportAction == "text" || exportAction == "project")
-        next.workspaceExportAction = exportAction;
-    if (params.contains("copyJsonTextWithImage"))
-        next.copyJsonTextWithImage = params.value("copyJsonTextWithImage").toBool();
-    if (params.contains("captureShadow"))
-        next.captureStyle.shadow = params.value("captureShadow").toBool();
-    if (params.contains("captureCornerRadius"))
-        next.captureStyle.cornerRadius = std::clamp(params.value("captureCornerRadius").toInt(next.captureStyle.cornerRadius), 0, 100);
-    if (params.contains("feedbackDir"))
-        next.feedbackDir = params.value("feedbackDir").toString().trimmed();
-    if (params.contains("scrollAxis"))
-        next.scrollAxis = params.value("scrollAxis").toString() == "horizontal" ? Qt::Horizontal : Qt::Vertical;
-    if (params.contains("scrollAutoCrop"))
-        next.scrollAutoCrop = params.value("scrollAutoCrop").toBool();
-    if (params.contains("scrollUltraLong"))
-        next.scrollUltraLong = params.value("scrollUltraLong").toBool();
-    if (params.contains("checkUpdatesOnStartup"))
-        next.checkUpdatesOnStartup = params.value("checkUpdatesOnStartup").toBool();
-    if (params.contains("autoSyncSkills"))
-        next.autoSyncSkills = params.value("autoSyncSkills").toBool();
-    if (params.value("showInstalledSkillsOnly").isBool())
-        next.showInstalledSkillsOnly = params.value("showInstalledSkillsOnly").toBool();
+    if (params.contains("workspaceExportAction")) {
+        const auto action = params.value("workspaceExportAction").toString();
+        if (action != "annotated" && action != "original" && action != "text" && action != "project")
+            return invalid("workspaceExportAction");
+        next.workspaceExportAction = action;
+    }
+    if (params.contains("captureShadow")) {
+        const auto value = params.value("captureShadow");
+        if (!value.isBool()) return invalid("captureShadow");
+        next.captureStyle.shadow = value.toBool();
+    }
+    if (params.contains("captureCornerRadius")) {
+        const int radius = params.value("captureCornerRadius").toInt(-1);
+        if (radius < 0 || radius > 100) return invalid("captureCornerRadius");
+        next.captureStyle.cornerRadius = radius;
+    }
+    if (params.contains("feedbackDir")) {
+        const auto value = params.value("feedbackDir");
+        if (!value.isString()) return invalid("feedbackDir");
+        next.feedbackDir = value.toString().trimmed();
+    }
+    if (params.contains("scrollAxis")) {
+        const auto axis = params.value("scrollAxis").toString();
+        if (axis == "horizontal") next.scrollAxis = Qt::Horizontal;
+        else if (axis == "vertical") next.scrollAxis = Qt::Vertical;
+        else return invalid("scrollAxis");
+    }
     if (params.contains("updateSource"))
         next.updateSource = params.value("updateSource").toString();
-
-    if (params.contains("shortcuts") && params.value("shortcuts").isObject()) {
-        const QJsonObject map = params.value("shortcuts").toObject();
-        for (const auto &def : shortcutDefinitions()) {
-            if (!map.contains(def.id))
-                continue;
-            const QString raw = map.value(def.id).toString().trimmed();
-            if (raw.isEmpty()) {
-                next.shortcuts[def.id] = QKeySequence();
-            } else {
-                const QKeySequence seq = QKeySequence::fromString(raw, QKeySequence::PortableText);
-                if (seq.isEmpty()) {
-                    sendRpcResult(rpcId, false, {}, tr("快捷键格式无效：%1").arg(raw));
-                    return;
-                }
-                next.shortcuts[def.id] = seq;
+    if (params.contains("shortcuts")) {
+        if (!params.value("shortcuts").isObject()) return invalid("shortcuts");
+        const auto map = params.value("shortcuts").toObject();
+        for (auto it = map.constBegin(); it != map.constEnd(); ++it) {
+            if (!next.shortcuts.contains(it.key()) || !it.value().isString()) return invalid("shortcuts");
+            const auto raw = it.value().toString().trimmed();
+            const auto sequence = QKeySequence::fromString(raw, QKeySequence::PortableText);
+            if (!raw.isEmpty() && sequence.isEmpty()) {
+                sendRpcResult(rpcId, false, {}, tr("快捷键格式无效：%1").arg(raw));
+                return;
             }
+            next.shortcuts[it.key()] = sequence;
         }
     }
+    commitSettings(rpcId, next);
+}
 
+void B2Window::commitSettings(const QJsonValue &rpcId, const AppSettings &next) {
+    const bool languageChanged = settings_.language != next.language;
     QString error;
     if (settingsApplyHandler_) {
-        error = settingsApplyHandler_(next);
-    } else {
         error = validateSettings(next);
-        if (error.isEmpty())
-            saveSettings(next, &error, settingsFile_);
+        if (error.isEmpty()) error = settingsApplyHandler_(next);
+    } else if (!saveSettings(next, &error, settingsFile_)) {
+        sendRpcResult(rpcId, false, {}, error);
+        return;
     }
     if (!error.isEmpty()) {
         sendRpcResult(rpcId, false, {}, error);
         return;
     }
-
-    if (settings_.updateSource != next.updateSource) {
-        updater_->cancelCheck();
-        sendRpcResult(pendingUpdateCheckId_, false, {}, tr("更新源已更改，请重新检查。"));
-        pendingUpdateCheckId_ = QJsonValue();
-        updateResult_.reset();
-    }
-    const bool languageChanged = settings_.language != next.language;
     applyPreferences(next);
     if (!settingsApplyHandler_)
         emit preferencesUpdated(settings_);
@@ -2534,6 +2079,12 @@ void B2Window::handleDiagnosticsExport(const QJsonValue &rpcId) {
     }
     if (QFileInfo(dest).suffix().isEmpty())
         dest += QStringLiteral(".txt");
+    try {
+        requireManualSaveTarget(dest, workspaceGeneration_);
+    } catch (const std::exception &e) {
+        sendRpcFailure(rpcId, e);
+        return;
+    }
     const QString error = diagnostics::exportReport(dest);
     if (!error.isEmpty()) {
         diagnostics::write(diagnostics::Level::Error, "diagnostics.export", error);

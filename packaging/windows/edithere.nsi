@@ -43,6 +43,15 @@ InstallDir "$LOCALAPPDATA\Programs\EditHere"
 InstallDirRegKey HKCU "${INSTALLER_REGISTRY}" "InstallDir"
 RequestExecutionLevel user
 SetCompressor /SOLID zlib
+; This message is displayed before .onInit, before NSIS can load a language table.
+; Customize only the compiler's temporary header, before checksums and signing.
+!tempfile EDITHERE_HEADER
+!ifdef NSIS_WIN32_MAKENSIS
+    !define EDITHERE_PYTHON "python"
+!else
+    !define EDITHERE_PYTHON "python3"
+!endif
+!packhdr "${EDITHERE_HEADER}" '"${EDITHERE_PYTHON}" -I -B "${PROJECT_ROOT}/packaging/windows/installer_messages.py" "${EDITHERE_HEADER}"'
 BrandingText "EditHere"
 VIProductVersion "${APP_VERSION}.0"
 VIAddVersionKey /LANG=2052 "ProductName" "EditHere"
@@ -295,23 +304,23 @@ Section "EditHere 程序和 Agent skill（必需）" Core
     ${GetParent} "$INSTDIR" $ParentDirectory
     ${If} $ParentDirectory == ""
     ${OrIf} $ParentDirectory == $INSTDIR
-        StrCpy $FailureStep "安装目录无效。"
+        StrCpy $FailureStep "安装目录无效。请选择当前账户可写的本地文件夹，例如默认安装目录。"
         Goto stage_failed
     ${EndIf}
-    StrCpy $FailureStep "无法创建暂存目录。请检查磁盘空间和目录写入权限。"
+    StrCpy $FailureStep "无法在安装目录旁创建临时文件。请确认当前账户可写入该目录上一级文件夹，并检查磁盘剩余空间。"
     ClearErrors
     CreateDirectory "$ParentDirectory"
     GetTempFileName $StageDirectory "$ParentDirectory"
     Delete "$StageDirectory"
     CreateDirectory "$StageDirectory"
     IfErrors stage_failed
-    StrCpy $FailureStep "解压程序文件失败。请检查磁盘空间、目录权限及杀毒软件拦截。"
+    StrCpy $FailureStep "无法解压程序文件。请确认磁盘空间充足，从系统托盘退出 EditHere，再从“下载”文件夹双击安装包。"
     SetOutPath "$StageDirectory"
     SetOverwrite on
     File /r "${PACKAGE_DIR}\*"
     IfErrors stage_failed
     ${If} $PortableMode != 1
-        StrCpy $FailureStep "无法生成卸载程序。请检查磁盘空间和目录写入权限。"
+        StrCpy $FailureStep "无法生成卸载程序。请确认目标磁盘空间充足，且当前账户能在安装目录中创建文件。"
         WriteUninstaller "$StageDirectory\Uninstall.exe"
         IfErrors stage_failed
     ${EndIf}
@@ -321,9 +330,9 @@ Section "EditHere 程序和 Agent skill（必需）" Core
     stage_failed:
         SetOutPath "$PLUGINSDIR"
         Call ReportEarlyFailure
-        StrCpy $FailureSummary "安装准备未完成，目标目录中的现有文件未被修改。$\r$\n$FailureStep"
+        StrCpy $FailureSummary "安装准备未完成，目标目录中的现有文件未被修改。$\r$\n$FailureStep$\r$\n目标目录：$INSTDIR"
         ${If} $StageDirectory != ""
-            StrCpy $FailureSummary "$FailureSummary$\r$\n目标目录：$INSTDIR$\r$\n暂存目录：$StageDirectory"
+            StrCpy $FailureSummary "$FailureSummary$\r$\n暂存目录：$StageDirectory"
         ${EndIf}
         MessageBox MB_ICONSTOP "$FailureSummary" /SD IDOK
         SetErrorLevel 1
@@ -396,7 +405,7 @@ Function .onInit
     StrCpy $WorkerStarted 0
     StrCpy $RecoveryLaunchAttempted 0
     StrCpy $HandoffId ""
-    StrCpy $FailureStep "安装器准备失败，请重新运行安装包。"
+    StrCpy $FailureStep "安装器准备失败。请将安装包复制到“下载”文件夹，使用原安装账户双击运行。"
     ${GetOptions} $Parameters "/HANDOFF=" $HandoffId
     Call PrepareMaintenanceWorker
     ${IfNot} ${RunningX64}

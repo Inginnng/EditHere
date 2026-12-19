@@ -22,12 +22,9 @@
 #include <algorithm>
 #include <cmath>
 #include <exception>
+#include <utility>
 namespace h2d {
 namespace {
-QVector<QPointF> controlPoints(QRectF r) {
-    return {r.topLeft(),     {r.center().x(), r.top()},    r.topRight(),   {r.right(), r.center().y()},
-            r.bottomRight(), {r.center().x(), r.bottom()}, r.bottomLeft(), {r.left(), r.center().y()}};
-}
 bool inside(QRectF r, QPointF p) {
     return p.x() >= r.left() && p.x() < r.right() && p.y() >= r.top() && p.y() < r.bottom();
 }
@@ -63,7 +60,8 @@ void LayoutCanvas::setState(LayoutState state) {
     clearSelection();
     setZoom(zoom_);
 }
-void LayoutCanvas::setAnnotations(QVector<Note> notes) {
+void LayoutCanvas::setAnnotations(QVector<Note> notes, QVector<EmbeddedImage> layers) {
+    embeddedImages_ = std::move(layers);
     annotations_ = std::move(notes);
     annotationState_ = state_;
     rebuildMovements();
@@ -141,7 +139,7 @@ void LayoutCanvas::cancelInteraction() {
     clearSelection();
 }
 void LayoutCanvas::setZoom(double value) {
-    zoom_ = std::clamp(value, .03, 10.0);
+    zoom_ = boundedCanvasZoom(value, state_.canvas);
     setFixedSize(std::max(1, qRound(state_.canvas.width() * zoom_)),
                  std::max(1, qRound(state_.canvas.height() * zoom_)));
     update();
@@ -260,6 +258,7 @@ void LayoutCanvas::paintEvent(QPaintEvent *event) {
     p.save();
     p.scale(zoom_, zoom_);
     paintLayout(p, original_, state_);
+    for (const auto &layer : std::as_const(embeddedImages_)) paintEmbeddedImage(p, layer);
     p.restore();
     p.setRenderHint(QPainter::Antialiasing);
     auto screenRect = [&](QRectF r) {
@@ -435,6 +434,15 @@ void LayoutCanvas::mousePressEvent(QMouseEvent *event) {
         drawing_ = true;
     }
 }
+void LayoutCanvas::updateDragPreview(QPointF end) {
+    end_ = end;
+    state_ = before_;
+    if (end_ == press_) return;
+    const auto destination = handle_ < 0
+        ? constrainLayoutRect(initial_.translated(end_ - press_), state_.canvas)
+        : resizeLayoutRect(initial_, end_ - press_, handle_, state_.canvas);
+    applySelectionTransform(before_, initial_, destination);
+}
 void LayoutCanvas::mouseMoveEvent(QMouseEvent *event) {
     if (middlePanning_ || suppressMouse_) {
         if (!middlePanning_ || event->buttons() != Qt::MiddleButton)
@@ -450,15 +458,14 @@ void LayoutCanvas::mouseMoveEvent(QMouseEvent *event) {
         event->accept();
         return;
     }
-    end_ = pixel(event->position());
+    const auto position = pixel(event->position());
     if (dragging_) {
-        state_ = before_;
-        auto destination = handle_ < 0
-                               ? constrainLayoutRect(initial_.translated(end_ - press_), state_.canvas)
-                               : resizeLayoutRect(initial_, end_ - press_, handle_, state_.canvas);
-        applySelectionTransform(before_, initial_, destination);
+        updateDragPreview(position);
         emit selectionChanged();
-    } else if (!drawing_ && !drawingMode_) {
+    } else if (drawing_) {
+        end_ = position;
+    } else if (!drawingMode_) {
+        end_ = position;
         updateAnnotationHover(event->position());
         updateHover(end_);
         int handle = -1;
@@ -508,6 +515,12 @@ void LayoutCanvas::mouseReleaseEvent(QMouseEvent *event) {
     if (event->button() != Qt::LeftButton)
         return;
     if (dragging_) {
+        const auto released = pixel(event->position());
+        if (released != end_) {
+            updateDragPreview(released);
+            // Returning to the press position cancels the preview without a commit.
+            if (state_ == before_) emit selectionChanged();
+        }
         dragging_ = false;
         commit(before_);
     } else if (drawing_) {

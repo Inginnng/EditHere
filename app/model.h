@@ -13,6 +13,7 @@ class QMimeData;
 #include <QLineF>
 #include <QRect>
 #include <QString>
+#include <QTransform>
 #include <QVector>
 #include <optional>
 
@@ -22,6 +23,7 @@ namespace h2d {
 constexpr qint64 MaxPixels = 32000000;
 constexpr int MaxImageSide = 32767;
 constexpr int MaxNotes = 1000;
+constexpr int MaxEmbeddedImages = 32;
 constexpr qint64 MaxImageFileBytes = 48LL * 1024 * 1024;
 constexpr qint64 MaxProjectFileBytes = 96LL * 1024 * 1024;
 inline constexpr auto FeedbackSchemaVersion = "feedback-minimal-4";
@@ -33,10 +35,10 @@ QRect jsonRect(const QJsonObject &json);
 bool containsPixel(const QRect &rect, QPoint point);
 QRect dragRect(QPoint a, QPoint b, QSize bounds);
 QRect moveRect(QRect rect, QPoint delta, QSize bounds, int handle = -1);
-QVector<QPoint> handles(const QRect &rect);
 struct Candidate {
     QRect bounds;
     QJsonObject target;
+    int sampleSpan = 1; // Original pixels per detector sample. Runtime only.
 };
 QJsonObject manualTarget();
 // No link means standalone. A link always has both an owning movement and its
@@ -98,10 +100,14 @@ struct Document {
     QHash<QString, QString> feedbackObjectIds;
     bool dirty = false;
     bool favorite = false;
+    bool blocksDetected = false; // Runtime only. Capture candidates may predate visual detection.
 };
 QJsonArray embeddedImagesForProject(const Document &doc);
 QVector<EmbeddedImage> readEmbeddedImages(const QJsonValue &value, QSize canvas);
 void synchronizeEmbeddedImageNotes(Document &doc);
+QTransform embeddedImageTransform(const EmbeddedImage &layer);
+QRect embeddedAnnotationRect(const EmbeddedImage &layer, const QRect &canvas);
+void paintEmbeddedImage(QPainter &painter, const EmbeddedImage &layer);
 QImage renderDocumentResult(const Document &doc);
 QByteArray encodePng(const QImage &image);
 // Opaque images, such as decoded video frames, trade a little size for speed.
@@ -125,7 +131,6 @@ void retainImageFailure(std::exception_ptr &failure, std::exception_ptr candidat
 Document fromImage(const QImage &image, const QString &source, const QString &title, bool opaque = false);
 Document loadDocument(const QString &path);
 Document loadDocumentObject(QJsonObject root, const QString &path);
-bool hasPageFeedback(const Document &doc, bool includeRecognizedText);
 QJsonObject exportFeedback(const Document &doc, const FeedbackExportOptions &options = {});
 // The legacy compress argument is ignored; originals always remain lossless.
 QJsonObject exportFeedback(const Document &doc, bool embed, bool compress = false, bool includeRecognizedText = true);
@@ -150,7 +155,12 @@ QByteArray serializeFeedback(const Document &doc, bool embed, bool compress = fa
 FeedbackBundle buildFeedbackBundle(const Document &doc, const FeedbackExportOptions &options = {});
 QJsonObject appendFeedbackPage(const Document &doc, const FeedbackExportOptions &options, FeedbackBundle &output);
 int movementAnnotationIndex(const Note &note, const LayoutState &layout);
-QVector<MovementMarker> movementMarkers(const LayoutState &layout, const QVector<Note> &notes);
+// When requested, each note maps to its visible marker index or -1.
+QVector<MovementMarker> movementMarkers(const LayoutState &layout, const QVector<Note> &notes,
+                                        QVector<int> *noteToMarker = nullptr);
+// Each comment counts separately, even on a shared trajectory. A movement
+// without comments counts once if it survives feedback pixel rounding.
+int documentAnnotationCount(const Document &document);
 QLineF movementMarkerLine(const MovementMarker &marker);
 QPointF movementMarkerAnchor(const MovementMarker &marker, double zoom, QSizeF viewport);
 std::optional<QRectF> movementAnnotationDestination(const Note &note, const LayoutState &layout);

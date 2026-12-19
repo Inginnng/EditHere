@@ -89,6 +89,7 @@ class Controller final : public QObject {
     void pinClipboard();
     void togglePins();
     void scheduleStartupUpdate();
+    void cancelStartupUpdate();
     void startupUpdateFinished(const UpdateChecker::Result &result);
     void presentStartupUpdate();
     void readInstallationReceipt(int retries = 0);

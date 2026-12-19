@@ -257,6 +257,14 @@ class InstallerUIFlowTests(unittest.TestCase):
         self.assertEqual(receipt["status"], "committed")
         return receipt
 
+    def test_bootstrap_temp_error_provides_recovery_before_script_loads(self):
+        # The NSIS header, not the compressed script, reports this startup error.
+        with self.installer.open("rb") as stream:
+            header = stream.read(256 * 1024)
+        self.assertNotIn("Error writing temporary file.".encode("utf-16-le"), header)
+        for advice in ("复制到“下载”文件夹", "无需管理员权限", "%TEMP%", "磁盘空间"):
+            self.assertIn(advice.encode("utf-16-le"), header, advice)
+
     def test_first_install_shows_location_options_then_real_progress_and_finish(self):
         target = self.work / "first" / "中文 & spaces"
         self.desktop.launch(self.installer, ["/D=" + str(target)])

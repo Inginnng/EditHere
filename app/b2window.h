@@ -4,7 +4,7 @@
 #include "aicredentials.h"
 #include "aifeedback.h"
 #include "b2assetserver.h"
-#include "imageset.h"
+#include "b2workspace.h"
 #include "ocr.h"
 #include "settings.h"
 #include "updatechecker.h"
@@ -13,23 +13,14 @@
 #include <QJsonObject>
 #include <QMainWindow>
 #include <QMap>
-#include <QSet>
 #include <QStringList>
 #include <QVector>
 #include <functional>
+#include <optional>
 
 namespace h2d {
 
 class WebView2Host;
-
-struct B2Page {
-    QString id;
-    QString name;
-    QString routeHint;
-    Document document;
-    QString mediaUrl;
-    bool blocksDetected = false;
-};
 
 // Native desktop shell window hosting the unified React/Radix B2 workbench
 // inside Microsoft Edge WebView2 (Windows), backed directly by EditHere's C++20
@@ -62,10 +53,10 @@ class B2Window final : public QMainWindow {
     void trackWorkspaceChanges();
     void triggerOpenDialog();
 
-    bool hasDocument() const { return !pages_.isEmpty(); }
-    bool hasImageSet() const { return isImageSetProject_ || pages_.size() > 1; }
+    bool hasDocument() const { return !workspace_.pages.isEmpty(); }
+    bool hasImageSet() const { return workspace_.hasImageSet(); }
     bool hasUnsavedChanges() const { return dirty_; }
-    bool startsNewWorkspaceOnCapture() const { return isImageSetProject_; }
+    bool startsNewWorkspaceOnCapture() const { return workspace_.imageSetProject; }
     bool isAgentSessionActive() const { return agentSession_; }
 
   signals:
@@ -90,6 +81,9 @@ class B2Window final : public QMainWindow {
   private:
     friend class StartupFlowTestAccess;
     void handleWebMessage(const QJsonObject &message);
+    void dispatchRpc(const QJsonValue &id, const QString &method, const QJsonValue &arguments);
+    void handlePageCommand(const QJsonValue &id, const QString &method, const QJsonObject &params);
+    QJsonObject pasteImages(bool embed);
     void handleDropFilePaths(const QJsonObject &message, const QStringList &paths);
     void sendRpcResult(const QJsonValue &id, bool ok, const QJsonValue &data = {},
                        const QString &error = {}, const QString &errorCode = {}, const QJsonObject &errorDetails = {});
@@ -102,7 +96,8 @@ class B2Window final : public QMainWindow {
     void pushWorkspaceState();
     void pushAgentSessionState(const QString &reason = {});
     void resetWorkspace();
-    void appendPages(QVector<B2Page> additions, bool fromFileDialog = false);
+    ImageSetSize imageSetSize() const;
+    void appendPages(QVector<B2Page> additions, bool fromFileDialog = false, bool replaceExisting = false);
     QString uniquePageName(const QString &baseName) const;
     void markWorkspaceDirty();
     QJsonObject requestWorkspaceSnapshot();
@@ -115,9 +110,6 @@ class B2Window final : public QMainWindow {
     QJsonObject buildPreferencesJson() const;
     QJsonObject buildAiStateJson() const;
     QJsonObject buildSkillsStateJson() const;
-    QJsonArray buildPagesJson() const;
-    QJsonArray blocksForPage(const B2Page &page) const;
-    QJsonArray blocksForPage(const B2Page &page, const QVector<MovementMarker> &markers) const;
     void syncDwmTitleBar(bool dark);
     void toggleFullscreen();
     bool maximizedBeforeFullscreen_ = false;
@@ -126,18 +118,14 @@ class B2Window final : public QMainWindow {
     void preloadAiCredentials();
     void saveAiCredentials(const QJsonValue &rpcId, QMap<QString, QString> changes);
     void runStartupSkillCheckIfNeeded();
-    void resetBlockDetectionQueue();
-    void enqueueBlockDetection(const QStringList &pageIds, bool prioritizeActive = false);
-    void pumpBlockDetectionQueue();
+    void detectNextPage();
 
-    Document buildDocumentFromJsPage(const B2Page &basePage, const QJsonObject &jsPage) const;
-    ImageSet buildImageSetFromPayload(const QJsonObject &payload, bool confirmParents = false) const;
-    Document singlePageFromPayload(const QJsonObject &payload) const;
     struct WorkspaceFeedback {
         FeedbackBundle bundle;
-        int annotations;
         QString schema;
     };
+    void requireCurrentSnapshot(const QJsonObject &payload) const;
+    void requireManualSaveTarget(const QString &dest, int generation) const;
     WorkspaceFeedback buildBundleFromPayload(const QJsonObject &payload, const FeedbackExportOptions &options) const;
     bool openVideoByPath(const QString &path);
     void handleOpenFilesDialog(const QJsonValue &rpcId);
@@ -148,7 +136,8 @@ class B2Window final : public QMainWindow {
     QString saveProject(const QJsonObject &payload, const QString &suggested);
     void handleSaveProjectDialog(const QJsonValue &rpcId, const QJsonObject &params);
     void handleCopyFeedbackBundle(const QJsonValue &rpcId, const QJsonObject &params);
-    void handleSaveSettings(const QJsonValue &rpcId, const QJsonObject &params);
+    void handleSaveSettings(const QJsonValue &rpcId, const QJsonValue &patch);
+    void commitSettings(const QJsonValue &rpcId, const AppSettings &next);
     void handleDiagnosticsExport(const QJsonValue &rpcId);
     void handleDiagnosticsOpenFolder(const QJsonValue &rpcId);
     void handleUpdatesCheck(const QJsonValue &rpcId);
@@ -169,24 +158,26 @@ class B2Window final : public QMainWindow {
     AppSettings settings_;
     QString settingsFile_;
     QMap<QString, QString> apiKeys_;
-    QJsonValue pendingAiTestId_;
-    QJsonValue pendingAiAnalyzeId_;
+    // AiFeedbackClient runs one operation at a time, including all its batches.
+    struct AiRequest {
+        enum Kind { ConnectionTest, Analysis };
+        QJsonValue id;
+        Kind kind;
+        QJsonValue runId;
+        qint64 inputTokens = 0;
+        qint64 outputTokens = 0;
+    };
+    std::optional<AiRequest> pendingAi_;
     QJsonValue pendingUpdateCheckId_;
     std::optional<UpdateChecker::Result> updateResult_;
     QString pendingView_;
     QString snapshotRequest_;
     QJsonObject workspaceSnapshot_;
-    qint64 lastInputTokens_ = 0;
-    qint64 lastOutputTokens_ = 0;
 
-    QVector<B2Page> pages_;
-    QString activePageId_;
-    QString setTitle_;
-    QString pageContext_;
-    QJsonArray groupNotes_;
-    bool isImageSetProject_ = false;
+    B2Workspace workspace_;
 
     bool agentSession_ = false;
+    int agentGeneration_ = 0;
     QString agentOutput_;
     QString agentDiagnosticSession_;
     FeedbackExportOptions agentExportOptions_;
@@ -200,9 +191,6 @@ class B2Window final : public QMainWindow {
     bool hasDarkOverride_ = false;
     bool startupSkillSyncChecked_ = false;
 
-    quint64 detectGeneration_ = 0;
-    QStringList detectQueue_;
-    QSet<QString> detectPending_;
     bool detectRunning_ = false;
 };
 

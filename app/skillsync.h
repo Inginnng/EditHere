@@ -52,6 +52,8 @@ struct SkillSyncActionResult {
 int compareSkillSemver(const QString &a, const QString &b);
 SkillVersionInfo bundledSkillVersionInfo(const QString &skillSourceDir = {});
 QString resolveBundledSkillDir(const QString &appDir = {});
+QString resolveBundledMcpPath(const QString &appDir = {});
+QString unifiedMcpSnippet(const QString &mcpPath);
 
 SkillSyncSnapshot inspectHostSkills(const QString &homeDir = {},
                                     const QString &codexHome = {},

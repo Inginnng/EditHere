@@ -66,6 +66,8 @@ export interface AnnotationItem {
   point?: PixelPoint;
   blockId?: string;
   embeddedImageId?: string;
+  // A native movement card can retain OCR after the offset rounds to zero.
+  movementCard?: boolean;
   movement?: {
     source: PixelRect;
     rect: PixelRect;
@@ -197,6 +199,7 @@ export interface DiagnosticsInfo {
 }
 
 export interface UpdateCheckResult {
+  updateSource?: UpdateSourceId;
   status: 'available' | 'upToDate' | 'failed';
   tagName?: string;
   currentVersion?: string;

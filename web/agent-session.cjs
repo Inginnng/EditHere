@@ -150,7 +150,7 @@ function allowedKeys(value, keys, name) {
 function validateDraft(value, session) {
   if (session.kind === 'set') {
     boundedJSON(value, MAX_BODY, 'Draft');
-    allowedKeys(value, ['schemaVersion','tool','savedAt','kind','name','width','height','pages','groupNotes'], 'set draft');
+    allowedKeys(value, ['schemaVersion','tool','savedAt','kind','name','width','height','activeId','pages','groupNotes'], 'set draft');
     if (value.kind !== 'set' || value.name !== session.name || !Array.isArray(value.pages) || value.pages.length !== session.pages.length || !Array.isArray(value.groupNotes) || value.groupNotes.length > 1000) fail('Invalid set draft.');
     const ids = new Set();
     const pages = value.pages.map(page => {
@@ -162,6 +162,7 @@ function validateDraft(value, session) {
       const draft = validateDraft({schemaVersion:value.schemaVersion,tool:value.tool,savedAt:value.savedAt,kind:'image',name:original.name,width,height,document}, {...session,kind:'image',name:original.name,image:original.image});
       return {...draft.document, name,width,height};
     });
+    if (Object.hasOwn(value,'activeId') && !ids.has(value.activeId)) fail('Invalid active set page.');
     const groupNotes = value.groupNotes.map(note => {
       if (!note || typeof note.id !== 'string' || !note.id || typeof note.text !== 'string' || !note.text.trim() || note.text.length > 10000) fail('Invalid group note.');
       return {id:note.id,text:note.text};

@@ -138,6 +138,30 @@ class VideoProjectTests : public QObject {
             for (auto it = bundle.files.cbegin(); it != bundle.files.cend(); ++it) saveBytes(QDir(folder).filePath(it.key()), it.value());
         }
     }
+    void frameSidecarsCannotAliasAnotherFrameOrItsPreview() {
+        auto project = sampleProject();
+        FeedbackExportOptions options;
+        options.preview = true;
+        for (const auto &other : {QString("a.annotated"), QString("A"), QString(245, 'x')}) {
+            project.frames[0].document.id = "a";
+            project.frames[1].document.id = other;
+            const auto bundle = buildVideoFeedbackBundle(project, options);
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            QSet<QString> names;
+            for (auto it = bundle.files.cbegin(); it != bundle.files.cend(); ++it) {
+                names.insert(it.key().toCaseFolded());
+                saveBytes(dir.filePath(it.key()), it.value());
+            }
+            QCOMPARE(names.size(), 4);
+            const auto path = dir.filePath("feedback.json");
+            saveBytes(path, bundle.json);
+            const auto restored = loadVideoProject(path);
+            QCOMPARE(restored.frames.size(), 2);
+            QCOMPARE(restored.frames[0].document.id, other);
+            QCOMPARE(restored.frames[1].document.id, QString("a"));
+        }
+    }
     void cliDefaultFileBundleIsCompleteAndNeverOverwritesExistingAttachments() {
         const auto project = sampleProject();
         QTemporaryDir directory;
@@ -315,6 +339,52 @@ class VideoProjectTests : public QObject {
         QCOMPARE(last["objects"].toArray()[0].toObject()["annotations"].toArray().size(), 0);
     }
 
+    void countsEachCommentAndUnannotatedMovementOnce() {
+        auto project = sampleProject();
+        auto document = frameDocument({});
+        const QRectF source(10, 10, 40, 20), target(100, 60, 40, 20);
+        document.layout = importLayoutSequences({{source, {target}},
+            {QRectF(10, 100, 30, 20), {QRectF(150, 100, 30, 20)}}}, document.image.size());
+        for (const auto *comment : {"Move title", "Align to grid"}) {
+            Note note;
+            note.isPoint = false;
+            note.rect = target.toAlignedRect();
+            note.movementSource = source;
+            note.comment = comment;
+            document.notes.append(note);
+        }
+        QCOMPARE(documentAnnotationCount(document), 3);
+        project.frames.append({18000000, document});
+        QCOMPARE(videoAnnotationCount(project), 5);
+    }
+
+    void emptyMovementCardsCountOnlyWhenTheirFeedbackSurvives() {
+        auto document = frameDocument({});
+        const QRectF source(10, 10, 200, 100), jitter(10.2, 10.2, 200.6, 99.7);
+        document.layout = importLayoutSequences({{source, {jitter}}}, document.image.size());
+        Note card;
+        card.isPoint = false;
+        card.movementSource = source;
+        card.rect = jitter.toAlignedRect();
+        document.notes = {card};
+        QCOMPARE(documentAnnotationCount(document), 0);
+        QVERIFY(exportFeedback(document)["objects"].toArray().isEmpty());
+        document.notes.first().recognizedText = {{"text", "Title"}, {"engine", "test"}};
+        QCOMPARE(documentAnnotationCount(document), 1);
+        QCOMPARE(exportFeedback(document)["objects"].toArray().size(), 1);
+        const auto target = source.translated(60, 0);
+        document.layout = importLayoutSequences({{source, {target}}}, document.image.size());
+        document.notes.first().rect = target.toRect();
+        card.id = uniqueId();
+        card.rect = target.toRect();
+        document.notes.append(card);
+        QCOMPARE(documentAnnotationCount(document), 1);
+        document.notes.last().comment = "Keep this";
+        QCOMPARE(documentAnnotationCount(document), 1);
+        document.notes.first().comment = "And this";
+        QCOMPARE(documentAnnotationCount(document), 2);
+    }
+
     void feedbackOmitsFramesContainingOnlyResizeJitter() {
         auto project = sampleProject();
         project.frames.clear();
@@ -322,6 +392,7 @@ class VideoProjectTests : public QObject {
         document.layout = importLayoutSequences({{QRectF(10, 10, 200, 100), {QRectF(10.2, 10.2, 200.6, 99.7)}}}, document.image.size());
         project.frames.append({100000, document});
         QCOMPARE(projectRoot(project)["frames"].toArray().size(), 1); // Editable storage remains lossless.
+        QCOMPARE(videoAnnotationCount(project), 0);
         FeedbackExportOptions options;
         options.preview = true;
         const auto bundle = buildVideoFeedbackBundle(project, options);

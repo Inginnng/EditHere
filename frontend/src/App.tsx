@@ -16,7 +16,6 @@ import {
   isDesktopWebView,
   postMessageWithAdditionalObjects,
   subscribeDesktopEvents,
-  DesktopRpcError,
 } from './bridge/desktopBridge';
 import {
   buildFeedbackPayload,
@@ -48,13 +47,15 @@ import type {
   ViewId,
 } from './bridge/types';
 import { attachRedactedPagesToPayload } from './utils/canvasCompose';
+import { appendDetectedBlocks } from './utils/workspaceGeometry';
 import {
   buildDraftExportSnapshot, collectPreviewIssues, parseValidationIssuesFromError,
   resolveValidationTarget, validationMessage, validationSnapshotMatches,
   type ValidationErrorHandler, type ValidationIssue, type ValidationTarget,
 } from './utils/annotationValidation';
-import { detectImageRegions } from './utils/regionDetector';
-import WorkspaceView, { type CanvasHistory, type EmbeddedDropTarget } from './views/WorkspaceView';
+import WorkspaceView, { type EmbeddedDropTarget } from './views/WorkspaceView';
+import { type CanvasHistory, retainCanvasHistory } from './utils/canvasHistory';
+import { importDesktopImages, isVideoFile, isVideoPath, readPreviewImage } from './utils/imageImport';
 import embeddedImages from '../../shared/embedded-images.mjs';
 import '../../shared/embedded-images.css';
 import AnalysisView from './views/AnalysisView';
@@ -65,21 +66,6 @@ const VIEW_TITLES = {
   analysis: 'app.aiAnalysis',
   settings: 'app.settings',
 } as const;
-
-const VIDEO_EXTENSIONS = ['mp4', 'mov', 'm4v', 'webm', 'mkv', 'avi', 'wmv', 'mpg', 'mpeg', 'ogv', 'ts', 'mts', 'm2ts'];
-
-function isVideoFile(file: File): boolean {
-  if (file.type.startsWith('video/')) return true;
-  const dot = file.name.lastIndexOf('.');
-  if (dot === -1) return false;
-  return VIDEO_EXTENSIONS.includes(file.name.slice(dot + 1).toLowerCase());
-}
-
-function isVideoPath(path: string): boolean {
-  const dot = path.lastIndexOf('.');
-  if (dot === -1) return false;
-  return VIDEO_EXTENSIONS.includes(path.slice(dot + 1).toLowerCase());
-}
 
 export default function App() {
   const isDesktop = isDesktopWebView();
@@ -100,6 +86,7 @@ export default function App() {
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('general');
   const [agentSessionActive, setAgentSessionActive] = useState(() => !isDesktop);
   const activeAgentSession = useRef(agentSessionActive);
+  const agentGeneration = useRef<number | undefined>(undefined);
   const [submittingAgent, setSubmittingAgent] = useState(false);
   const agentSubmission = useRef<symbol | null>(null);
   const [toast, setToast] = useState('');
@@ -125,18 +112,19 @@ export default function App() {
   const view = requestedView === 'analysis' && !canAnalyze ? 'workspace' : requestedView;
   const [activePageId, setActivePageId] = useState(() => isDesktopWebView() ? '' : 'home');
   const workspaceGeneration = useRef(-1);
-  // View changes unmount the editor. Keep its undo history for this workspace only.
-  const history = useRef<CanvasHistory>({ undo: [], redo: [] });
-  const retainPageHistory = (remaining: GalleryPage[]) => {
-    const ids = new Set(remaining.map((page) => page.id));
-    for (const stack of [history.current.undo, history.current.redo]) {
-      for (let i = stack.length - 1; i >= 0; i--) {
-        stack[i] = stack[i].filter((page) => ids.has(page.id));
-        if (!stack[i].length) stack.splice(i, 1);
-      }
-    }
+  const renderedGeneration = workspaceGeneration.current;
+  // The host requests snapshots even while the editor is unmounted. Mark both
+  // edges of each bitmap replacement so an entire crop during encoding is seen.
+  const [pendingCropPageId, showPendingCrop] = useState<string | null>(null);
+  const bitmap = useRef({ pending: null as string | null, revision: 0 });
+  const setPendingCropPageId = (pending: string | null) => {
+    bitmap.current = { pending, revision: bitmap.current.revision + 1 };
+    showPendingCrop(pending);
   };
+  const history = useRef<CanvasHistory>({ undo: [], redo: [] });
+  const retainPageHistory = (pages: GalleryPage[]) => retainCanvasHistory(history.current, pages);
   const workspaceDirty = useRef(false);
+  const workspaceRevision = useRef(0);
   const pendingFavorites = useRef(new Map<string, { favorite: boolean; committed: boolean }>());
   const workspace = useRef(workspaceState);
   const updateWorkspace = (update: (current: typeof workspaceState) => typeof workspaceState) => {
@@ -149,6 +137,7 @@ export default function App() {
     updateWorkspace((current) => ({ ...current, groupNotes: update(current.groupNotes) }));
 
   const reportWorkspaceChange = () => {
+    workspaceRevision.current++;
     if (isDesktopWebView() && !workspaceDirty.current) {
       workspaceDirty.current = true;
       void desktopRpc('workspace.changed', { generation: workspaceGeneration.current }).catch(() => {});
@@ -157,12 +146,25 @@ export default function App() {
 
   const prepareWorkspaceSnapshot = async (media?: HTMLElement | null) => {
     const generation = workspaceGeneration.current;
+    const bitmapRevision = bitmap.current.revision;
+    const requireReady = () => {
+      if (bitmap.current.pending !== null || bitmap.current.revision !== bitmapRevision ||
+          generation !== workspaceGeneration.current)
+        throw new Error(localizeRef.current.t('workspace.thisImageIsStillLoadingTryAgain'));
+    };
+    requireReady();
+    const revision = workspaceRevision.current;
     const snapshot = workspace.current;
+    // Re-arm host notifications without clearing changes for other in-flight snapshots.
     workspaceDirty.current = false;
     const payload = await attachRedactedPagesToPayload(snapshot.pages, snapshot.groupNotes, localizeRef.current.t, media);
-    return { ...payload, generation, changedSinceSnapshot: workspaceDirty.current };
+    requireReady();
+    return { ...payload, generation, changedSinceSnapshot: revision !== workspaceRevision.current };
   };
 
+  const updateSourceRef = useRef(preferences.updateSource);
+  const pendingUpdateCheck = useRef<symbol | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<UpdateCheckResult | null>(null);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress>({ phase: 'idle' });
   const [doctor, setDoctor] = useState<DoctorSnapshot>(() => initialDoctorSnapshot(t));
@@ -229,7 +231,44 @@ export default function App() {
     }
   }, [theme, isDark, desktopConnected]);
 
+  const acceptUpdateResult = (result: UpdateCheckResult, announce: boolean) => {
+    if (result.updateSource !== undefined && result.updateSource !== updateSourceRef.current) return;
+    setUpdateStatus(result);
+    if (announce && result.message) notify(result.message);
+  };
+
+  const handleCheckUpdates = async () => {
+    if (!isDesktop) {
+      setUpdateStatus({ status: 'upToDate', message: t("settings.thePreviewIsUpToDate") });
+      return;
+    }
+    if (pendingUpdateCheck.current) return;
+    const request = pendingUpdateCheck.current = Symbol();
+    setCheckingUpdate(true);
+    try {
+      const result = await desktopRpc<UpdateCheckResult>('updates.check', {}, 35000);
+      if (pendingUpdateCheck.current === request) acceptUpdateResult(result, true);
+    } catch (err) {
+      if (pendingUpdateCheck.current === request)
+        notify(err instanceof Error ? err.message : t("settings.couldNotCheckForUpdates"));
+    } finally {
+      if (pendingUpdateCheck.current === request) {
+        pendingUpdateCheck.current = null;
+        setCheckingUpdate(false);
+      }
+    }
+  };
+
   const hydratePreferences = (p: Record<string, unknown>) => {
+    const updateSource = p.updateSource === 'auto' || p.updateSource === 'atomgit' ||
+      p.updateSource === 'github' || p.updateSource === 'gitee' ? p.updateSource : updateSourceRef.current;
+    // Invalidate before accepting a new result in the same session.state message.
+    if (updateSource !== updateSourceRef.current) {
+      updateSourceRef.current = updateSource;
+      pendingUpdateCheck.current = null;
+      setCheckingUpdate(false);
+      setUpdateStatus(null);
+    }
     if (p.theme === 'light' || p.theme === 'dark' || p.theme === 'system') {
       setTheme(p.theme);
     }
@@ -300,13 +339,7 @@ export default function App() {
         typeof p.autoSyncSkills === 'boolean' ? p.autoSyncSkills : prev.autoSyncSkills,
       showInstalledSkillsOnly:
         typeof p.showInstalledSkillsOnly === 'boolean' ? p.showInstalledSkillsOnly : prev.showInstalledSkillsOnly,
-      updateSource:
-        p.updateSource === 'auto' ||
-        p.updateSource === 'atomgit' ||
-        p.updateSource === 'github' ||
-        p.updateSource === 'gitee'
-          ? p.updateSource
-          : prev.updateSource,
+      updateSource,
       shortcuts:
         p.shortcuts && typeof p.shortcuts === 'object'
           ? (p.shortcuts as Record<string, string>)
@@ -354,12 +387,15 @@ export default function App() {
       }
     };
 
-    const applyAgentSession = (active: unknown, reason?: unknown) => {
+    const applyAgentSession = (active: unknown, generation: unknown, reason?: unknown) => {
       if (typeof active !== 'boolean') return;
+      if (typeof generation === 'number' && generation < (agentGeneration.current ?? 0)) return;
+      const replaced = typeof generation === 'number' && generation !== agentGeneration.current;
+      if (typeof generation === 'number') agentGeneration.current = generation;
       const wasActive = activeAgentSession.current;
       activeAgentSession.current = active;
       setAgentSessionActive(active);
-      if (!active) {
+      if (!active || replaced) {
         agentSubmission.current = null;
         setSubmittingAgent(false);
         const { t } = localizeRef.current;
@@ -369,7 +405,7 @@ export default function App() {
     };
 
     const applyDesktopState = (state: Record<string, unknown>) => {
-      applyAgentSession(state.agentSessionActive ?? state.agentMode);
+      applyAgentSession(state.agentSessionActive ?? state.agentMode, state.agentGeneration);
       if (state.doctor && typeof state.doctor === 'object') {
         setDoctor(state.doctor as DoctorSnapshot);
       }
@@ -385,6 +421,10 @@ export default function App() {
       if (state.preferences && typeof state.preferences === 'object') {
         hydratePreferences(state.preferences as Record<string, unknown>);
       }
+      if (state.update && typeof state.update === 'object' && 'status' in state.update) {
+        acceptUpdateResult(state.update as UpdateCheckResult, false);
+      }
+      if (typeof state.workspaceGeneration === 'number' && state.workspaceGeneration < workspaceGeneration.current) return;
       if (typeof state.hasDesktopPages === 'boolean') {
         setHasDesktopPages(state.hasDesktopPages);
       }
@@ -394,6 +434,7 @@ export default function App() {
         if (reset) {
           workspaceDirty.current = false;
           history.current = { undo: [], redo: [] };
+          setPendingCropPageId(null);
           pendingFavorites.current.clear();
           setPendingFocusTarget(null);
           setValidation(null);
@@ -405,24 +446,24 @@ export default function App() {
           return { ...page, favorite: pending?.favorite ?? favorite };
         });
         const requestedActive = typeof state.activePageId === 'string' ? state.activePageId : '';
-        setPages((current) => {
-          if (reset) return nextPages;
+        if (reset) {
+          const groupNotes = Array.isArray(state.groupNotes) ? state.groupNotes as GroupNote[] : [];
+          updateWorkspace(() => ({ pages: nextPages, groupNotes }));
+        } else {
           retainPageHistory(nextPages);
-          const previous = new Map(current.map((page) => [page.id, page]));
-          return nextPages.map((page) => {
-            const edited = previous.get(page.id);
-            return edited ? { ...page, ...edited, name: page.name, routeHint: page.routeHint, favorite: page.favorite,
-              blocksDetected: edited.blocksDetected || page.blocksDetected,
-              blocks: edited.blocksDetected || edited.blocks.length ? edited.blocks : page.blocks } : page;
+          setPages((current) => {
+            const previous = new Map(current.map((page) => [page.id, page]));
+            return nextPages.map((page) => {
+              const edited = previous.get(page.id);
+              if (!edited) return page;
+              const acceptBlocks = !edited.blocksDetected && edited.imageUrl === page.imageUrl;
+              return { ...page, ...edited, name: page.name, routeHint: page.routeHint, favorite: page.favorite,
+                blocksDetected: acceptBlocks ? page.blocksDetected : edited.blocksDetected,
+                blocks: acceptBlocks ? appendDetectedBlocks(edited.blocks, page.blocks) : edited.blocks };
+            });
           });
-        });
-        setActivePageId(requestedActive || nextPages[0]?.id || '');
-        if (reset && Array.isArray(state.groupNotes)) {
-          setGroupNotes(() => state.groupNotes as GroupNote[]);
         }
-      }
-      if (state.update && typeof state.update === 'object' && 'status' in state.update) {
-        setUpdateStatus(state.update as UpdateCheckResult);
+        setActivePageId(requestedActive || nextPages[0]?.id || '');
       }
       navigateFromDesktop(state.view);
     };
@@ -431,7 +472,7 @@ export default function App() {
       if (eventName === 'session.state') {
         applyDesktopState(data);
       } else if (eventName === 'agent.state') {
-        applyAgentSession(data.active, data.reason);
+        applyAgentSession(data.active, data.agentGeneration, data.reason);
       } else if (eventName === 'page.favoriteUpdated') {
         if (data.generation !== workspaceGeneration.current ||
             typeof data.pageId !== 'string' || typeof data.favorite !== 'boolean') return;
@@ -445,8 +486,9 @@ export default function App() {
         const nextBlocks = Array.isArray(data.blocks) ? (data.blocks as ExplodeBlock[]) : [];
         if (targetId && data.generation === workspaceGeneration.current) {
           setPages((current) => current.map((page) =>
-            page.id === targetId && !page.blocksDetected
-              ? { ...page, blocksDetected: true, blocks: page.blocks.length ? page.blocks : nextBlocks }
+            page.id === targetId && !page.blocksDetected &&
+            (typeof data.imageUrl !== 'string' || page.imageUrl === data.imageUrl)
+              ? { ...page, blocksDetected: true, blocks: appendDetectedBlocks(page.blocks, nextBlocks) }
               : page));
         }
       } else if (eventName === 'ai.state') {
@@ -477,8 +519,7 @@ export default function App() {
           .then((payload) => desktopRpc('workspace.snapshot', { request, payload }))
           .catch((error) => notify(error instanceof Error ? error.message : localizeRef.current.t("workspace.couldNotSaveTheProject")));
       } else if (eventName === 'updates.result') {
-        setUpdateStatus(data as unknown as UpdateCheckResult);
-        if (typeof data.message === 'string') notify(data.message);
+        acceptUpdateResult(data as unknown as UpdateCheckResult, true);
       } else if (eventName === 'updates.progress') {
         setUpdateProgress(data as unknown as UpdateProgress);
         if (typeof data.message === 'string') notify(data.message);
@@ -505,10 +546,9 @@ export default function App() {
   }, [applyAiState]);
 
   const previewImportSequence = useRef(0);
-  const handleImportImage = (file: File, title?: string) => {
-    const objectUrl = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
+  const handleImportImage = async (file: File, title?: string) => {
+    try {
+      const { imageUrl, width, height, blocks } = await readPreviewImage(file, t);
       const id = `import-${++previewImportSequence.current}`;
       const baseName = title ?? (file.name.replace(/\.[^.]+$/, '') || file.name);
       const names = new Set(workspace.current.pages.map((page) => page.name.toLowerCase()));
@@ -516,29 +556,16 @@ export default function App() {
       for (let number = 2; names.has(cleanName.toLowerCase()); number++) {
         cleanName = `${baseName} ${number}`;
       }
-      const naturalW = img.naturalWidth || 800;
-      const naturalH = img.naturalHeight || 480;
-      const blocks = detectImageRegions(img, naturalW, naturalH);
       const newPage: GalleryPage = {
-        id,
-        name: cleanName,
-        routeHint: file.name,
-        width: naturalW,
-        height: naturalH,
-        imageUrl: objectUrl,
-        blocks,
-        annotations: [],
+        id, name: cleanName, routeHint: file.name, width, height, imageUrl, blocks, annotations: [],
       };
       setPages((prev) => [...prev, newPage]);
       setActivePageId(id);
       setView('workspace');
-      notify(t("app.imageImported", { name: cleanName, width: naturalW, height: naturalH, count: blocks.length }));
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
-      notify(t("app.couldNotOpenTheFile"));
-    };
-    img.src = objectUrl;
+      notify(t("app.imageImported", { name: cleanName, width, height, count: blocks.length }));
+    } catch (error) {
+      notify(error instanceof Error ? error.message : t('app.couldNotOpenTheFile'));
+    }
   };
 
   const handleChangeTheme = (nextTheme: ThemeMode) => {
@@ -561,10 +588,7 @@ export default function App() {
 
   const handleSaveSettingsPatch = async (patch: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> => {
     if (!isDesktopWebView()) {
-      setPreferences((prev) => ({
-        ...prev,
-        ...(patch as Partial<GeneralPreferences>),
-      }));
+      hydratePreferences(patch);
       if ('language' in patch) notifyLanguageChange(patch);
       return { ok: true };
     }
@@ -601,7 +625,7 @@ export default function App() {
   const handleResetDefaults = async () => {
     if (!isDesktopWebView()) {
       setTheme('system');
-      setPreferences(previewDefaults);
+      hydratePreferences({ ...previewDefaults });
       const defaultLocale = resolveLocale('system', undefined, browserLocale);
       notify(createTranslator(defaultLocale)("app.allDefaultsRestored"));
       return;
@@ -683,16 +707,17 @@ export default function App() {
       return;
     }
     try {
-      await desktopRpc('capture.start', { append });
+      await desktopRpc('capture.start', { append, generation: workspaceGeneration.current });
     } catch (err) {
       notify(err instanceof Error ? err.message : t("app.couldNotStartCapture"));
     }
   };
 
   const selectPage = (pageId: string) => {
+    const generation = workspaceGeneration.current;
     setActivePageId(pageId);
     if (isDesktopWebView()) {
-      void desktopRpc('page.select', { pageId }).catch(() => {});
+      void desktopRpc('page.select', { generation, pageId }).catch(() => {});
     }
   };
 
@@ -809,11 +834,12 @@ export default function App() {
 
   const removePage = async (pageId: string): Promise<boolean> => {
     if (isDesktopWebView()) {
+      const generation = workspaceGeneration.current;
       try {
-        await desktopRpc('page.remove', { pageId });
-        return true;
+        await desktopRpc('page.remove', { generation, pageId });
+        return generation === workspaceGeneration.current;
       } catch {
-        notify(t("workspace.couldNotRemovePage"));
+        if (generation === workspaceGeneration.current) notify(t("workspace.couldNotRemovePage"));
         return false;
       }
     }
@@ -831,6 +857,7 @@ export default function App() {
   };
 
   const favoritePage = async (pageId: string, favorite: boolean) => {
+    const generation = workspaceGeneration.current;
     const page = workspace.current.pages.find((item) => item.id === pageId);
     if (!page || pendingFavorites.current.has(pageId)) return;
     const setFavorite = (value: boolean) => setPages((current) => current.map((item) =>
@@ -841,7 +868,7 @@ export default function App() {
     const pending = { favorite, committed: Boolean(page.favorite) };
     pendingFavorites.current.set(pageId, pending);
     try {
-      const result = await desktopRpc<{ favorite: boolean }>('page.favorite', { pageId, favorite });
+      const result = await desktopRpc<{ favorite: boolean }>('page.favorite', { generation, pageId, favorite });
       if (pendingFavorites.current.get(pageId) === pending) setFavorite(result.favorite);
     } catch (err) {
       if (pendingFavorites.current.get(pageId) === pending) {
@@ -853,15 +880,19 @@ export default function App() {
     }
   };
 
-  const changePage = async (pageId: string, change: { name: string } | { offset: -1 | 1 }) => {
-    if (isDesktopWebView()) {
-      try {
-        await desktopRpc('name' in change ? 'page.rename' : 'page.move', { pageId, ...change });
-      } catch (err) {
+  const updateDesktopPage = async (pageId: string, change: { name: string } | { offset: -1 | 1 } | { targetIndex: number }) => {
+    const generation = workspaceGeneration.current;
+    const method = 'name' in change ? 'page.rename' : 'offset' in change ? 'page.move' : 'page.reorder';
+    try {
+      await desktopRpc(method, { generation, pageId, ...change });
+    } catch (err) {
+      if (generation === workspaceGeneration.current)
         notify(err instanceof Error ? err.message : t("workspace.couldNotUpdateThePage"));
-      }
-      return;
     }
+  };
+
+  const changePage = async (pageId: string, change: { name: string } | { offset: -1 | 1 }) => {
+    if (isDesktopWebView()) return updateDesktopPage(pageId, change);
     updateWorkspace((state) => {
       const index = state.pages.findIndex((page) => page.id === pageId);
       if (index < 0) return state;
@@ -877,14 +908,7 @@ export default function App() {
   };
 
   const reorderPage = async (pageId: string, targetIndex: number) => {
-    if (isDesktopWebView()) {
-      try {
-        await desktopRpc('page.reorder', { pageId, targetIndex });
-      } catch (err) {
-        notify(err instanceof Error ? err.message : t("workspace.couldNotUpdateThePage"));
-      }
-      return;
-    }
+    if (isDesktopWebView()) return updateDesktopPage(pageId, { targetIndex });
     updateWorkspace((state) => {
       const index = state.pages.findIndex((page) => page.id === pageId);
       if (index < 0) return state;
@@ -900,7 +924,7 @@ export default function App() {
   const handleRequestOpenFiles = async (): Promise<boolean> => {
     if (!isDesktopWebView()) return false;
     try {
-      const result = await desktopRpc<{ cancelled?: boolean }>('file.openDialog', {}, 0);
+      const result = await desktopRpc<{ cancelled?: boolean }>('file.openDialog', { generation: workspaceGeneration.current }, 0);
       if (!result.cancelled) setView('workspace');
       return true;
     } catch (err) {
@@ -914,126 +938,28 @@ export default function App() {
     if (!await handleRequestOpenFiles()) previewFileInput.current?.click();
   };
 
-  const isImageDecodeRejection = (error: unknown) => error instanceof DesktopRpcError &&
-    (error.code === 'image_unsupported_format' || error.code === 'image_unreadable');
-
-  const importDesktopImage = async (file: File) => {
-    const sendImage = async (image: Blob, name: string) => {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(image);
-      });
-      await desktopRpc('image.import', { name, base64: dataUrl.split(',')[1] });
-    };
-
-    const maxBytes = 48 * 1024 * 1024;
-    const fileLimit = () => new DesktopRpcError(t("app.imageFileTooLarge"), 'image_file_too_large');
-    if (file.size > maxBytes) throw fileLimit();
-
-    try {
-      await sendImage(file, file.name);
-      return;
-    } catch (originalError) {
-      if (!isImageDecodeRejection(originalError)) throw originalError;
-
-      let png: Blob;
-      let url: string | undefined;
-      let image: HTMLImageElement | undefined;
-      let canvas: HTMLCanvasElement | undefined;
-      try {
-        url = URL.createObjectURL(file);
-        image = new Image();
-        image.src = url;
-        await image.decode();
-        const { naturalWidth: width, naturalHeight: height } = image;
-        if (width <= 0 || height <= 0) throw originalError;
-        if (width > 32767 || height > 32767 || width * height > 32000000)
-          throw new DesktopRpcError(t("app.imageDimensionsExceeded"), 'image_dimensions_exceeded');
-
-        canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const context = canvas.getContext('2d');
-        if (!context) throw originalError;
-        context.drawImage(image, 0, 0);
-        const target = canvas;
-        const blob = await new Promise<Blob | null>((resolve) => target.toBlob(resolve, 'image/png'));
-        if (!blob || !blob.size || blob.type !== 'image/png') throw originalError;
-        if (blob.size > maxBytes) throw fileLimit();
-        png = blob;
-      } catch (error) {
-        if (error instanceof DesktopRpcError) throw error;
-        throw originalError;
-      } finally {
-        if (image) image.removeAttribute('src');
-        if (url !== undefined) URL.revokeObjectURL(url);
-        if (canvas) canvas.width = canvas.height = 0;
-      }
-
-      await sendImage(png, (file.name.replace(/\.[^.]*$/, '') || 'Screenshot') + '.png');
-    }
-  };
-
-  const pasteDesktopImage = (embed = false) => desktopRpc<{
+  const pasteDesktopImage = (generation: number, embed = false) => desktopRpc<{
     pasted: boolean; images?: { name: string; dataUrl: string }[];
-  }>('clipboard.pasteImage', embed ? { embed: true } : undefined);
-
-  // Resolves clipboard file paths natively and opens the first video it finds.
-  // Returns true when a video path was found and submitted; false otherwise.
-  const openVideoFromClipboard = async (): Promise<boolean> => {
-    try {
-      const res = await desktopRpc<{ paths?: string[] }>('clipboard.readFilePaths');
-      const videoPath = (res.paths ?? []).find(isVideoPath);
-      if (!videoPath) return false;
-      const opened = await desktopRpc<{ opened?: boolean }>('video.openPath', { path: videoPath });
-      if (!opened.opened) {
-        notify(t("app.couldNotOpenTheFile"));
-        return false;
-      }
-      return true;
-    } catch (err) {
-      notify(err instanceof Error ? err.message : t("app.couldNotOpenTheFile"));
-      return false;
-    }
-  };
-
-  const importDesktopImages = async (files: File[], reportError?: (message: string) => void) => {
-    const batch = { succeeded: 0, firstError: undefined as string | undefined, canPasteNative: files.length > 0 };
-    for (const file of files) {
-      try {
-        await importDesktopImage(file);
-        batch.succeeded++;
-        setView('workspace');
-      } catch (error) {
-        const message = error instanceof Error ? error.message : t("app.couldNotOpenTheFile");
-        batch.firstError ??= message;
-        batch.canPasteNative &&= isImageDecodeRejection(error);
-        reportError?.(message);
-      }
-    }
-    batch.canPasteNative &&= batch.succeeded === 0;
-    return batch;
-  };
+  }>('clipboard.pasteImage', { generation, embed });
 
   const importImageFiles = async (files: File[], paste = false) => {
     if (!isDesktopWebView()) {
-      for (const file of files) handleImportImage(file);
+      for (const file of files) await handleImportImage(file);
       return;
     }
-    const batch = await importDesktopImages(files, paste ? undefined : notify);
-    if (!paste || batch.firstError === undefined) return;
-
+    const batch = await importDesktopImages(files, () => workspaceGeneration.current, t,
+      () => setView('workspace'), paste ? undefined : notify);
+    if (!paste || !batch?.firstError || batch.generation !== workspaceGeneration.current) return;
     if (batch.canPasteNative) {
       try {
-        if ((await pasteDesktopImage()).pasted) return;
+        if ((await pasteDesktopImage(batch.generation)).pasted) return;
       } catch (error) {
-        notify(error instanceof Error ? error.message : t("app.couldNotPasteTheClipboardImage"));
+        if (batch.generation === workspaceGeneration.current)
+          notify(error instanceof Error ? error.message : t("app.couldNotPasteTheClipboardImage"));
         return;
       }
     }
-    notify(batch.firstError);
+    if (batch.generation === workspaceGeneration.current) notify(batch.firstError);
   };
 
   const importImageFilesRef = useRef(importImageFiles);
@@ -1042,14 +968,24 @@ export default function App() {
   const embeddedDropRef = useRef<EmbeddedDropTarget | null>(null);
   const pasteImage = async (intoCanvas = false) => {
     const target = intoCanvas ? embeddedDropRef.current : null;
+    const generation = workspaceGeneration.current;
+    const current = () => generation === workspaceGeneration.current;
     try {
       if (isDesktopWebView()) {
-        if (await openVideoFromClipboard()) return;
-        const result = await pasteDesktopImage(!!target);
+        // A failed path lookup must not prevent normal clipboard image paste.
+        const res = await desktopRpc<{ paths?: string[] }>('clipboard.readFilePaths').catch(() => undefined);
+        if (!current()) return;
+        const path = res?.paths?.find(isVideoPath);
+        if (path) {
+          const video = await desktopRpc<{ opened?: boolean }>('video.openPath', { path, generation });
+          if (video.opened || !current()) return;
+        }
+        const result = await pasteDesktopImage(generation, !!target);
+        if (!current()) return;
         if (target && result.images) {
           const files = await Promise.all(result.images.map(async ({ name, dataUrl }) =>
             new File([await (await fetch(dataUrl)).blob()], name, { type: 'image/png' })));
-          if (files.length && embeddedDropRef.current?.canvas === target.canvas) target.embed(files);
+          if (current() && files.length && embeddedDropRef.current?.canvas === target.canvas) target.embed(files);
         }
         if (result.pasted) return;
       } else {
@@ -1059,15 +995,16 @@ export default function App() {
           if (type) {
             const image = await item.getType(type);
             const file = new File([image], `clipboard.${type.split('/')[1]}`, { type });
-            if (target) target.embed([file]);
-            else handleImportImage(file, 'Clipboard');
+            if (target) {
+              if (embeddedDropRef.current?.canvas === target.canvas) target.embed([file]);
+            } else await handleImportImage(file, 'Clipboard');
             return;
           }
         }
       }
       notify(t("app.theClipboardHasNoImage"));
     } catch (err) {
-      notify(err instanceof Error ? err.message : t("app.couldNotPasteTheClipboardImage"));
+      if (current()) notify(err instanceof Error ? err.message : t("app.couldNotPasteTheClipboardImage"));
     }
   };
 
@@ -1091,7 +1028,7 @@ export default function App() {
         const project = files.length === 1 && /\.(?:edithere|json)$/i.test(files[0].name) &&
           !/\.edithere-web\.json$/i.test(files[0].name);
         if ((video || project) && isDesktopWebView() &&
-            postMessageWithAdditionalObjects({ type: 'drop-files' }, files)) return;
+            postMessageWithAdditionalObjects({ type: 'drop-files', generation: workspaceGeneration.current }, files)) return;
         void importImageFilesRef.current(video ? files.filter((file) => !isVideoFile(file)) : files);
       },
     });
@@ -1125,7 +1062,9 @@ export default function App() {
   }, []);
 
   const closeWorkspace = () => {
-    if (isDesktopWebView()) void desktopRpc('window.close').catch(() => {});
+    if (isDesktopWebView()) void desktopRpc('window.close', {
+      generation: workspaceGeneration.current, agentGeneration: agentGeneration.current,
+    }).catch(() => {});
   };
 
   const appShortcutActions = useRef({ open: openFiles, paste: pasteImage, close: closeWorkspace });
@@ -1166,18 +1105,20 @@ export default function App() {
     if (!agentSessionActive || submittingAgent || agentSubmission.current) return;
     if (checkPreviewValidation()) return;
     const handleValidation = captureValidationContext();
+    const generation = agentGeneration.current;
     const submission = Symbol();
     agentSubmission.current = submission;
     setSubmittingAgent(true);
     try {
       if (isDesktop) {
-        const redactedPayload = await attachRedactedPagesToPayload(pages, groupNotes, t);
+        const redactedPayload = await prepareWorkspaceSnapshot();
         if (agentSubmission.current !== submission) return;
         const res = await desktopRpc<{ annotations?: number }>(
           'agent.complete',
-          { payload: redactedPayload },
+          { payload: redactedPayload, agentGeneration: generation },
           0
         );
+        if (activeAgentSession.current && agentGeneration.current !== generation) return;
         notify(t("app.returnedAnnotationsToTheAi", { count: res.annotations ?? totalNotesCount }));
         return;
       }
@@ -1201,8 +1142,13 @@ export default function App() {
 
   const handleCancelAgent = async () => {
     if (isDesktopWebView()) {
-      await desktopRpc('agent.cancel').catch(() => {});
-      notify(t("app.aiSessionCanceled"));
+      const generation = agentGeneration.current;
+      try {
+        await desktopRpc('agent.cancel', { agentGeneration: generation });
+        if (!activeAgentSession.current || generation === agentGeneration.current) notify(t("app.aiSessionCanceled"));
+      } catch (error) {
+        if (generation === agentGeneration.current && error instanceof Error) notify(error.message);
+      }
       return;
     }
     const receipt = await previewShellBridge(t).cancelAgentSession();
@@ -1308,7 +1254,7 @@ export default function App() {
             multiple
             hidden
             onChange={(event) => {
-              for (const file of Array.from(event.currentTarget.files ?? [])) handleImportImage(file);
+              void importImageFiles(Array.from(event.currentTarget.files ?? []));
               event.currentTarget.value = '';
             }}
           />
@@ -1467,6 +1413,10 @@ export default function App() {
             <WorkspaceView
               key={workspaceGeneration.current}
               history={history.current}
+              pendingCropPageId={pendingCropPageId}
+              setPendingCropPageId={(id) => {
+                if (renderedGeneration === workspaceGeneration.current) setPendingCropPageId(id);
+              }}
               getWorkspaceGeneration={() => workspaceGeneration.current}
               prepareWorkspaceSnapshot={prepareWorkspaceSnapshot}
               embeddedDropRef={embeddedDropRef}
@@ -1492,11 +1442,13 @@ export default function App() {
               onChangePage={changePage}
               onReorderPage={reorderPage}
               onUpdatePages={(update) => setPages((prev) => {
+                if (renderedGeneration !== workspaceGeneration.current) return prev;
                 const next = update(prev);
                 if (next !== prev) reportWorkspaceChange();
                 return next;
               })}
               onUpdateGroupNotes={(update) => {
+                if (renderedGeneration !== workspaceGeneration.current) return;
                 reportWorkspaceChange();
                 setGroupNotes(update);
               }}
@@ -1515,6 +1467,7 @@ export default function App() {
                     key={workspaceGeneration.current}
                     pages={pages}
                     groupNotes={groupNotes}
+                    prepareWorkspaceSnapshot={prepareWorkspaceSnapshot}
                     provider={analysisProvider}
                     providers={analysisProviders}
                     onChangeProvider={(id) => void handleSaveProviders(id)}
@@ -1552,7 +1505,8 @@ export default function App() {
                   onResetShortcuts={handleResetShortcuts}
                   onResetDefaults={handleResetDefaults}
                   updateStatus={updateStatus}
-                  onUpdateStatus={setUpdateStatus}
+                  checkingUpdate={checkingUpdate}
+                  onCheckUpdates={handleCheckUpdates}
                   updateProgress={updateProgress}
                   diagnosticsInfo={diagnosticsInfo}
                   onUpdateDiagnosticsInfo={setDiagnosticsInfo}

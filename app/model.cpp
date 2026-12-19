@@ -87,10 +87,6 @@ QRect dragRect(QPoint a, QPoint b, QSize s) {
         y2 = std::clamp(std::max(a.y(), b.y()), 0, s.height());
     return {x1, y1, x2 - x1, y2 - y1};
 }
-QVector<QPoint> handles(const QRect &r) {
-    int x = r.x(), y = r.y(), xx = x + r.width(), yy = y + r.height(), cx = (x + xx) / 2, cy = (y + yy) / 2;
-    return {{x, y}, {cx, y}, {xx, y}, {xx, cy}, {xx, yy}, {cx, yy}, {x, yy}, {x, cy}};
-}
 QRect moveRect(QRect r, QPoint d, QSize s, int h) {
     if (h < 0)
         return r.translated(std::clamp(d.x(), -r.x(), s.width() - r.x() - r.width()),
@@ -570,15 +566,20 @@ std::optional<QRect> quantizedComponentRectangle(QRect rectangle, const LayoutSt
 int movementAnnotationIndex(const Note &note, const LayoutState &layout) {
     return movementIndex(note, exportLayoutChanges(layout));
 }
-QVector<MovementMarker> movementMarkers(const LayoutState &layout, const QVector<Note> &notes) {
+QVector<MovementMarker> movementMarkers(const LayoutState &layout, const QVector<Note> &notes,
+                                        QVector<int> *noteToMarker) {
     const auto movements = layoutMovements(layout);
     QVector<int> firstNotes(movements.size(), -1);
+    if (noteToMarker) noteToMarker->resize(notes.size());
     for (int i = 0; i < notes.size(); ++i) {
         const int movement = movementIndex(notes[i], movements);
+        if (noteToMarker) (*noteToMarker)[i] = movement;
         if (movement >= 0 && firstNotes[movement] < 0)
             firstNotes[movement] = i;
     }
     QVector<MovementMarker> markers;
+    QVector<int> markerByMovement;
+    if (noteToMarker) markerByMovement.fill(-1, movements.size());
     int nextOrphan = notes.size() + 1;
     for (int i = 0; i < movements.size(); ++i) {
         const auto &movement = movements[i];
@@ -586,7 +587,12 @@ QVector<MovementMarker> movementMarkers(const LayoutState &layout, const QVector
             continue;
         const int noteIndex = firstNotes[i];
         const int number = noteIndex >= 0 ? noteIndex + 1 : nextOrphan++;
+        if (noteToMarker) markerByMovement[i] = markers.size();
         markers.append({movement.source, movement.destination, number, noteIndex});
+    }
+    if (noteToMarker) {
+        for (auto &index : *noteToMarker)
+            if (index >= 0) index = markerByMovement[index];
     }
     return markers;
 }
@@ -730,6 +736,10 @@ QImage noteRecognitionImage(const Document &doc, const Note &note) {
 void removeNote(Document &doc, const QString &id) {
     const auto found = std::find_if(doc.notes.cbegin(), doc.notes.cend(), [&](const Note &note) { return note.id == id; });
     if (found == doc.notes.cend()) return;
+    // Saving regenerates missing sticker notes from their layers. Deleting the
+    // card must remove the linked layer as part of the same edit.
+    if (!found->embeddedImageId.isEmpty())
+        doc.embeddedImages.removeIf([&](const EmbeddedImage &layer) { return layer.id == found->embeddedImageId; });
     if (found->movementSource && doc.layout) {
         const auto before = *doc.layout;
         auto after = before;
@@ -798,6 +808,39 @@ static QRectF feedbackDestination(QRectF original, QRectF source, QRectF destina
     rect.moveLeft(std::min(rect.left(), bounds.width() - rect.width()));
     rect.moveTop(std::min(rect.top(), bounds.height() - rect.height()));
     return rect;
+}
+// Older projects can anchor a movement card to a subregion. Resolve it by
+// the same exact-then-smallest-containing rule used by the canvas markers.
+static QRectF feedbackMovementSource(const Note &note, const QVector<LayoutMovement> &movements) {
+    const int index = movementIndex(note, movements);
+    return index < 0 ? *note.movementSource : movements[index].source;
+}
+int documentAnnotationCount(const Document &document) {
+    const auto bounds = document.image.size();
+    if (bounds.isEmpty()) return document.notes.size();
+    const auto movements = document.layout ? layoutMovements(*document.layout) : QVector<LayoutMovement>{};
+    QHash<QRect, int> comments;
+    for (const auto &movement : movements) {
+        const auto source = feedbackRectangle(movement.source, bounds);
+        if (source != feedbackDestination(movement.source, source, movement.destination, bounds))
+            comments.insert(source.toRect(), 0);
+    }
+    // Older projects may not have materialized a card for every image yet.
+    int count = int(document.embeddedImages.size());
+    for (const auto &note : document.notes) {
+        if (!note.embeddedImageId.isEmpty()) continue;
+        if (!note.movementSource) {
+            ++count;
+            continue;
+        }
+        const bool hasText = !note.comment.trimmed().isEmpty();
+        if (!hasText && note.recognizedText.value("text").toString().trimmed().isEmpty()) continue;
+        const auto source = feedbackRectangle(feedbackMovementSource(note, movements), bounds);
+        comments[source.toRect()] += hasText ? 1 : 0;
+    }
+    // A surviving movement or OCR-only object counts once until it has comments.
+    for (int texts : std::as_const(comments)) count += std::max(1, texts);
+    return count;
 }
 QString noteSourceKey(const QRectF &source) {
     return QString("%1,%2,%3,%4").arg(qRound(source.left())).arg(qRound(source.top()))
@@ -954,11 +997,20 @@ static QJsonObject typedFeedbackObject(QJsonObject object) {
     }
     return object;
 }
-static QJsonArray feedbackObjects(const Document &input, bool includeRecognizedText) {
+struct FeedbackProjection {
+    QJsonArray objects;
+    int annotationCount = 0;
+};
+static FeedbackProjection projectFeedback(const Document &input, bool includeRecognizedText) {
     auto doc = input;
     synchronizeEmbeddedImageNotes(doc);
     normalizeNoteParents(doc);
     validateDocument(doc);
+    const auto movements = doc.layout ? layoutMovements(*doc.layout) : QVector<LayoutMovement>{};
+    // Resolve only in the export copy, before looking for missing parent cards.
+    // The editable project retains the precise source and target of each note.
+    for (auto &note : doc.notes)
+        if (note.movementSource) note.movementSource = feedbackMovementSource(note, movements);
     // Project-only empty cards are an implementation detail. Materialize missing
     // parents in this projection so their presence never changes IDs or numbers.
     const auto activeParents = activeParentMovements(doc.layout);
@@ -984,7 +1036,6 @@ static QJsonArray feedbackObjects(const Document &input, bool includeRecognizedT
     if (projected.size() > MaxNotes) fail(tr("图片或批注数量超出限制"));
     doc.notes = std::move(projected);
     groupChildNotes(doc.notes);
-    const auto movements = doc.layout ? layoutMovements(*doc.layout) : QVector<LayoutMovement>{};
     // Look up each final target, then emit objects in the same order as notes.
     // A movement without a note follows the visible annotation list.
     QHash<QString, QRectF> destinations;
@@ -1105,8 +1156,12 @@ static QJsonArray feedbackObjects(const Document &input, bool includeRecognizedT
     QVector<QJsonObject> built;
     built.reserve(grouped.size());
     QHash<QString, int> parentBySource;
+    FeedbackProjection result;
     int nextId = 1;
     for (const auto &e : grouped) {
+        // Count before nesting. An object's text notes count individually, and
+        // a surviving movement, image or OCR region with no text counts once.
+        result.annotationCount += std::max(1, int(e.texts.size()));
         QString id = e.id;
         if (id.isEmpty()) {
             do { id = "o" + QString::number(nextId++); } while (reservedIds.contains(id));
@@ -1137,23 +1192,13 @@ static QJsonArray feedbackObjects(const Document &input, bool includeRecognizedT
     }
     for (auto it = children.cbegin(); it != children.cend(); ++it)
         built[it.key()].insert("children", it.value());
-    QJsonArray objects;
     for (const auto &object : built)
-        if (!object.isEmpty()) objects.append(object);
-    return objects;
+        if (!object.isEmpty()) result.objects.append(object);
+    return result;
 }
 
-bool hasPageFeedback(const Document &doc, bool includeRecognizedText) {
-    if (!doc.embeddedImages.isEmpty()) return true;
-    for (const auto &note : doc.notes)
-        if (!note.movementSource || !note.comment.trimmed().isEmpty()) return true;
-    if (doc.notes.isEmpty() && !doc.layout) return false;
-    // A reset movement or an OCR-only card may disappear from the exported projection.
-    return !feedbackObjects(doc, includeRecognizedText).isEmpty();
-}
-
-QJsonObject exportFeedback(const Document &doc, const FeedbackExportOptions &options) {
-    const auto objects = feedbackObjects(doc, options.includeRecognizedText);
+static QJsonObject feedbackEnvelope(const Document &doc, const FeedbackExportOptions &options,
+                                    const QJsonArray &objects) {
     QJsonObject result{{"schemaVersion", FeedbackSchemaVersion},
                        {"tool", QJsonObject{{"name", "EditHere"}, {"version", EDITHERE_VERSION}}},
                        {"annotationSpace", "result"}, {"objects", objects}};
@@ -1173,13 +1218,17 @@ QJsonObject exportFeedback(const Document &doc, const FeedbackExportOptions &opt
     }
     if (options.preview) {
         const QString name = options.previewFile.isEmpty() ? QFileInfo(options.imageFile).completeBaseName() + ".annotated.png" : options.previewFile;
-        if (!safeFeedbackImageName(name) || !name.endsWith(".annotated.png", Qt::CaseInsensitive))
+        if (!safeFeedbackImageName(name) || !name.endsWith(".annotated.png", Qt::CaseInsensitive) ||
+            (options.mode == ImageExportMode::File && name.compare(options.imageFile, Qt::CaseInsensitive) == 0))
             fail(tr("标注示意图文件名不正确"));
         image.insert("preview", name);
     }
     result.insert("image", image);
     if (!doc.capture.isEmpty()) result.insert("capture", exportCaptureContext(doc.capture, options.includeWindowTitle));
     return result;
+}
+QJsonObject exportFeedback(const Document &doc, const FeedbackExportOptions &options) {
+    return feedbackEnvelope(doc, options, projectFeedback(doc, options.includeRecognizedText).objects);
 }
 QJsonObject exportFeedback(const Document &doc, bool embed, bool /*compress*/, bool includeRecognizedText) {
     FeedbackExportOptions options;
@@ -1245,8 +1294,10 @@ static QJsonObject prepareFeedback(const Document &doc, const FeedbackExportOpti
     auto options = requested;
     const bool includeResult = !requested.preview && !doc.embeddedImages.isEmpty() && options.mode != ImageExportMode::None;
     options.preview |= includeResult;
-    const auto feedback = exportFeedback(doc, options);
-    if (omitEmptyPage && feedback["objects"].toArray().isEmpty()) return {};
+    const auto projection = projectFeedback(doc, options.includeRecognizedText);
+    if (omitEmptyPage && projection.objects.isEmpty()) return {};
+    bundle.annotationCount = projection.annotationCount;
+    const auto feedback = feedbackEnvelope(doc, options, projection.objects);
     const auto image = feedback["image"].toObject();
     if (options.mode == ImageExportMode::File) {
         bundle.imageFile = image["file"].toString();
@@ -1274,6 +1325,7 @@ QJsonObject appendFeedbackPage(const Document &doc, const FeedbackExportOptions 
     // The enclosing project writes its own JSON. Preserve the per-page byte limit
     // (including the standalone newline) without reparsing the image data.
     validateProjectStorageSize(QJsonDocument(feedback).toJson(QJsonDocument::Compact).size() + 1);
+    output.annotationCount += page.annotationCount;
     for (auto it = page.files.cbegin(); it != page.files.cend(); ++it)
         output.files.insert(it.key(), it.value());
     return feedback;
@@ -1400,8 +1452,6 @@ static void exactKeys(const QJsonObject &o, const QStringList &keys) {
 }
 
 namespace {
-constexpr int MaxEmbeddedImages = 32;
-
 QRectF embeddedRect(const QJsonValue &value, QSizeF bounds, bool placement = false) {
     const auto rect = floatingJsonRect(value.toObject());
     // A rotated image can straddle a crop boundary without changing its local frame.
@@ -1503,6 +1553,8 @@ void validateEmbeddedFeedback(const QJsonValue &value, QSize canvas) {
     }
 }
 
+} // namespace
+
 QTransform embeddedImageTransform(const EmbeddedImage &layer) {
     QTransform transform;
     const auto center = layer.rect.center();
@@ -1517,7 +1569,6 @@ QRect embeddedAnnotationRect(const EmbeddedImage &layer, const QRect &canvas) {
     return QRectF(QPointF(snap(bounds.left()), snap(bounds.top())),
                   QPointF(snap(bounds.right()), snap(bounds.bottom()))).toAlignedRect().intersected(canvas);
 }
-} // namespace
 
 void synchronizeEmbeddedImageNotes(Document &doc) {
     QSet<QString> linked;
@@ -1584,23 +1635,20 @@ QVector<EmbeddedImage> readEmbeddedImages(const QJsonValue &value, QSize canvas)
     return result;
 }
 
+void paintEmbeddedImage(QPainter &painter, const EmbeddedImage &layer) {
+    painter.save();
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    if (layer.rotation != 0) painter.setWorldTransform(embeddedImageTransform(layer), true);
+    painter.drawImage(layer.rect, layer.image,
+                      layer.sourceRect.isNull() ? QRectF(layer.image.rect()) : layer.sourceRect);
+    painter.restore();
+}
+
 QImage renderDocumentResult(const Document &doc) {
     QImage result = doc.layout ? renderLayout(doc.image, *doc.layout) : doc.image;
     if (!doc.embeddedImages.isEmpty()) {
         QPainter painter(&result);
-        painter.setRenderHint(QPainter::SmoothPixmapTransform);
-        for (const auto &layer : doc.embeddedImages) {
-            painter.save();
-            if (layer.rotation != 0) {
-                const auto center = layer.rect.center();
-                painter.translate(center);
-                painter.rotate(layer.rotation);
-                painter.translate(-center);
-            }
-            painter.drawImage(layer.rect, layer.image,
-                              layer.sourceRect.isNull() ? QRectF(layer.image.rect()) : layer.sourceRect);
-            painter.restore();
-        }
+        for (const auto &layer : doc.embeddedImages) paintEmbeddedImage(painter, layer);
     }
     return result;
 }
@@ -2044,6 +2092,11 @@ Document loadFeedback(const QJsonObject &input, const QImage &original, const QB
             const auto source = sourceRect(obj["source"]);
             if (!fitsImage(source))
                 fail(tr("对象源区域超出画布"));
+            // Reserve OCR-only regions before optional movement cards consume
+            // the remaining budget, regardless of object order in the file.
+            if (!source.isNull() && annotations.isEmpty() && obj.contains("recognizedText") &&
+                ++noteCount > MaxNotes)
+                fail(tr("批注或移动数量超出限制"));
             if (obj.contains("embeddedImage")) {
                 validateEmbeddedObject(obj["embeddedImage"], image.size());
                 if (source.isEmpty() || source != QRectF(source.toAlignedRect()) || annotations.size() > 1 ||
@@ -2119,14 +2172,17 @@ Document loadFeedback(const QJsonObject &input, const QImage &original, const QB
             const auto movements = obj["movements"].toArray();
             const bool hasMovements = !movements.isEmpty();
             const bool currentMovement = obj.value("moved").toBool();
-            if (texts.isEmpty() && hasMovements && (obj.contains("recognizedText") || (currentMovement && implicitSlots > 0))) {
+            // Pixel rounding can remove a movement while leaving its OCR region.
+            const bool ocrRegion = !isPoint && obj.contains("recognizedText");
+            if (texts.isEmpty() && (ocrRegion || (hasMovements && currentMovement && implicitSlots > 0))) {
                 Note note; note.feedbackObjectId = obj["id"].toString(); note.isPoint = false; note.movementSource = source;
-                note.rect = floatingJsonRect(movements.last().toObject()["to"].toObject()).toAlignedRect()
-                                .intersected(QRect(QPoint(0, 0), image.size()));
+                const auto destination = hasMovements
+                    ? floatingJsonRect(movements.last().toObject()["to"].toObject()) : source;
+                note.rect = destination.toAlignedRect().intersected(QRect(QPoint(0, 0), image.size()));
                 note.recognizedText = obj["recognizedText"].toObject();
                 if (obj.contains("parent")) { note.parent = ParentLink{floatingJsonRect(obj["parent"].toObject()), ParentState::Child}; }
                 appendNote(std::move(note), QJsonValue(QString()));
-                --implicitSlots;
+                if (!ocrRegion) --implicitSlots;
             }
             for (const auto &text : texts) {
                 Note note;

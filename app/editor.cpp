@@ -1,4 +1,6 @@
 #include "editor.h"
+#include "groupnotesdialog.h"
+#include "feedbackclipboard.h"
 #include "agentprotocol.h"
 #include "aifeedbacksnapshot.h"
 #include "aiinstructionsdialog.h"
@@ -22,14 +24,11 @@
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QContextMenuEvent>
-#include <QDateTime>
 #include <QDebug>
 #include <QDialog>
-#include <QDialogButtonBox>
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
-#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
@@ -49,6 +48,7 @@
 #include <algorithm>
 #include <cmath>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QTabBar>
@@ -74,14 +74,13 @@
 #include <QVBoxLayout>
 #include <QtConcurrent>
 #include <functional>
+#include <utility>
 namespace h2d {
 namespace {
-int annotationCount(const Document &doc) {
-    int count = doc.notes.size();
-    if (doc.layout)
-        for (const auto &marker : movementMarkers(*doc.layout, doc.notes))
-            if (marker.noteIndex < 0) ++count;
-    return count;
+QString limitedText(QString text, qsizetype limit) {
+    text.truncate(limit);
+    if (!text.isEmpty() && text.back().isHighSurrogate()) text.chop(1);
+    return text;
 }
 QString toolbarGlyph(const QString &id) {
     if (id == "saveProject") return "save";
@@ -95,92 +94,6 @@ QString toolbarGlyph(const QString &id) {
     if (id == "copyImage") return "image-copy";
     qWarning() << "Unknown toolbar action:" << id;
     return {};
-}
-// 反馈 JSON 临时文件目录：可配置，默认位于应用缓存目录下的 feedback 子目录。
-QString feedbackTempDir(const QString &configured = {}) {
-    const QString dir = configured.isEmpty()
-        ? QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation)).filePath("feedback")
-        : configured;
-    QDir().mkpath(dir);
-    return dir;
-}
-// Each clipboard file bundle gets an owned directory, so relative references
-// remain valid when several exports coexist. All URLs are copied together.
-QString feedbackClipboardName(const FeedbackBundle &bundle) {
-    const auto feedback = QJsonDocument::fromJson(bundle.json).object();
-    auto firstComment = [](const QJsonObject &imageFeedback) {
-        for (const auto &object : imageFeedback["objects"].toArray())
-            for (const auto &annotation : object.toObject()["annotations"].toArray()) {
-                const auto text = annotation.toObject()["text"].toString().simplified();
-                if (!text.isEmpty()) return text;
-            }
-        return QString{};
-    };
-    QString stem = firstComment(feedback);
-    if (stem.isEmpty())
-        for (const auto &frame : feedback["frames"].toArray()) {
-            stem = firstComment(frame.toObject()["feedback"].toObject());
-            if (!stem.isEmpty()) break;
-        }
-    stem.replace(QRegularExpression("[\\\\/:*?\"<>|\\x{0000}-\\x{001f}\\x{007f}]"), "_");
-    stem = stem.left(80);
-    if (!stem.isEmpty() && stem.back().isHighSurrogate()) stem.chop(1);
-    while (stem.startsWith('.') || stem.startsWith(' ')) stem.remove(0, 1);
-    while (stem.endsWith('.') || stem.endsWith(' ')) stem.chop(1);
-    if (stem.isEmpty()) stem = "feedback";
-    if (!safeFeedbackImageName(stem + ".png")) stem.prepend('_');
-    return stem + ".json";
-}
-QString writeFeedbackTempBundle(const FeedbackBundle &bundle, const QString &configuredDir = {}) {
-    const QDir parent(feedbackTempDir(configuredDir));
-    const QString name = "edithere-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + "-" + uniqueId();
-    if (!parent.mkdir(name)) throw std::runtime_error("Unable to create feedback clipboard folder.");
-    const QDir directory(parent.filePath(name));
-    const QString marker = directory.filePath(".edithere-feedback-bundle");
-    try {
-        const QString jsonName = feedbackClipboardName(bundle);
-        saveBytes(marker, "2\n" + jsonName.toUtf8() + "\n");
-        const QString path = directory.filePath(jsonName);
-        writeNewFeedbackBundle(path, bundle);
-        return path;
-    } catch (...) {
-        QFile::remove(marker); parent.rmdir(name); throw;
-    }
-}
-QList<QUrl> feedbackBundleUrls(const QString &jsonPath, const FeedbackBundle &bundle) {
-    QList<QUrl> urls{QUrl::fromLocalFile(jsonPath)};
-    const QDir directory = QFileInfo(jsonPath).dir();
-    for (auto it = bundle.files.cbegin(); it != bundle.files.cend(); ++it) urls.append(QUrl::fromLocalFile(directory.filePath(it.key())));
-    return urls;
-}
-void cleanupOldFeedbackTempFiles(const QString &keepPath, const QString &configuredDir = {}) {
-    QDir parent(feedbackTempDir(configuredDir));
-    const auto cutoff = QDateTime::currentDateTime().addDays(-7);
-    for (const auto &name : parent.entryList({"edithere-*.json"}, QDir::Files)) {
-        const QFileInfo file(parent.filePath(name));
-        if (file.absoluteFilePath() != keepPath && !file.isSymLink() && file.lastModified() < cutoff) QFile::remove(file.absoluteFilePath());
-    }
-    for (const auto &name : parent.entryList({"edithere-*"}, QDir::Dirs | QDir::NoDotAndDotDot)) {
-        const QFileInfo folder(parent.filePath(name));
-        if (folder.isSymLink() || folder.lastModified() >= cutoff || QFileInfo(keepPath).absolutePath() == folder.absoluteFilePath()) continue;
-        const QDir directory(folder.absoluteFilePath());
-        const QFileInfo marker(directory.filePath(".edithere-feedback-bundle"));
-        if (!marker.isFile() || marker.isSymLink()) continue;
-        QFile markerFile(marker.absoluteFilePath());
-        if (!markerFile.open(QIODevice::ReadOnly)) continue;
-        const auto markerLines = markerFile.read(1024).split('\n');
-        const QString jsonName = markerLines.value(0) == "1" ? QStringLiteral("feedback.json")
-            : markerLines.value(0) == "2" ? QString::fromUtf8(markerLines.value(1)) : QString{};
-        markerFile.close();
-        if (!jsonName.endsWith(".json") || jsonName.contains('/') || jsonName.contains('\\')) continue;
-        const auto entries = directory.entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot);
-        bool owned = true;
-        for (const auto &entry : entries) if (!entry.isFile() || entry.isSymLink() ||
-            !(entry.fileName() == ".edithere-feedback-bundle" || entry.fileName() == jsonName || safeFeedbackImageName(entry.fileName()))) { owned = false; break; }
-        if (!owned) continue;
-        for (const auto &entry : entries) QFile::remove(entry.absoluteFilePath());
-        parent.rmdir(name);
-    }
 }
 // The editor's own bar: its height, and the inset the shell keeps around the client
 // area inside the window frame.
@@ -367,7 +280,6 @@ Editor::Editor(QWidget *parent) : QWidget(parent) {
     imageScroll_->setObjectName("imageWell");
     canvas_ = new Canvas;
     imageScroll_->setCanvas(canvas_);
-    imageScroll_->viewport()->installEventFilter(this);
     imageScroll_->viewport()->setMouseTracking(true);
     videoPlayback_ = new VideoPlayback(shell);
     videoPlayback_->videoWidget()->setParent(imageScroll_->viewport());
@@ -504,9 +416,10 @@ Editor::Editor(QWidget *parent) : QWidget(parent) {
     });
     connect(videoPlayback_, &VideoPlayback::sourceRelocationRequested, this, [this] {
         if (!video_) return;
+        const int project = projectGeneration_;
         const QString path = QFileDialog::getOpenFileName(this, tr("重新指定视频"), {},
             tr("视频 (*.mp4 *.mov *.mkv *.webm *.avi *.m4v);;所有文件 (*)"));
-        if (path.isEmpty()) return;
+        if (path.isEmpty() || project != projectGeneration_ || !video_) return;
         finishNoteEdit(); commitVideoFrame();
         video_->source = QFileInfo(path).absoluteFilePath(); video_->dirty = true;
         emit projectEdited();
@@ -563,8 +476,6 @@ Editor::Editor(QWidget *parent) : QWidget(parent) {
     dock->addWidget(notesToggle_);
     connect(notesToggle_, &QPushButton::clicked, this, [this] {
         detailsStack_->setVisible(!detailsStack_->isVisible());
-        if (fitted_)
-            QTimer::singleShot(0, this, &Editor::fit);
         updateControls();
     });
     auto separator = new QWidget(shell);
@@ -610,17 +521,34 @@ Editor::Editor(QWidget *parent) : QWidget(parent) {
     connect(canvas_, &Canvas::panRequested, this, &Editor::panImage);
     connect(canvas_, &Canvas::regionRequested, this, &Editor::addManualRegion);
     connect(canvas_, &Canvas::movementAnnotationRequested, this, &Editor::editMovement);
-    connect(canvas_, &Canvas::geometryChanged, this, [this](Note n) {
-        remember();
-        for (auto &stored : doc_.notes)
-            if (stored.id == n.id) {
-                if (!n.movementSource && (stored.isPoint != n.isPoint || stored.point != n.point || stored.rect != n.rect)) {
-                    n.recognizedText = {};
-                    recognizedRegions_.remove(n.id);
-                }
-                stored = n;
-                break;
+    connect(canvas_, &Canvas::geometryChanged, this, [this](const Note &n, QRectF layerRect) {
+        finishNoteEdit();
+        const auto note = std::find_if(doc_.notes.cbegin(), doc_.notes.cend(),
+            [&](const Note &stored) { return stored.id == n.id; });
+        if (note == doc_.notes.cend()) return;
+        const auto index = note - doc_.notes.cbegin();
+        if (!note->embeddedImageId.isEmpty()) {
+            const auto layer = std::find_if(doc_.embeddedImages.cbegin(), doc_.embeddedImages.cend(),
+                [&](const EmbeddedImage &item) { return item.id == note->embeddedImageId; });
+            if (layer == doc_.embeddedImages.cend() || layerRect.isEmpty() || layer->rect == layerRect) return;
+            const auto imageIndex = layer - doc_.embeddedImages.cbegin();
+            history_.remember(doc_);
+            auto &image = doc_.embeddedImages[imageIndex];
+            image.rect = layerRect;
+            doc_.notes[index].rect = embeddedAnnotationRect(image, doc_.image.rect());
+        } else {
+            if (note->rect == n.rect && note->point == n.point) return;
+            history_.remember(doc_);
+            auto &stored = doc_.notes[index];
+            stored.point = n.point;
+            stored.rect = n.rect;
+            if (!stored.movementSource) {
+                stored.recognizedText = {};
+                recognizedRegions_.remove(n.id);
             }
+        }
+        // A drag starts from a copy. Keep any text or metadata edited since then.
+        doc_.notes[index].updatedAt = n.updatedAt;
         changed();
     });
     connect(canvas_, &Canvas::selectionChanged, this, [this] { renderNotes(); });
@@ -833,11 +761,20 @@ void Editor::updateToolLabels() {
 void Editor::setDocument(Document document, const QString &projectPath) {
     dismissGuide();
     finishNoteEdit();
-    const bool preserveView = switchingVideoFrame_ && canvas_->imageSize() == document.image.size();
+    clearProjectMedia();
+    projectPath_ = projectPath;
+    showDocument(std::move(document));
+}
+void Editor::showDocument(Document document) {
+    stopViewportPan();
+    const bool standalone = !video_ && !imageSet_;
+    const bool preserveView = video_ && canvas_->imageSize() == document.image.size();
+    if (video_) history_.activateFrame(videoFrameUs_, document);
+    if (imageSet_) history_.activate(imageSet_->pages.at(setPageIndex_).id);
+    if (!document.embeddedImages.isEmpty()) synchronizeEmbeddedImageNotes(document);
     const auto previousMode = canvas_->mode();
     const auto previousOrigin = imageScroll_->imageOrigin();
     const bool previousFitted = fitted_;
-    if (!switchingVideoFrame_ && !switchingSetPage_) { clearVideo(); clearImageSet(); }
     if (!preserveView) {
         annotationsVisible_ = true;
         updateAnnotationVisibility();
@@ -845,22 +782,18 @@ void Editor::setDocument(Document document, const QString &projectPath) {
     resetLayoutTools();
     cancelRegionRecognition();
     doc_ = std::move(document);
-    if (!switchingVideoFrame_ && !switchingSetPage_ &&
-        (doc_.dirty || (projectPath.isEmpty() && (doc_.source == "screen" || doc_.source == "clipboard"))))
+    if (standalone &&
+        (doc_.dirty || (projectPath_.isEmpty() && (doc_.source == "screen" || doc_.source == "clipboard"))))
         emit projectEdited();
     normalizeNoteParents(doc_);
     for (const auto &note : doc_.notes) recognizedRegions_.insert(note.id, recognitionKey(note));
     videoPreview_ = false;
-    if (!switchingVideoFrame_ && !switchingSetPage_) projectPath_ = projectPath;
     detailsStack_->setEnabled(true);
-    undoHistory_.clear();
-    redoHistory_.clear();
     canvas_->setDocument(&doc_);
     if (preserveView) canvas_->setMode(previousMode);
     else setMode(static_cast<Canvas::Mode>(preferences_.defaultTool));
     fitted_ = preserveView ? previousFitted : preferences_.fitImageOnOpen;
     canvas_->setLayoutPreview(doc_.layout.has_value());
-    explosion_->setEnabled(doc_.layout.has_value());
     updateLayoutControls();
     if (!preserveView) detailsStack_->show();
     detailsStack_->setCurrentWidget(notesPanel_);
@@ -875,24 +808,28 @@ void Editor::setDocument(Document document, const QString &projectPath) {
     QRect available = QGuiApplication::screenAt(QCursor::pos())
                           ? QGuiApplication::screenAt(QCursor::pos())->availableGeometry()
                           : QGuiApplication::primaryScreen()->availableGeometry();
-    if (!switchingVideoFrame_ && !switchingSetPage_ && !isFullScreen() && !isMaximized()) {
+    if (standalone && !isFullScreen() && !isMaximized()) {
         resize(std::min(1260, available.width() - 60), std::min(850, available.height() - 80));
         move(available.center() - rect().center());
     }
     const int generation = ++generation_;
     if (preserveView) imageScroll_->setImageOrigin(previousOrigin);
-    else QTimer::singleShot(0, this, [this, generation] {
-        if (generation != generation_)
-            return;
-        if (preferences_.fitImageOnOpen)
-            fit();
-        else {
-            zoom(canvas_->nativeZoom());
-            imageScroll_->centerImage();
-        }
-    });
+    else {
+        // The first layout pass can run after an immediate pan or wheel event.
+        // Only initialize the view if it is still the one we left here.
+        const auto origin = imageScroll_->imageOrigin();
+        const auto scale = canvas_->zoom();
+        QTimer::singleShot(0, this, [this, generation, origin, scale, fitOnOpen = fitted_] {
+            if (generation != generation_ || fitted_ != fitOnOpen) return;
+            if (fitted_) fit();
+            else if (qFuzzyCompare(scale, canvas_->zoom()) && imageScroll_->imageOrigin() == origin) {
+                zoom(canvas_->nativeZoom());
+                imageScroll_->centerImage();
+            }
+        });
+    }
     // Only analyze a video frame once the user stops stepping through the timeline.
-    if (switchingVideoFrame_) QTimer::singleShot(250, this, [this, generation] { detectCurrentFrame(generation); });
+    if (video_) QTimer::singleShot(250, this, [this, generation] { detectCurrentFrame(generation); });
     else detectCurrentFrame(generation);
     if (!preserveView) {
         raise(); activateWindow(); canvas_->setFocus();
@@ -904,6 +841,7 @@ void Editor::setDocument(Document document, const QString &projectPath) {
 }
 void Editor::detectCurrentFrame(int generation) {
     if (generation != generation_) return;
+    if (doc_.blocksDetected) return;
     if (video_ && (videoPlayback_->playing() || videoPlayback_->positioning())) {
         QTimer::singleShot(250, this, [this, generation] { detectCurrentFrame(generation); });
         return;
@@ -911,21 +849,17 @@ void Editor::detectCurrentFrame(int generation) {
     auto watcher = new QFutureWatcher<QVector<Candidate>>(this);
     connect(watcher, &QFutureWatcher<QVector<Candidate>>::finished, this, [this, watcher, generation] {
         if (generation == generation_) {
-            doc_.candidates += watcher->result();
+            mergeDetectedBlocks(doc_.candidates, watcher->result());
+            doc_.blocksDetected = true;
             canvas_->refresh();
-            explosion_->setEnabled(!video_ || (!videoPlayback_->playing() && !videoPlayback_->positioning()));
             updateLayoutControls();
         }
         watcher->deleteLater();
     });
     watcher->setFuture(QtConcurrent::run([image = doc_.image] { return detectBlocks(image); }));
 }
-void Editor::clearImageSet() {
-    imageSet_.reset(); setPageIndex_ = -1;
-    if (setBar_) setBar_->hide();
-}
 void Editor::commitSetPage() {
-    if (!imageSet_ || switchingSetPage_ || setPageIndex_ < 0 || setPageIndex_ >= imageSet_->pages.size()) return;
+    if (!imageSet_ || setPageIndex_ < 0 || setPageIndex_ >= imageSet_->pages.size()) return;
     imageSet_->pages[setPageIndex_].document = doc_;
     if (doc_.dirty) imageSet_->dirty = true;
 }
@@ -935,8 +869,7 @@ void Editor::updateSetPages() {
     while (setTabs_->count() > imageSet_->pages.size()) setTabs_->removeTab(setTabs_->count() - 1);
     for (int i = 0; i < imageSet_->pages.size(); ++i) {
         const auto &page = imageSet_->pages[i];
-        int count = page.document.notes.size();
-        if (page.document.layout) for (const auto &marker : movementMarkers(*page.document.layout, page.document.notes)) if (marker.noteIndex < 0) ++count;
+        const int count = documentAnnotationCount(page.document);
         const QString label = count ? QString("%1 · %2").arg(page.name).arg(count) : page.name;
         if (i >= setTabs_->count()) setTabs_->addTab(label); else setTabs_->setTabText(i, label);
         setTabs_->setTabToolTip(i, page.name);
@@ -950,48 +883,51 @@ void Editor::selectSetPage(int index) {
     if (!imageSet_ || index < 0 || index >= imageSet_->pages.size() || index == setPageIndex_) return;
     finishNoteEdit(); commitSetPage();
     setPageIndex_ = index;
-    switchingSetPage_ = true;
-    setDocument(imageSet_->pages[index].document);
-    switchingSetPage_ = false;
+    imageSet_->activeId = imageSet_->pages.at(index).id;
+    showDocument(imageSet_->pages.at(index).document);
     updateSetPages();
 }
 void Editor::setImageSet(ImageSet project, const QString &path) {
     validateImageSet(project);
-    finishNoteEdit(); clearVideo(); clearImageSet();
+    dismissGuide(); finishNoteEdit(); clearProjectMedia();
     imageSet_ = std::move(project); setPageIndex_ = -1;
     projectPath_ = path;
-    selectSetPage(0);
+    selectSetPage(imageSet_->activePageIndex());
 }
 void Editor::editGroupNotes() {
     if (!imageSet_) return;
     finishNoteEdit();
-    QDialog dialog(this); dialog.setWindowTitle(tr("整组意见")); dialog.resize(520, 320);
-    auto layout = new QVBoxLayout(&dialog);
-    auto hint = new QLabel(tr("针对整个项目的要求会单独返回给 AI，无需给每一页重复批注。"), &dialog);
-    hint->setWordWrap(true); layout->addWidget(hint);
-    auto text = new QPlainTextEdit(&dialog);
-    QStringList previous;
-    for (const auto &note : imageSet_->groupNotes) previous.append(note.toObject()["text"].toString());
-    text->setPlainText(previous.join("\n\n")); layout->addWidget(text);
-    auto buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
-    layout->addWidget(buttons);
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    if (dialog.exec() != QDialog::Accepted || !imageSet_) return;
-    const auto value = text->toPlainText().trimmed();
-    if (value == previous.join("\n\n")) return;
-    if (value.size() > 10000) { showError(tr("整组意见不能超过 10000 字符")); return; }
-    imageSet_->groupNotes = {};
-    if (!value.isEmpty()) imageSet_->groupNotes.append(QJsonObject{{"number", 1}, {"text", value}});
+    const auto project = projectGeneration_;
+    GroupNotesDialog dialog(imageSet_->groupNotes, this);
+    if (dialog.exec() != QDialog::Accepted || project != projectGeneration_ || !imageSet_) return;
+    if (dialog.notes() == imageSet_->groupNotes) return;
+    imageSet_->groupNotes = editableGroupNotes(dialog.notes());
     imageSet_->dirty = true; updateSetPages();
     emit projectEdited();
 }
 void Editor::markFeedbackSubmitted() {
-    doc_.dirty = false;
-    if (imageSet_) { imageSet_->dirty = false; for (auto &page : imageSet_->pages) page.document.dirty = false; }
-    if (video_) { video_->dirty = false; for (auto &frame : video_->frames) frame.document.dirty = false; }
+    clearDirtyFlags();
 }
-void Editor::clearVideo() {
+bool Editor::projectDirty() const {
+    return doc_.dirty || (imageSet_ && imageSet_->dirty) || (video_ && video_->dirty);
+}
+void Editor::clearDirtyFlags() {
+    doc_.dirty = false;
+    if (imageSet_) {
+        imageSet_->dirty = false;
+        for (auto &page : imageSet_->pages) page.document.dirty = false;
+    }
+    if (video_) {
+        video_->dirty = false;
+        for (auto &frame : video_->frames) frame.document.dirty = false;
+    }
+}
+void Editor::clearProjectMedia() {
+    ++projectGeneration_;
+    history_.clear();
+    imageSet_.reset();
+    setPageIndex_ = -1;
+    setBar_->hide();
     video_.reset(); videoFrameUs_ = -1;
     videoPreview_ = false;
     canvas_->setPreviewSize({});
@@ -1013,20 +949,21 @@ void Editor::loadMedia(const QString &path) {
     }
 }
 void Editor::setVideoProject(VideoProject project, const QString &path) {
-    clearImageSet();
-    dismissGuide(); finishNoteEdit(); clearVideo(); resetLayoutTools(); ++generation_;
+    dismissGuide(); finishNoteEdit(); cancelRegionRecognition(); stopViewportPan();
+    clearProjectMedia(); resetLayoutTools(); ++generation_;
+    std::sort(project.frames.begin(), project.frames.end(), [](const VideoFrame &a, const VideoFrame &b) {
+        return a.timestampUs < b.timestampUs;
+    });
     video_ = std::move(project); projectPath_ = path;
-    doc_ = {}; canvas_->setDocument(nullptr); undoHistory_.clear(); redoHistory_.clear();
+    doc_ = {}; canvas_->setDocument(nullptr);
     videoPlayback_->show();
     renderNotes(); updateControls(); updateEmptyState();
     show(); configureNativeWindow(this, false); raise(); activateWindow();
     if (!video_->frames.isEmpty()) {
         // Review is available independently of source-video availability.
         const auto frame = video_->frames.first();
-        switchingVideoFrame_ = true;
-        setDocument(frame.document);
-        switchingVideoFrame_ = false;
         videoFrameUs_ = frame.timestampUs;
+        showDocument(frame.document);
         videoPlayback_->reviewAt(frame.timestampUs);
     }
     const QUrl source(video_->source);
@@ -1049,39 +986,27 @@ void Editor::commitVideoFrame() {
     if (!video_ || videoFrameUs_ < 0 || doc_.image.isNull()) return;
     if (doc_.dirty) video_->dirty = true;
     auto document = doc_;
-    if (!editingId_.isEmpty()) {
-        for (auto &note : document.notes) {
-            if (note.id != editingId_ || note.movementSource || !note.comment.trimmed().isEmpty()) continue;
-            if (note.id == draftId_) {
-                // OCR can finish before the user writes anything. Keep the
-                // committed notes, excluding this draft and any parent card
-                // created for it; the live document still owns its OCR result.
-                document.notes = editingBaseline_.notes;
-            } else {
-                // Clearing an existing comment is temporary until editing ends.
-                // Preserve its text while keeping newly recognised metadata.
-                for (const auto &before : editingBaseline_.notes)
-                    if (before.id == note.id) { note.comment = before.comment; break; }
-            }
-            break;
-        }
-    }
+    document.notes = history_.committedNotes(doc_);
     // This is an editable-frame snapshot, not an export boundary. Serialising
     // it here used to validate an unfinished comment from an OCR callback and
     // let the resulting exception escape through Qt's event loop.
-    const bool annotated = std::any_of(document.notes.cbegin(), document.notes.cend(), [](const Note &note) {
-        return !note.comment.trimmed().isEmpty() || !note.recognizedText.value("text").toString().trimmed().isEmpty();
-    }) || (document.layout && !movementMarkers(*document.layout, document.notes).isEmpty());
-    auto it = std::find_if(video_->frames.begin(), video_->frames.end(), [this](const VideoFrame &frame) {
-        return frame.timestampUs == videoFrameUs_;
-    });
+    const bool annotated = hasEditableVideoFrame(document);
+    auto &frames = video_->frames;
+    auto it = std::lower_bound(frames.begin(), frames.end(), videoFrameUs_,
+        [](const VideoFrame &frame, qint64 time) { return frame.timestampUs < time; });
+    const bool exists = it != frames.end() && it->timestampUs == videoFrameUs_;
     if (annotated) {
-        if (it == video_->frames.end()) video_->frames.append({videoFrameUs_, std::move(document)});
-        else it->document = std::move(document);
-    } else if (it != video_->frames.end()) video_->frames.erase(it);
-    std::sort(video_->frames.begin(), video_->frames.end(), [](const VideoFrame &a, const VideoFrame &b) {
-        return a.timestampUs < b.timestampUs;
-    });
+        if (exists) {
+            // Most edits only change text or geometry. Avoid rebuilding every
+            // timeline marker and recounting every other frame on each commit.
+            const bool sameCount = documentAnnotationCount(it->document) == documentAnnotationCount(document);
+            it->document = std::move(document);
+            if (sameCount) return;
+        } else frames.insert(it, VideoFrame{videoFrameUs_, std::move(document)});
+    } else if (exists) {
+        history_.retireFrame(std::move(document));
+        frames.erase(it);
+    } else return;
     updateVideoFrames();
 }
 void Editor::showVideoPreview(const QSize &size, qint64 timestampUs) {
@@ -1090,8 +1015,9 @@ void Editor::showVideoPreview(const QSize &size, qint64 timestampUs) {
     const bool changeSurface = !videoPreview_ || !preserveView;
     const auto previousOrigin = imageScroll_->imageOrigin();
     if (!videoPreview_) {
-        finishNoteEdit(); commitVideoFrame(); resetLayoutTools();
-        doc_ = {}; videoFrameUs_ = -1; undoHistory_.clear(); redoHistory_.clear();
+        finishNoteEdit(); commitVideoFrame(); cancelRegionRecognition(); resetLayoutTools();
+        history_.activate({});
+        doc_ = {}; videoFrameUs_ = -1;
         ++generation_; // Invalidate analysis belonging to the previous captured frame.
         renderNotes();
     }
@@ -1144,16 +1070,13 @@ void Editor::displayVideoFrame(const QImage &image, qint64 timestampUs) {
                 const auto capturedAt = next.createdAt; next.capture = video_->capture; next.capture["capturedAt"] = capturedAt;
             }
         }
-        switchingVideoFrame_ = true;
-        setDocument(std::move(next));
-        switchingVideoFrame_ = false;
         videoFrameUs_ = timestampUs;
+        showDocument(std::move(next));
         video_->positionMs = timestampUs / 1000;
         meta_->setText(tr("%1 × %2 · %3").arg(doc_.image.width()).arg(doc_.image.height()).arg(videoTimeLabel(timestampUs / 1000)));
         updatePageContextLabel();
         updateVideoFrames();
     } catch (const std::exception &error) {
-        switchingVideoFrame_ = false;
         showError(QString::fromUtf8(error.what()));
     }
 }
@@ -1166,8 +1089,14 @@ void Editor::reviewVideoFrame(qint64 timestampUs) {
     if (it == video_->frames.cend()) return;
     const auto document = it->document;
     videoPlayback_->reviewAt(timestampUs);
-    switchingVideoFrame_ = true; setDocument(document); switchingVideoFrame_ = false;
-    videoFrameUs_ = timestampUs; video_->positionMs = timestampUs / 1000;
+    if (videoFrameUs_ != timestampUs || !hasDocument()) {
+        videoFrameUs_ = timestampUs;
+        showDocument(document);
+    } else {
+        detailsStack_->setEnabled(true);
+        updateControls();
+    }
+    video_->positionMs = timestampUs / 1000;
     meta_->setText(tr("%1 × %2 · %3").arg(doc_.image.width()).arg(doc_.image.height()).arg(videoTimeLabel(timestampUs / 1000)));
     updatePageContextLabel();
     updateVideoFrames();
@@ -1175,7 +1104,7 @@ void Editor::reviewVideoFrame(qint64 timestampUs) {
 void Editor::updateVideoFrames() {
     if (!video_) return;
     QVector<QPair<qint64, int>> frames;
-    for (const auto &frame : video_->frames) frames.append({frame.timestampUs, annotationCount(frame.document)});
+    for (const auto &frame : video_->frames) frames.append({frame.timestampUs, documentAnnotationCount(frame.document)});
     videoPlayback_->setAnnotatedFrames(frames);
 }
 void Editor::syncVideoGeometry() {
@@ -1190,22 +1119,16 @@ VideoProject Editor::videoProject() {
     return *video_;
 }
 int Editor::totalAnnotationCount() {
-    if (imageSet_) { finishNoteEdit(); commitSetPage(); return imageSetAnnotationCount(*imageSet_); }
-    if (video_) { finishNoteEdit(); commitVideoFrame(); return videoAnnotationCount(*video_); }
-    return annotationCount(doc_);
+    finishNoteEdit();
+    if (imageSet_) { commitSetPage(); return imageSetAnnotationCount(*imageSet_); }
+    if (video_) { commitVideoFrame(); return videoAnnotationCount(*video_); }
+    return documentAnnotationCount(doc_);
 }
 QByteArray Editor::projectBytes() {
     finishNoteEdit(); commitVideoFrame();
     if (imageSet_) { commitSetPage(); return serializeImageSet(*imageSet_); }
     if (video_ && videoPreview_) video_->positionMs = videoPlayback_->positionMs();
     return video_ ? serializeVideoProject(*video_) : serializeDocument(doc_, true);
-}
-QByteArray Editor::feedbackBytes(bool embed, bool /*compress*/) {
-    finishNoteEdit(); commitVideoFrame();
-    if (imageSet_) { commitSetPage(); FeedbackExportOptions setOptions; setOptions.mode = embed ? ImageExportMode::Embedded : ImageExportMode::None; setOptions.includeRecognizedText = preferences_.includeRecognizedText; setOptions.includeWindowTitle = preferences_.includeWindowTitle; return buildImageSetFeedbackBundle(*imageSet_, setOptions).json; }
-    FeedbackExportOptions options; options.mode = embed ? ImageExportMode::Embedded : ImageExportMode::None;
-    options.includeRecognizedText = preferences_.includeRecognizedText; options.includeWindowTitle = preferences_.includeWindowTitle;
-    return video_ ? serializeVideoFeedback(*video_, options) : serializeFeedback(doc_, options);
 }
 void Editor::toggleMaximized() {
     if (!isMaximized()) {
@@ -1230,6 +1153,8 @@ void Editor::toggleFullscreen() {
         beforeFullscreenState_ = windowState() & ~Qt::WindowMinimized;
         beforeFullscreenGeometry_ = isMaximized() ? normalGeometry() : geometry();
         beforeFullscreenOrigin_ = imageScroll_->imageOrigin();
+        beforeFullscreenGeneration_ = generation_;
+        beforeFullscreenZoom_ = canvas_->zoom();
         if (isMaximized()) {
             // Windows 上窗口处于最大化状态时直接 showFullScreen() 不生效，
             // 需要先退出最大化，再在下一次事件循环中进入全屏。
@@ -1245,12 +1170,13 @@ void Editor::toggleFullscreen() {
             if (beforeFullscreenGeometry_.isValid())
                 setGeometry(beforeFullscreenGeometry_);
         }
-        const int generation = generation_;
+        // An origin saved for another page or zoom no longer describes this image.
+        const int generation = beforeFullscreenGeneration_;
         const QPointF position = beforeFullscreenOrigin_;
-        QTimer::singleShot(0, this, [this, generation, position] {
-            if (generation == generation_ && !isFullScreen()) {
+        const double scale = beforeFullscreenZoom_;
+        QTimer::singleShot(0, this, [this, generation, position, scale] {
+            if (generation == generation_ && !isFullScreen() && !fitted_ && qFuzzyCompare(scale, canvas_->zoom()))
                 imageScroll_->setImageOrigin(position);
-            }
         });
     }
     updateFullscreenButton();
@@ -1357,7 +1283,8 @@ void Editor::zoomAt(double value, QPointF viewportAnchor) {
 }
 void Editor::updateZoomLabel() {
     zoomDeviceRatio_ = canvas_->devicePixelRatioF();
-    zoom_->setText(QString::number(qRound(canvas_->zoom() * zoomDeviceRatio_ * 100)) + "%");
+    const double percent = canvas_->zoom() * zoomDeviceRatio_ * 100;
+    zoom_->setText((percent < 3 ? QString::number(percent, 'f', 1) : QString::number(qRound(percent))) + "%");
 }
 void Editor::fitShell() {
     if (!shell_)
@@ -1379,10 +1306,6 @@ void Editor::resizeEvent(QResizeEvent *e) {
     if (emptyWell_)
         emptyWell_->setGeometry(imageScroll_->viewport()->rect());
     updateToolbar();
-    if (fitted_)
-        QTimer::singleShot(0, this, [this] {
-            if (fitted_) fit();
-        });
 }
 void Editor::setPreferences(const AppSettings &settings) {
     const bool recognitionChanged = preferences_.regionOcrEnabled != settings.regionOcrEnabled;
@@ -1459,17 +1382,13 @@ void Editor::updateControls() {
     for (int i = 0; i < modes_.size(); i++)
         modes_[i]->setEnabled(!playingVideo && canAnnotate);
     if (auto global = findChild<QPushButton *>("addGlobalNote")) global->setEnabled(!playingVideo && canAnnotate);
-    if (playingVideo) explosion_->setEnabled(false);
-    else if (videoPreview_) explosion_->setEnabled(canAnnotate);
+    explosion_->setEnabled(!playingVideo && canAnnotate &&
+                           (videoPreview_ || doc_.layout.has_value() || doc_.blocksDetected));
     for (int i = 0; i < modes_.size(); i++)
         modes_[i]->setChecked(i == (componentEditing_ ? (layoutCanvas_->drawingMode() ? Canvas::Rectangle : Canvas::Smart) : canvas_->mode()));
-    bool pendingDraft = false;
-    if (!editingId_.isEmpty() && !draftId_.isEmpty()) {
-        for (const auto &note : doc_.notes)
-            if (note.id == draftId_) { pendingDraft = !note.comment.trimmed().isEmpty(); break; }
-    }
-    undo_->setEnabled(!undoHistory_.isEmpty() || pendingDraft);
-    redo_->setEnabled(!redoHistory_.isEmpty());
+    const bool pending = history_.pendingChange(doc_);
+    undo_->setEnabled(history_.canUndo() || pending);
+    redo_->setEnabled(history_.canRedo() && !pending);
     notesToggle_->setChecked(!detailsStack_->isHidden());
     notesToggle_->setToolTip(detailsStack_->isHidden() ? tr("展开批注框") : tr("收起批注框"));
     for (auto it = outputButtons_.begin(); it != outputButtons_.end(); ++it)
@@ -1488,17 +1407,23 @@ void Editor::renderNotes() {
     if (renderingNotes_) return;
     renderingNotes_ = true;
     const auto markers = doc_.layout ? movementMarkers(*doc_.layout, doc_.notes) : QVector<MovementMarker>{};
-    const auto orphanKey = [](const QRectF &source) {
-        return "__mv_" + QString::number(qint64(source.left())) + "_" + QString::number(qint64(source.top()));
-    };
-    QSet<QString> retained;
-    for (const auto &note : doc_.notes) retained.insert(note.id);
-    // A focus-out or OCR refresh can happen between a button press and release.
-    // Keep movement-only cards alive while their movement still exists.
-    for (const auto &marker : markers)
-        if (marker.noteIndex < 0) retained.insert(orphanKey(marker.source));
+    QSet<QString> noteIds, orphanIds;
+    QHash<int, QString> orphanKeys;
+    for (const auto &note : doc_.notes) noteIds.insert(note.id);
+    // Nested movements can share a top-left corner. Imported note IDs are
+    // arbitrary, so a generated movement key must also avoid the real IDs.
+    for (const auto &marker : markers) {
+        if (marker.noteIndex >= 0) continue;
+        auto key = "__mv_" + noteSourceKey(marker.source);
+        while (noteIds.contains(key) || orphanIds.contains(key)) key.prepend('_');
+        orphanKeys.insert(marker.number, key);
+        orphanIds.insert(key);
+    }
+    // Retain cards across a focus-out or OCR refresh, but never reuse a
+    // movement placeholder as a text editor when switching documents.
     for (auto it = noteCards_.begin(); it != noteCards_.end();) {
-        if (!retained.contains(it.key())) {
+        const bool orphan = it.value() && it.value()->property("orphanMovement").toBool();
+        if (!(orphan ? orphanIds : noteIds).contains(it.key())) {
             if (it.value()) {
                 noteLayout_->removeWidget(it.value());
                 // A frame switch can leave the old card queued for deletion for
@@ -1513,8 +1438,9 @@ void Editor::renderNotes() {
             it = noteCards_.erase(it);
         } else ++it;
     }
-    emptyNotes_->setVisible(annotationCount(doc_) == 0);
-    noteCount_->setText(tr("批注 %1 条").arg(annotationCount(doc_)));
+    const auto count = doc_.notes.size() + orphanKeys.size();
+    emptyNotes_->setVisible(count == 0);
+    noteCount_->setText(tr("批注 %1 条").arg(count));
     int number = 0;
     for (const auto &n : doc_.notes) {
         QWidget *card = noteCards_.value(n.id);
@@ -1617,22 +1543,42 @@ void Editor::renderNotes() {
             recognized->setExpanded(false); recognitionLayout->addWidget(recognized);
             l->addWidget(recognition);
             recognized->started = [this, id=n.id] { beginNoteEdit(id); };
-            recognized->finished = [this, id=n.id] { QTimer::singleShot(0, this, [this,id] { if (editingId_ == id) finishNoteEdit(); }); };
+            recognized->finished = [this, id=n.id] {
+                QTimer::singleShot(0, this, [this, id, generation = generation_] {
+                    if (generation == generation_ && history_.editingId() == id) finishNoteEdit();
+                });
+            };
             recognized->cancelled = [this] { cancelNoteEdit(); };
             connect(recognized, &QPlainTextEdit::textChanged, this, [this,recognized,id=n.id] {
                 recognized->fitContent();
                 if (renderingNotes_) return;
+                const auto value = limitedText(recognized->toPlainText(), 500);
                 beginNoteEdit(id);
-                auto value = recognized->toPlainText().left(500);
-                if (!value.isEmpty() && value.back().isHighSurrogate()) value.chop(1);
                 if (recognized->toPlainText() != value) { QSignalBlocker blocker(recognized); recognized->setPlainText(value); }
                 for (auto &note : doc_.notes) if (note.id == id) {
-                    if (value.trimmed().isEmpty()) updateRecognizedText(id, {{"text", ""}, {"edited", true}});
-                    else { auto metadata = note.recognizedText; metadata.insert("text", value); metadata.insert("edited", true); metadata.remove("confidence"); updateRecognizedText(id, metadata); }
+                    const auto *before = history_.originalNote();
+                    if (before && value == before->recognizedText.value("text").toString()) {
+                        history_.restoreRecognition(doc_, *before);
+                    } else if (value.trimmed().isEmpty()) {
+                        updateRecognizedText(id, {{"text", ""}, {"edited", true}});
+                    } else {
+                        // Deleting all characters installs a cleared marker. If the
+                        // user then types a replacement, recover the original engine.
+                        auto metadata = note.recognizedText;
+                        if (!metadata.contains("engine")) {
+                            if (before) metadata = before->recognizedText;
+                            if (!metadata.contains("engine")) metadata["engine"] = "manual";
+                        }
+                        metadata["text"] = value;
+                        metadata["edited"] = true;
+                        metadata.remove("confidence");
+                        updateRecognizedText(id, metadata);
+                    }
                     break;
                 }
                 doc_.dirty = true;
                 emit projectEdited();
+                updateControls();
             });
             connect(clearRecognition, &QPushButton::clicked, this, [this,id=n.id] {
                 finishNoteEdit(); remember();
@@ -1657,32 +1603,32 @@ void Editor::renderNotes() {
                 text->setExpanded(!text->isExpanded());
                 if (text->isExpanded()) revealNote(id);
             });
-            text->setExpanded(n.id == editingId_);
+            text->setExpanded(n.id == history_.editingId());
             noteCards_.insert(n.id, card); noteEditors_.insert(n.id, text);
             text->started = [this, id=n.id] { beginNoteEdit(id); };
-            text->finished = [this, id=n.id] { QTimer::singleShot(0, this, [this,id] { if (editingId_ == id) finishNoteEdit(); }); };
+            text->finished = recognized->finished;
             text->cancelled = [this] { cancelNoteEdit(); };
             connect(text, &QPlainTextEdit::textChanged, this, [this,text,id=n.id] {
                 text->fitContent();
                 if (renderingNotes_) return;
+                // Selecting the note synchronously redraws unfocused editors
+                // from the model. Keep the incoming edit across that redraw.
+                const auto value = limitedText(text->toPlainText(), 10000);
                 beginNoteEdit(id);
-                QString value = text->toPlainText();
-                if (value.size() > 10000) { value.truncate(10000); QSignalBlocker blocker(text); text->setPlainText(value); }
+                if (text->toPlainText() != value) { QSignalBlocker blocker(text); text->setPlainText(value); }
                 for (auto &note : doc_.notes) if (note.id == id) {
-                    note.comment=value;
-                    note.updatedAt=timestamp();
-                    editingTimestampUpdated_=true;
+                    note.comment = value;
                     break;
                 }
                 doc_.dirty = true;
                 emit projectEdited();
                 canvas_->refresh();
-                if (layoutCanvas_) layoutCanvas_->setAnnotations(doc_.notes);
+                if (layoutCanvas_) layoutCanvas_->setAnnotations(doc_.notes, doc_.embeddedImages);
                 revealNote(id);
                 updateControls();
             });
             connect(text, &QPlainTextEdit::cursorPositionChanged, this, [this,text,id=n.id] {
-                if (!renderingNotes_ && text->hasFocus() && editingId_ == id) revealNote(id);
+                if (!renderingNotes_ && text->hasFocus() && history_.editingId() == id) revealNote(id);
             });
             connect(edit, &QPushButton::clicked, this, [this,id=n.id] { focusNote(id); });
             connect(remove, &QPushButton::clicked, this, [this,id=n.id] {
@@ -1713,13 +1659,13 @@ void Editor::renderNotes() {
                               ? tr("属于上级 · %1").arg(coordinates) : coordinates);
         position->setToolTip(coordinates);
         auto text = static_cast<InlineNoteEdit *>(noteEditors_.value(n.id).data());
-        if (!text->hasFocus() && text->toPlainText()!=n.comment) { QSignalBlocker blocker(text); text->setPlainText(n.comment); }
+        if ((!text->hasFocus() || history_.editingId() != n.id) && text->toPlainText()!=n.comment) { QSignalBlocker blocker(text); text->setPlainText(n.comment); }
         text->setAccessibleName(tr("批注 %1 内容").arg(number));
         text->fitContent();
         auto recognition = card->findChild<QWidget *>("recognizedTextSection");
         auto recognized = static_cast<InlineNoteEdit *>(recognition->findChild<QPlainTextEdit *>("recognizedText_" + n.id));
         const auto recognizedText = n.recognizedText["text"].toString();
-        if (!recognized->hasFocus() && recognized->toPlainText() != recognizedText) { QSignalBlocker blocker(recognized); recognized->setPlainText(recognizedText); }
+        if ((!recognized->hasFocus() || history_.editingId() != n.id) && recognized->toPlainText() != recognizedText) { QSignalBlocker blocker(recognized); recognized->setPlainText(recognizedText); }
         recognized->fitContent();
         recognition->setVisible(!recognizedText.isEmpty());
         noteLayout_->insertWidget(number-1,card,0,Qt::AlignTop);
@@ -1729,7 +1675,7 @@ void Editor::renderNotes() {
         for (const auto &marker : markers) {
             if (marker.noteIndex >= 0)
                 continue; // already shown as a note card
-            const QString key = orphanKey(marker.source);
+            const QString key = orphanKeys.value(marker.number);
             QWidget *card = noteCards_.value(key);
             if (!card) {
                 auto frame = new QFrame(noteContainer_);
@@ -1784,50 +1730,22 @@ void Editor::renderNotes() {
     renderingNotes_ = false;
 }
 void Editor::beginNoteEdit(const QString &id) {
-    if (finishingEdit_ || editingId_==id) return;
+    if (history_.editingId() == id) return;
     finishNoteEdit();
     collapseOtherNotes(id);
-    editingBaseline_={doc_.notes,doc_.layout}; editingWasDirty_=doc_.dirty; editingTimestampUpdated_=false; editingId_=id;
-    canvas_->select({id});
+    history_.begin(doc_, id);
+    canvas_->select(id);
 }
 void Editor::finishNoteEdit() {
-    if (editingId_.isEmpty() || finishingEdit_) return;
-    finishingEdit_=true;
-    const QString id=editingId_;
-    for (auto &note : doc_.notes) if (note.id==id) {
-        note.comment=note.comment.trimmed();
-        if (note.comment.isEmpty() && id!=draftId_)
-            for (const auto &before : editingBaseline_.notes) if (before.id==id) note.comment=before.comment;
-        break;
-    }
-    if (id==draftId_) {
-        const auto draft = std::find_if(doc_.notes.cbegin(), doc_.notes.cend(),
-                                       [&](const Note &note) { return note.id == id; });
-        // An empty/cancelled child also rolls back its automatically added card.
-        if (draft != doc_.notes.cend() && draft->comment.isEmpty()) doc_.notes = editingBaseline_.notes;
-    }
-    const bool modified=doc_.notes!=editingBaseline_.notes;
-    if (modified) {
-        for (auto &note : doc_.notes) if (note.id==id) {
-            const auto before = std::find_if(editingBaseline_.notes.cbegin(), editingBaseline_.notes.cend(),
-                                             [&](const Note &candidate) { return candidate.id == id; });
-            if (id != draftId_ && !editingTimestampUpdated_ &&
-                (before == editingBaseline_.notes.cend() || note.updatedAt == before->updatedAt))
-                note.updatedAt = timestamp();
-            break;
-        }
-        undoHistory_.append(editingBaseline_); if (undoHistory_.size()>60) undoHistory_.removeFirst(); redoHistory_.clear();
-    }
-    doc_.dirty=editingWasDirty_ || modified;
-    editingId_.clear(); draftId_.clear(); editingTimestampUpdated_ = false;
-    finishingEdit_=false;
+    if (!history_.editing()) return;
+    history_.commit(doc_);
     changed(false);
 }
 void Editor::cancelNoteEdit() {
-    if (editingId_.isEmpty()) return;
-    doc_.notes=editingBaseline_.notes; doc_.dirty=editingWasDirty_;
-    editingId_.clear(); draftId_.clear(); editingTimestampUpdated_ = false;
-    canvas_->select({}); changed(false);
+    if (!history_.editing()) return;
+    history_.cancel(doc_);
+    canvas_->select({});
+    changed(false);
 }
 void Editor::collapseOtherNotes(const QString &id) {
     for (auto it=noteEditors_.begin();it!=noteEditors_.end();++it) {
@@ -1838,14 +1756,16 @@ void Editor::collapseOtherNotes(const QString &id) {
     }
 }
 void Editor::revealNote(const QString &id) {
-    QTimer::singleShot(0,this,[this,id] {
+    QTimer::singleShot(0, this, [this, id, generation = generation_] {
+        if (generation != generation_) return;
         auto text=noteEditors_.value(id);
-        if (!text || text->isHidden() || !noteCards_.value(id) || (!editingId_.isEmpty() && editingId_!=id)) return;
+        if (!text || text->isHidden() || !noteCards_.value(id) || (history_.editing() && history_.editingId()!=id)) return;
         noteLayout_->activate();
         // The range update follows the new card/expanded editor geometry in Qt's layout queue.
-        QTimer::singleShot(0,this,[this,id] {
+        QTimer::singleShot(0, this, [this, id, generation] {
+            if (generation != generation_) return;
             auto text=noteEditors_.value(id);
-            if (!text || !noteCards_.value(id) || (!editingId_.isEmpty() && editingId_!=id)) return;
+            if (!text || !noteCards_.value(id) || (history_.editing() && history_.editingId()!=id)) return;
             const QPoint position=text->mapTo(noteContainer_,text->hasFocus() ? text->cursorRect().center() : QPoint(0,0));
             notesScroll_->ensureVisible(position.x(),position.y(),8,38);
         });
@@ -1864,8 +1784,8 @@ void Editor::focusNote(const QString &id) {
         revealNote(id);
     }
     // Newly inserted cards may not be focusable until their first layout pass.
-    QTimer::singleShot(0,this,[this,id] {
-        if (editingId_!=id) return;
+    QTimer::singleShot(0, this, [this, id, generation = generation_] {
+        if (generation != generation_ || history_.editingId() != id) return;
         if (auto text=noteEditors_.value(id)) { text->setFocus(Qt::OtherFocusReason); revealNote(id); }
     });
     updateControls();
@@ -1882,8 +1802,7 @@ void Editor::editNote(Note note, bool fresh, QPoint) {
         if (doc_.notes.size() + 1 + (parent ? 1 : 0) > MaxNotes) {
             showError(tr("最多支持 1000 条批注")); return;
         }
-        editingBaseline_={doc_.notes,doc_.layout}; editingWasDirty_=doc_.dirty; editingTimestampUpdated_=false;
-        editingId_=note.id; draftId_=note.id;
+        history_.begin(doc_, note.id, true);
         if (parent) doc_.notes.append(*parent);
         doc_.notes.append(note);
         normalizeNoteParents(doc_);
@@ -1972,10 +1891,9 @@ void Editor::recognizeNextRegion() {
             [self, generation, documentId, id, key](OcrResult result) {
                 if (!self || !self->preferences_.regionOcrEnabled || generation != self->recognitionGeneration_ || documentId != self->doc_.id) return;
                 for (auto &current : self->doc_.notes) {
-                    if (current.id != id || current.recognizedText.value("edited") == true ||
+                    if (current.id != id || !current.recognizedText.isEmpty() ||
                         !self->recognizedRegions_.contains(id) || self->recognizedRegions_.value(id) != key) continue;
-                    QString text = result.text().trimmed().left(500);
-                    if (!text.isEmpty() && text.back().isHighSurrogate()) text.chop(1);
+                    const auto text = limitedText(result.text().trimmed(), 500);
                     if (result.ok && !text.isEmpty()) {
 #ifdef Q_OS_WIN
                         const QString engine = "windows-ocr";
@@ -1987,10 +1905,7 @@ void Editor::recognizeNextRegion() {
                         current.recognizedText = {{"text", text}, {"engine", engine}};
                         if (!result.engineLanguage.isEmpty()) current.recognizedText.insert("language", result.engineLanguage.left(100));
                         self->updateRecognizedText(id, current.recognizedText);
-                        // An OCR completion must survive cancelling a concurrent comment draft.
-                        for (auto &baseline : self->editingBaseline_.notes)
-                            if (baseline.id == id && baseline.recognizedText.value("edited") != true) baseline.recognizedText = current.recognizedText;
-                        if (!self->editingId_.isEmpty()) self->editingWasDirty_ = true;
+                        self->history_.keepRecognition(current);
                         self->changed();
                     }
                     break;
@@ -2014,13 +1929,19 @@ void Editor::editMovement(QRectF source, QRectF destination) {
 void Editor::addManualRegion(QRect area) {
     finishNoteEdit();
     try {
-        if (!doc_.layout) doc_.layout=createLayout(doc_.image.size(),doc_.candidates);
-        if (!splitBaseline_) splitBaseline_=doc_.layout;
-        remember();
-        addLayoutRegion(*doc_.layout, area);
+        area = area.intersected(doc_.image.rect());
+        if (area.isEmpty()) return;
+        const auto before = doc_.layout ? *doc_.layout : createLayout(doc_.image.size(), doc_.candidates);
+        auto after = before;
+        if (addLayoutRegion(after, area).isEmpty()) return;
+        // Do not consume redo on a failed cut. As in the component editor,
+        // a reusable outline alone has no feedback to save.
+        history_.rememberLayout(before);
+        history_.remember(doc_);
+        doc_.layout = std::move(after);
         if (layoutCanvas_) layoutCanvas_->setState(*doc_.layout);
         canvas_->setLayoutPreview(true);
-        changed();
+        changed(false);
         Note note; note.isPoint=false; note.rect=area;
         editNote(note,true,{});
     } catch(const std::exception &error) { showError(QString::fromUtf8(error.what())); }
@@ -2088,10 +2009,19 @@ bool Editor::eventFilter(QObject *object, QEvent *event) {
             card = card->parentWidget();
         }
         if (card && card->property("movementSource").isValid()) {
-            const auto source = card->property("movementSource").toRectF();
-            const auto destination = card->property("movementDestination").toRectF();
-            // Creating a text note rebuilds the orphan card; finish this mouse event first.
-            QTimer::singleShot(0, this, [this, source, destination] { editMovement(source, destination); });
+            // The card can be removed, moved or replaced while the click is queued.
+            const auto id = card->property("noteId").toString();
+            QTimer::singleShot(0, this, [this, id, generation = generation_] {
+                if (generation != generation_) return;
+                const auto current = noteCards_.value(id);
+                if (!current || !current->property("movementSource").isValid()) return;
+                if (!current->property("orphanMovement").toBool()) {
+                    focusNote(id);
+                    return;
+                }
+                editMovement(current->property("movementSource").toRectF(),
+                             current->property("movementDestination").toRectF());
+            });
             return true;
         }
     }
@@ -2102,6 +2032,9 @@ bool Editor::eventFilter(QObject *object, QEvent *event) {
         // its construction-time size and its button showed as a sliver in the corner.
         if (event->type() == QEvent::Resize) {
             const QSize area = static_cast<QResizeEvent *>(event)->size();
+            // Opening a note, the page strip or the Agent banner can change the
+            // viewport without a window resize. Keep manual pan and zoom untouched.
+            if (fitted_) fit();
             if (wave_)
                 wave_->resize(area);
             if (emptyWell_)
@@ -2226,16 +2159,22 @@ void Editor::setCopyJsonTextWithImage(bool enabled) {
     emit exportPreferencesChanged(preferences_.imageExportMode, enabled);
     updateToolbar();
 }
+QString Editor::copyFeedbackText() {
+    const bool embed = preferences_.copyJsonTextWithImage;
+    QApplication::clipboard()->setText(QString::fromUtf8(agentFeedback(embed)));
+    return embed ? tr("JSON 文本已复制（包含原图编码）") : tr("JSON 文本已复制（不含原图编码）");
+}
+QString Editor::copyFeedbackFiles(const FeedbackBundle &bundle) {
+    const auto urls = writeClipboardFeedback(bundle, preferences_.feedbackDir);
+    auto mime = new QMimeData;
+    mime->setUrls(urls);
+    QApplication::clipboard()->setMimeData(mime);
+    return tr("JSON 与配套图片文件已复制");
+}
 void Editor::copyJsonText() {
-    finishNoteEdit();
     if (!hasDocument() && !video_) return;
     try {
-        FeedbackExportOptions options;
-        options.mode = preferences_.copyJsonTextWithImage ? ImageExportMode::Embedded : ImageExportMode::None;
-        options.preview = false;
-        const auto bundle = agentFeedbackBundle(options);
-        QApplication::clipboard()->setText(QString::fromUtf8(bundle.json));
-        toast(preferences_.copyJsonTextWithImage ? tr("JSON 文本已复制（包含原图编码）") : tr("JSON 文本已复制（不含原图编码）"));
+        toast(copyFeedbackText());
     } catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
 }
 void Editor::showJsonHelp() {
@@ -2256,20 +2195,12 @@ void Editor::showJsonHelp() {
     help.exec();
 }
 void Editor::copyJson() {
-    finishNoteEdit();
     if (!hasDocument() && !video_) return;
     try {
         FeedbackExportOptions options;
         options.mode = preferences_.imageExportMode == ImageExportMode::Embedded ? ImageExportMode::Embedded : ImageExportMode::File;
-        options.preview = false;
-        const auto bundle = agentFeedbackBundle(options);
-        const QString path = writeFeedbackTempBundle(bundle, preferences_.feedbackDir);
-        cleanupOldFeedbackTempFiles(path, preferences_.feedbackDir);
-        auto mime = new QMimeData;
-        mime->setUrls(feedbackBundleUrls(path, bundle));
-        QApplication::clipboard()->setMimeData(mime);
-        toast(tr("JSON 与配套图片文件已复制"));
-    } catch(const std::exception &error) { showError(QString::fromUtf8(error.what())); }
+        toast(copyFeedbackFiles(agentFeedbackBundle(options)));
+    } catch (const std::exception &error) { showError(QString::fromUtf8(error.what())); }
 }
 void Editor::changed(bool contentChanged) {
     normalizeNoteParents(doc_);
@@ -2277,29 +2208,41 @@ void Editor::changed(bool contentChanged) {
         doc_.dirty = true;
         emit projectEdited();
     }
-    if (video_) { if (contentChanged) video_->dirty = true; commitVideoFrame(); }
-    if (imageSet_) { if (contentChanged) imageSet_->dirty = true; commitSetPage(); updateSetPages(); }
+    if (video_) commitVideoFrame();
+    if (imageSet_) { commitSetPage(); updateSetPages(); }
     canvas_->refresh();
     if (layoutCanvas_)
-        layoutCanvas_->setAnnotations(doc_.notes);
+        layoutCanvas_->setAnnotations(doc_.notes, doc_.embeddedImages);
     renderNotes();
     updateControls();
     scheduleRegionRecognition();
 }
 void Editor::remember() {
     finishNoteEdit();
-    undoHistory_.append({doc_.notes, doc_.layout});
-    if (undoHistory_.size() > 60)
-        undoHistory_.removeFirst();
-    redoHistory_.clear();
+    history_.remember(doc_);
 }
-void Editor::restore(Snapshot snapshot) {
+void Editor::restore(EditorHistory::Snapshot snapshot) {
     const bool layoutChanged = doc_.layout != snapshot.layout;
     const bool contentChanged = doc_.dirty || doc_.notes != snapshot.notes ||
+                                !std::equal(doc_.embeddedImages.cbegin(), doc_.embeddedImages.cend(),
+                                            snapshot.embeddedImages.cbegin(), snapshot.embeddedImages.cend(),
+                                            [](const EmbeddedImage &a, const EmbeddedImage &b) {
+                                                return a.id == b.id && a.rect == b.rect;
+                                            }) ||
                                 (doc_.layout ? exportLayoutChanges(*doc_.layout) : QJsonArray()) !=
                                     (snapshot.layout ? exportLayoutChanges(*snapshot.layout) : QJsonArray());
+    // A drag invalidates the old OCR request. Undoing the drag must likewise
+    // reject a late result for the moved region, but layout remaps keep pixels.
+    if (!layoutChanged) {
+        for (const auto &note : snapshot.notes) {
+            const auto it = recognizedRegions_.find(note.id);
+            if (it != recognizedRegions_.end() && it.value() != recognitionKey(note))
+                recognizedRegions_.erase(it);
+        }
+    }
     doc_.notes = std::move(snapshot.notes);
-    doc_.layout = snapshot.layout ? std::move(snapshot.layout) : splitBaseline_;
+    doc_.layout = std::move(snapshot.layout);
+    doc_.embeddedImages = std::move(snapshot.embeddedImages);
     if (layoutCanvas_ && doc_.layout)
         layoutCanvas_->setState(*doc_.layout);
     if (layoutChanged)
@@ -2310,17 +2253,11 @@ void Editor::restore(Snapshot snapshot) {
 }
 void Editor::undo() {
     finishNoteEdit();
-    if (undoHistory_.isEmpty())
-        return;
-    redoHistory_.append({doc_.notes, doc_.layout});
-    restore(undoHistory_.takeLast());
+    if (auto snapshot = history_.undo(doc_)) restore(std::move(*snapshot));
 }
 void Editor::redo() {
     finishNoteEdit();
-    if (redoHistory_.isEmpty())
-        return;
-    undoHistory_.append({doc_.notes, doc_.layout});
-    restore(redoHistory_.takeLast());
+    if (auto snapshot = history_.redo(doc_)) restore(std::move(*snapshot));
 }
 void Editor::updateLayoutDismissButton() {
     if (!componentEditing_ || layoutCanvas_->selected().size() != 1) {
@@ -2361,7 +2298,7 @@ void Editor::setComponentEditing(bool enabled) {
     enabled = enabled && explosionActive_ && layoutCanvas_;
     componentEditing_ = enabled;
     if (enabled) {
-        layoutCanvas_->setAnnotations(doc_.notes);
+        layoutCanvas_->setAnnotations(doc_.notes, doc_.embeddedImages);
         layoutCanvas_->setZoom(canvas_->zoom());
         switchCanvas(layoutCanvas_);
         inspectorSeparator_->show();
@@ -2399,7 +2336,6 @@ void Editor::resetLayoutTools() {
     explosionActive_ = false;
     componentEditing_ = false;
 
-    splitBaseline_.reset();
     dismissLayout_->hide();
     inspectorSeparator_->hide();
     if (layoutCanvas_) {
@@ -2415,6 +2351,54 @@ void Editor::resetLayoutTools() {
     explosion_->setChecked(false);
     wave_->hide();
 }
+void Editor::commitLayoutChange() {
+    if (!layoutCanvas_ || !doc_.layout || doc_.layout == layoutCanvas_->state()) return;
+    remember();
+    const auto &before = *doc_.layout;
+    const auto &after = layoutCanvas_->state();
+    auto notes = remapNotes(doc_.notes, before, after);
+    QVector<int> owner;
+    const auto markers = movementMarkers(after, notes, &owner);
+    QSet<QString> removed;
+    if (after.groups.size() < before.groups.size()) {
+        for (const auto &movement : layoutMovements(before)) removed.insert(noteSourceKey(movement.source));
+        for (const auto &movement : layoutMovements(after)) removed.remove(noteSourceKey(movement.source));
+    }
+
+    // Ownership uses the same containment rules as drawing and export. A card
+    // tied to a subregion can belong to a larger movement without an exact match.
+    QVector<Note> result;
+    result.reserve(notes.size() + markers.size());
+    QSet<int> occupied;
+    for (int i = 0; i < notes.size(); ++i) {
+        auto &note = notes[i];
+        if (note.movementSource) {
+            const bool dismissed = removed.contains(noteSourceKey(*note.movementSource));
+            const bool hasText = !note.comment.trimmed().isEmpty();
+            const bool hasOcr = !note.recognizedText.value("text").toString().isEmpty();
+            if ((owner[i] < 0 || dismissed) && !hasText && !hasOcr) continue;
+            if (dismissed && hasText) {
+                note.movementSource.reset();
+                const auto parent = classifyParent(note.rect, after);
+                if (parent && parent->state == ParentState::Child) note.parent = parent;
+            } else if (owner[i] >= 0) occupied.insert(owner[i]);
+        }
+        result.append(std::move(note));
+    }
+    // A movement takes its place among future notes as soon as it is made.
+    for (int i = 0; i < markers.size() && result.size() < MaxNotes; ++i) {
+        if (occupied.contains(i)) continue;
+        Note note;
+        note.isPoint = false;
+        note.rect = markers[i].destination.toAlignedRect();
+        note.movementSource = markers[i].source;
+        result.append(std::move(note));
+    }
+    const bool modified = doc_.notes != result || exportLayoutChanges(before) != exportLayoutChanges(after);
+    doc_.notes = std::move(result);
+    doc_.layout = after;
+    changed(modified);
+}
 void Editor::setExplosionActive(bool enabled) {
     if (enabled && !ensureVideoAnnotationFrame()) return;
     if (!hasDocument() || enabled == explosionActive_)
@@ -2422,8 +2406,7 @@ void Editor::setExplosionActive(bool enabled) {
     if (enabled) {
         if (!doc_.layout)
             doc_.layout = createLayout(doc_.image.size(), doc_.candidates);
-        if (!splitBaseline_)
-            splitBaseline_ = doc_.layout;
+        history_.rememberLayout(*doc_.layout);
         if (!layoutCanvas_) {
             layoutCanvas_ = new LayoutCanvas(doc_.image, *doc_.layout, this);
             inspectorScroll_ = new QScrollArea(notesPanel_);
@@ -2439,59 +2422,7 @@ void Editor::setExplosionActive(bool enabled) {
             connect(layoutCanvas_, &LayoutCanvas::selectionChanged, this, &Editor::updateLayoutDismissButton);
             resizeInspector();
             static_cast<QVBoxLayout *>(notesPanel_->layout())->addWidget(inspectorScroll_);
-            connect(layoutCanvas_, &LayoutCanvas::changed, this, [this] {
-                if (!layoutCanvas_ || doc_.layout == layoutCanvas_->state())
-                    return;
-                const bool contentChanged = doc_.dirty || exportLayoutChanges(*doc_.layout) !=
-                                                              exportLayoutChanges(layoutCanvas_->state());
-                remember();
-                const auto notes = remapNotes(doc_.notes, *doc_.layout, layoutCanvas_->state());
-                auto orderedNotes = notes;
-                auto markers = movementMarkers(layoutCanvas_->state(), orderedNotes);
-                // A movement without text is the movement itself, so it follows the
-                // block: putting the block back leaves nothing to annotate.
-                QVector<QRectF> movedSources;
-                for (const auto &marker : markers)
-                    movedSources.append(marker.source);
-                orderedNotes.removeIf([&](const Note &note) {
-                    return note.movementSource && note.comment.trimmed().isEmpty() &&
-                           !movedSources.contains(*note.movementSource);
-                });
-                // Dismissing a moved selection keeps its written feedback as
-                // an ordinary annotation, independent of any later cuts.
-                if (layoutCanvas_->state().groups.size() < doc_.layout->groups.size()) {
-                    QSet<QString> removed;
-                    for (const auto &movement : layoutMovements(*doc_.layout))
-                        removed.insert(noteSourceKey(movement.source));
-                    for (const auto &movement : layoutMovements(layoutCanvas_->state()))
-                        removed.remove(noteSourceKey(movement.source));
-                    for (auto &note : orderedNotes) {
-                        if (!note.movementSource || !removed.contains(noteSourceKey(*note.movementSource)))
-                            continue;
-                        note.movementSource.reset();
-                        const auto parent = classifyParent(note.rect, layoutCanvas_->state());
-                        if (parent && parent->state == ParentState::Child)
-                            note.parent = parent;
-                    }
-                }
-                // A movement is an annotation as soon as it is made. Keep its place
-                // among later text notes even if no comment is ever entered.
-                markers = movementMarkers(layoutCanvas_->state(), orderedNotes);
-                for (const auto &marker : markers) {
-                    if (marker.noteIndex >= 0 || orderedNotes.size() >= MaxNotes)
-                        continue;
-                    Note note;
-                    note.isPoint = false;
-                    note.rect = marker.destination.toAlignedRect();
-                    note.movementSource = marker.source;
-                    orderedNotes.append(note);
-                }
-                // Dragging a component home removes the movement it belonged to.
-                const bool notesChanged = doc_.notes != orderedNotes;
-                doc_.notes = std::move(orderedNotes);
-                doc_.layout = layoutCanvas_->state();
-                changed(contentChanged || notesChanged);
-            });
+            connect(layoutCanvas_, &LayoutCanvas::changed, this, &Editor::commitLayoutChange);
             connect(layoutCanvas_, &LayoutCanvas::hintChanged, this, [this](const QString &hint) {
                 if (componentEditing_)
                     hint_->setText(hint);
@@ -2555,7 +2486,10 @@ void Editor::removeSelected() {
 }
 void Editor::deleteNote(const QString &id, std::optional<QRectF> movementSource) {
     finishNoteEdit();
-    remember();
+    // Finishing a blank draft can already have removed the selected card.
+    if (!movementSource && std::none_of(doc_.notes.cbegin(), doc_.notes.cend(),
+            [&](const Note &note) { return note.id == id; })) return;
+    history_.remember(doc_);
     if (movementSource) {
         Note note; note.id = id; note.isPoint = false; note.movementSource = movementSource;
         note.rect = movementSource->toAlignedRect(); doc_.notes.append(note);
@@ -2600,20 +2534,20 @@ bool Editor::saveProject() {
     // file-system root and the write failed (issue #39).
     const QString suggestion = QDir(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation))
                                    .filePath(tr("设计反馈.edithere"));
+    const int project = projectGeneration_;
     QString path = QFileDialog::getSaveFileName(this, tr("保存 EditHere 项目"),
                                                 projectPath_.isEmpty() ? suggestion : projectPath_,
                                                 tr("EditHere 项目 (*.edithere)"));
-    if (path.isEmpty())
+    if (path.isEmpty() || project != projectGeneration_)
         return false;
     if (!path.endsWith(".edithere", Qt::CaseInsensitive))
         path += ".edithere";
     try {
+        requireManualSaveTarget(path);
         const auto bytes = projectBytes();
         saveBytes(path, bytes);
         projectPath_ = path;
-        doc_.dirty = false;
-        if (imageSet_) { imageSet_->dirty = false; for (auto &page : imageSet_->pages) page.document.dirty = false; }
-        if (video_) { video_->dirty = false; for (auto &frame : video_->frames) frame.document.dirty = false; }
+        clearDirtyFlags();
         QString associationError;
         if (!QStandardPaths::isTestModeEnabled())
             registerProjectFileAssociation(&associationError);
@@ -2628,8 +2562,20 @@ bool Editor::saveProject() {
         return false;
     }
 }
-void Editor::setAgentSession(bool active) {
+void Editor::requireManualSaveTarget(const QString &dest) const {
+    if (!agentSession_ || agentOutput_.isEmpty()) return;
+    QStringList pageIds, frameIds;
+    if (imageSet_)
+        for (const auto &page : imageSet_->pages) pageIds.append(page.id);
+    if (video_)
+        for (const auto &frame : video_->frames) frameIds.append(frame.document.id);
+    requireUnreservedSavePath(dest, agentOutput_, agentExportOptions_, pageIds, frameIds);
+}
+
+void Editor::setAgentSession(bool active, const QString &output, const FeedbackExportOptions &options) {
     agentSession_ = active;
+    agentOutput_ = output;
+    agentExportOptions_ = options;
     agentBanner_->findChild<QPushButton *>("agentFinish")->setEnabled(active);
     agentBanner_->findChild<QPushButton *>("agentCancel")->setEnabled(active);
     agentBanner_->setVisible(active);
@@ -2637,16 +2583,40 @@ void Editor::setAgentSession(bool active) {
 bool Editor::hasUnsavedChanges() {
     finishNoteEdit();
     // Agent requests also protect images that exist only in this editor.
-    return doc_.dirty || (imageSet_ && imageSet_->dirty) || (video_ && video_->dirty) || (hasDocument() && projectPath_.isEmpty() &&
-                          (doc_.source == "screen" || doc_.source == "clipboard"));
+    return projectDirty() || (hasDocument() && projectPath_.isEmpty() &&
+                              (doc_.source == "screen" || doc_.source == "clipboard"));
 }
 QByteArray Editor::agentFeedback(bool embed) {
-    finishNoteEdit();
-    return feedbackBytes(embed);
+    FeedbackExportOptions options;
+    options.mode = embed ? ImageExportMode::Embedded : ImageExportMode::None;
+    // A standalone JSON string cannot carry the preview sidecar that a file
+    // bundle can add for an image with pasted content.
+    if (imageSet_ || video_) return agentFeedbackBundle(options).json;
+    return serializeFeedback(doc_, prepareFeedbackExport(options));
 }
 FeedbackBundle Editor::agentFeedbackBundle(FeedbackExportOptions options) {
-    finishNoteEdit(); commitVideoFrame();
-    if (imageSet_) { commitSetPage(); options.includeRecognizedText = preferences_.includeRecognizedText; options.includeWindowTitle = preferences_.includeWindowTitle; return buildImageSetFeedbackBundle(*imageSet_, options); }
+    options = prepareFeedbackExport(options);
+    if (imageSet_) return buildImageSetFeedbackBundle(*imageSet_, options);
+    return video_ ? buildVideoFeedbackBundle(*video_, options) : buildFeedbackBundle(doc_, options);
+}
+FeedbackExportOptions Editor::prepareFeedbackExport(FeedbackExportOptions options) {
+    finishNoteEdit();
+    commitVideoFrame();
+    commitSetPage();
+    options = applyExportPreferences(options, preferences_);
+    if (imageSet_) {
+        const auto issues = collectImageSetNoteIssues(*imageSet_, true);
+        if (issues.isEmpty()) return options;
+        const auto &first = issues.first();
+        // Snapshot indices need not match tab order. Use stable page IDs.
+        for (int i = 0; i < imageSet_->pages.size(); ++i) {
+            if (imageSet_->pages.at(i).id != first.pageId) continue;
+            selectSetPage(i);
+            if (!first.noteId.isEmpty()) focusNote(first.noteId);
+            break;
+        }
+        throw DocumentValidationError(issues);
+    }
     // The bundle contains every annotated frame. Reveal the unresolved frame
     // before reporting the same validation error used by all export boundaries.
     auto revealUnresolved = [this](const Document &document, qint64 frameUs) {
@@ -2665,9 +2635,7 @@ FeedbackBundle Editor::agentFeedbackBundle(FeedbackExportOptions options) {
         const auto frames = video_->frames;
         for (const auto &frame : frames) revealUnresolved(frame.document, frame.timestampUs);
     } else revealUnresolved(doc_, -1);
-    options.includeRecognizedText = preferences_.includeRecognizedText;
-    options.includeWindowTitle = preferences_.includeWindowTitle;
-    return video_ ? buildVideoFeedbackBundle(*video_, options) : buildFeedbackBundle(doc_, options);
+    return options;
 }
 
 bool Editor::allowReplace() {
@@ -2676,12 +2644,13 @@ bool Editor::allowReplace() {
         return false;
     }
     finishNoteEdit();
-    if (!doc_.dirty && (!imageSet_ || !imageSet_->dirty) && (!video_ || !video_->dirty))
+    if (!projectDirty())
         return true;
+    const int project = projectGeneration_;
     auto answer = QMessageBox::question(
         this, tr("保留当前修改？"), tr("当前批注或布局修改尚未保存。是否先保存项目？"),
         QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
-    if (answer == QMessageBox::Cancel)
+    if (project != projectGeneration_ || answer == QMessageBox::Cancel)
         return false;
     return answer == QMessageBox::Discard || saveProject();
 }
@@ -2693,26 +2662,23 @@ void Editor::openEmpty() {
     configureNativeWindow(this, false);
     raise();
     activateWindow();
-    if (agentSession_) {
-        toast(tr("请先完成或取消当前 AI 批注任务"));
-        return;
-    }
     if (!allowReplace())
         return;
+    resetWorkspace();
+    updateEmptyState();
+}
+void Editor::resetWorkspace() {
     ++generation_;
     cancelRegionRecognition();
-    clearVideo(); clearImageSet();
+    clearProjectMedia();
     stopViewportPan();
     resetLayoutTools();
     doc_ = {};
-    undoHistory_.clear();
-    redoHistory_.clear();
     projectPath_.clear();
     canvas_->setDocument(nullptr);
-    meta_->setText({});
+    updatePageContextLabel();
     renderNotes();
     updateControls();
-    updateEmptyState();
 }
 void Editor::updateEmptyState() {
     // An empty window that says nothing looks broken, and one that says what it is
@@ -2746,7 +2712,7 @@ void Editor::updateEmptyState() {
 }
 bool Editor::confirmDiscardOnClose() {
     finishNoteEdit();
-    if (!doc_.dirty && (!imageSet_ || !imageSet_->dirty) && (!video_ || !video_->dirty))
+    if (!projectDirty())
         return true;
     // What the box said the last time it was shown: from then on closing throws the
     // changes away. Saving is still one button away while the window is open, so
@@ -2761,7 +2727,9 @@ bool Editor::confirmDiscardOnClose() {
     box.setDefaultButton(QMessageBox::Save);
     auto *never = new QCheckBox(tr("不再提醒，可在设置中修改"), &box);
     box.setCheckBox(never);
+    const int project = projectGeneration_;
     const auto answer = box.exec();
+    if (project != projectGeneration_) return false;
     if (never->isChecked()) {
         preferences_.confirmBeforeDiscard = false;
         emit preferencesChanged();
@@ -2771,11 +2739,12 @@ bool Editor::confirmDiscardOnClose() {
     return answer == QMessageBox::Discard || saveProject();
 }
 void Editor::openFile(const QString &provided) {
+    const int project = projectGeneration_;
     const QStringList paths = provided.isEmpty()
         ? QFileDialog::getOpenFileNames(this, tr("打开图片、视频或项目"), {},
             tr("图片、视频或项目 (*.png *.jpg *.jpeg *.webp *.bmp *.mp4 *.mov *.mkv *.webm *.avi *.m4v *.json *.edithere);;所有文件 (*)"))
         : QStringList{provided};
-    openFiles(paths);
+    if (project == projectGeneration_) openFiles(paths);
 }
 bool Editor::openFiles(const QStringList &paths, std::exception_ptr *failure) {
     if (paths.isEmpty()) return false;
@@ -2789,13 +2758,20 @@ bool Editor::openFiles(const QStringList &paths, std::exception_ptr *failure) {
         } else {
             ImageSet set;
             set.name = tr("项目组图");
+            ImageSetSize size;
             for (const auto &file : paths) {
+                Document document;
                 try {
-                    set.pages.append({uniqueId(), QFileInfo(file).completeBaseName(), loadDocument(file)});
+                    document = loadDocument(file);
                 } catch (const std::exception &) {
                     if (!failure) throw;
                     retainImageFailure(*failure, std::current_exception());
+                    continue;
                 }
+                // A bad clipboard item can be skipped. The set's memory and
+                // page limits apply to the entire import, including valid files.
+                size.add(document);
+                set.pages.append({uniqueId(), QFileInfo(file).completeBaseName(), std::move(document)});
             }
             if (set.pages.isEmpty()) return false;
             setImageSet(std::move(set));
@@ -2832,6 +2808,7 @@ void Editor::saveImage(bool annotated) {
     if (videoPreview_ && !ensureVideoAnnotationFrame()) return;
     if (!hasDocument())
         return;
+    const int generation = generation_;
     const bool layoutPreview = !annotated && doc_.layout.has_value();
     // Anchored suggestions for the same reason as the project dialog: a bare
     // "preview.png" is resolved against the working directory, which is "/" for
@@ -2846,11 +2823,12 @@ void Editor::saveImage(bool annotated) {
                                                                 : tr("保存原图"),
                                                 suggested,
                                                 tr("PNG 图片 (*.png)"));
-    if (path.isEmpty())
+    if (path.isEmpty() || generation != generation_ || (layoutPreview && !doc_.layout))
         return;
     if (!path.endsWith(".png", Qt::CaseInsensitive))
         path += ".png";
     try {
+        requireManualSaveTarget(path);
         saveBytes(path, annotated       ? encodePng(previewImage(doc_))
                         : layoutPreview ? encodePng(renderLayout(doc_.image, *doc_.layout))
                                         : doc_.png);
@@ -2863,6 +2841,7 @@ void Editor::exportJson() {
     finishNoteEdit();
     if (!hasDocument() && !video_) return;
     QDialog dialog(this);
+    const int project = projectGeneration_;
     dialog.setObjectName("feedbackDialog"); dialog.setWindowTitle(tr("查看 JSON")); dialog.resize(730, 640);
     auto layout = new QVBoxLayout(&dialog); layout->setContentsMargins(24, 22, 24, 22);
     auto title = new QLabel(tr("查看 JSON  ·  批注 %1 条").arg(totalAnnotationCount()), &dialog);
@@ -2881,7 +2860,10 @@ void Editor::exportJson() {
     ai->setIcon(glyph("notes"));
     ai->setToolTip(tr("AI 解析（预览）：把画面与批注转成文字需求，结果请核对。"));
     connect(ai, &QPushButton::clicked, &dialog, [&] {
-        dialog.accept(); QTimer::singleShot(0, this, &Editor::generateInstructions);
+        dialog.accept();
+        QTimer::singleShot(0, this, [this, project] {
+            if (project == projectGeneration_) generateInstructions();
+        });
     });
     auto row = new QHBoxLayout;
     auto close = textButton(tr("关闭"), false, &dialog),
@@ -2894,6 +2876,7 @@ void Editor::exportJson() {
     row->addWidget(ai); row->addStretch(); row->addWidget(close); row->addWidget(copyText); row->addWidget(copy); layout->addLayout(row);
     FeedbackBundle bundle;
     auto refresh = [&] {
+        if (project != projectGeneration_) { dialog.reject(); return; }
         try {
             FeedbackExportOptions options;
             options.mode = embedded->isChecked() ? ImageExportMode::Embedded : ImageExportMode::File;
@@ -2924,14 +2907,10 @@ void Editor::exportJson() {
             : tr("复制 JSON 文本（默认不携带原图信息），适用于无法发送文件的 Agent。"));
     };
     auto copyTextContent = [&] {
+        if (project != projectGeneration_) { dialog.reject(); return; }
         if (bundle.json.isEmpty()) return;
         try {
-            FeedbackExportOptions options;
-            options.mode = preferences_.copyJsonTextWithImage ? ImageExportMode::Embedded : ImageExportMode::None;
-            options.preview = false;
-            const auto textBundle = agentFeedbackBundle(options);
-            QApplication::clipboard()->setText(QString::fromUtf8(textBundle.json));
-            status->setText(preferences_.copyJsonTextWithImage ? tr("JSON 文本已复制（包含原图编码）") : tr("JSON 文本已复制（不含原图编码）"));
+            status->setText(copyFeedbackText());
         } catch (const std::exception &error) { status->setText(QString::fromUtf8(error.what())); }
     };
     json->copyJson = copyTextContent;
@@ -2943,28 +2922,19 @@ void Editor::exportJson() {
     connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
     connect(copyText, &QPushButton::clicked, &dialog, copyTextContent);
     connect(copy, &QPushButton::clicked, &dialog, [&] {
+        if (project != projectGeneration_) { dialog.reject(); return; }
         if (bundle.json.isEmpty()) return;
         try {
-            const QString path = writeFeedbackTempBundle(bundle, preferences_.feedbackDir); cleanupOldFeedbackTempFiles(path, preferences_.feedbackDir);
-            auto mime = new QMimeData; mime->setUrls(feedbackBundleUrls(path, bundle)); QApplication::clipboard()->setMimeData(mime);
-            status->setText(tr("JSON 与配套图片文件已复制"));
+            status->setText(copyFeedbackFiles(bundle));
         } catch (const std::exception &error) { status->setText(QString::fromUtf8(error.what())); }
     });
     refresh(); dialog.exec();
 }
 void Editor::generateInstructions() {
     if (!preferences_.aiAnalysisEnabled || (!hasDocument() && !video_)) return;
-    finishNoteEdit(); commitVideoFrame();
     AiFeedbackInput input;
     try {
-        FeedbackExportOptions options;
-        options.mode = ImageExportMode::None;
-        // Single-image and video exports reveal an unresolved child in the editor.
-        // The set snapshot already runs the set export, so don't build it twice.
-        if (!imageSet_) agentFeedbackBundle(options);
-        options.includeRecognizedText = preferences_.includeRecognizedText;
-        options.includeWindowTitle = preferences_.includeWindowTitle;
-        commitSetPage();
+        const auto options = prepareFeedbackExport({});
         input = imageSet_ ? aiFeedbackSnapshot(*imageSet_, options) : video_ ? aiFeedbackSnapshot(*video_, options) : aiFeedbackSnapshot(doc_, options);
     } catch (const std::exception &error) {
         showError(QString::fromUtf8(error.what())); return;
@@ -3035,16 +3005,7 @@ void Editor::closeEvent(QCloseEvent *e) {
     if (guideActive()) { dismissGuide(); return; }
     if (!confirmDiscardOnClose())
         return;
-    ++generation_;
-    cancelRegionRecognition();
-    clearVideo(); clearImageSet();
-    stopViewportPan();
-    resetLayoutTools();
-    doc_ = {};
-    undoHistory_.clear();
-    redoHistory_.clear();
-    projectPath_.clear();
-    canvas_->setDocument(nullptr);
+    resetWorkspace();
     hide();
     emit hiddenToTray();
 }

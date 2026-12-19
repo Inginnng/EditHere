@@ -689,33 +689,44 @@ test('Suite 3: Web MCP server (web/mcp/server.bundle.cjs) resource, draft and fe
   }
 });
 
-test('Suite 4: Unified CLI init and B2 doctor unified-mcp path resolution', () => {
+test('Suite 4: CLI init produces a runnable MCP configuration outside the checkout', async () => {
   const tmpDir = makeTempDir('edithere-init-e2e-');
+  const runtime = process.env.EDITHERE_CLI_RUNTIME || ROOT;
+  const env = { ...process.env };
+  if (process.env.EDITHERE_CLI_RUNTIME) {
+    // An independently built CLI must find its own executable and modules,
+    // even with no PATH entry or explicit EDITHERE_CLI override.
+    assert.ok(REAL_CLI);
+    delete env.EDITHERE_CLI;
+    env.PATH = tmpDir;
+  } else if (REAL_CLI) {
+    env.EDITHERE_CLI = REAL_CLI;
+  }
   try {
     const skillDest = path.join(tmpDir, 'edithere-skill');
     const stdout = execFileSync(
       process.execPath,
-      [path.join(ROOT, 'cli', 'edithere.mjs'), 'init', '--destination', skillDest, '--force', '--json'],
-      {
-        cwd: ROOT,
-        env: { ...process.env, ...(REAL_CLI ? { EDITHERE_CLI: REAL_CLI } : {}) },
-        encoding: 'utf8',
-      }
+      [path.join(runtime, 'cli', 'edithere.mjs'), 'init', '--destination', skillDest, '--force', '--json'],
+      { cwd: tmpDir, env, encoding: 'utf8' }
     );
     const initResult = JSON.parse(stdout);
     assert.equal(initResult.ok, true);
     assert.equal(fs.existsSync(path.join(skillDest, 'SKILL.md')), true);
     const installNote = fs.readFileSync(path.join(skillDest, 'references', 'local-installation.md'), 'utf8');
-    assert.ok(installNote.includes('unified-mcp.mjs'));
-    if (REAL_CLI) {
-      assert.ok(installNote.includes(REAL_CLI));
-      // Mirror B2Window::buildDoctorSnapshotJson() path check cleanly from build-b2/
-      const appDir = path.dirname(REAL_CLI);
-      const packagedMcp = path.resolve(appDir, 'cli/unified-mcp.mjs');
-      const devMcp = path.resolve(appDir, '../cli/unified-mcp.mjs');
-      assert.equal(fs.existsSync(packagedMcp) || fs.existsSync(devMcp), true, 'Expected unified-mcp.mjs reachable from CLI directory');
+    if (REAL_CLI) assert.ok(installNote.includes(REAL_CLI));
+    const { command, args } = initResult.mcpConfig.mcpServers.edithere;
+    assert.deepEqual(args, [path.join(runtime, 'cli', 'unified-mcp.mjs')]);
+    assert.ok(installNote.includes(args[0]));
+    const client = createJsonRpcClient(command, args, { cwd: tmpDir, env });
+    try {
+      const init = await client.request('initialize', {
+        protocolVersion: '2025-06-18', capabilities: {},
+        clientInfo: { name: 'installed-config-test', version: PRODUCT_VERSION },
+      });
+      assert.equal(init.result.serverInfo.version, PRODUCT_VERSION);
+    } finally {
+      await client.close();
     }
-
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
