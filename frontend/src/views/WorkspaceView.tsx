@@ -33,9 +33,7 @@ import {
   MosaicToolIcon,
   NoteAddIcon,
   PanToolIcon,
-  PauseIcon,
   PinIcon,
-  PlayIcon,
   PlusIcon,
   PointToolIcon,
   RectToolIcon,
@@ -49,13 +47,12 @@ import {
   SmartSelectIcon,
   StarIcon,
   UndoIcon,
-  VideoIcon,
 } from '../components/AppIcons';
 import { desktopRpc, isDesktopWebView } from '../bridge/desktopBridge';
+import VideoTimeline from '../components/VideoTimeline';
 import { SceneArtwork } from '../components/DemoScenes';
 import {
   buildFeedbackPayload,
-  initialVideoMarkers,
 } from '../bridge/mockBridge';
 import type {
   AnnotationItem,
@@ -68,6 +65,7 @@ import type {
   PixelPoint,
   PixelRect,
   ToolMode,
+  VideoState,
 } from '../bridge/types';
 import {
   type PrepareWorkspaceSnapshot,
@@ -190,6 +188,7 @@ import {
 } from '../utils/annotationValidation';
 
 interface WorkspaceViewProps {
+  video: VideoState | null;
   history: CanvasHistory;
   pendingCropPageId: string | null;
   setPendingCropPageId: (pageId: string | null) => void;
@@ -209,7 +208,7 @@ interface WorkspaceViewProps {
   onCapture?: () => void;
   onAddPageCapture: () => void;
   onClose: () => void;
-  onSelectPage: (pageId: string) => void;
+  onSelectPage: (pageId: string, discardPreviewId?: string) => void;
   onRemovePage: (pageId: string) => Promise<boolean>;
   onFavoritePage: (pageId: string, favorite: boolean) => Promise<void>;
   onChangePage: (pageId: string, change: { name: string } | { offset: -1 | 1 }) => Promise<void>;
@@ -249,6 +248,7 @@ function ratioValue(ratio: CropRatio): number | null {
 }
 
 export default function WorkspaceView({
+  video,
   exportAction,
   onChangeExportAction,
   pages,
@@ -496,10 +496,10 @@ export default function WorkspaceView({
   const updatePagesRef = useRef(onUpdatePages);
   updatePagesRef.current = onUpdatePages;
 
-  // Video timeline preview shell
-  const [videoMode, setVideoMode] = useState(false);
-  const [videoPlaying, setVideoPlaying] = useState(false);
-  const [videoTimeMs, setVideoTimeMs] = useState(3240);
+  const [videoPending, setVideoPending] = useState(false);
+  const videoBusy = Boolean(videoPending || video?.playing || video?.seeking);
+  const videoLocked = useRef(videoBusy);
+  videoLocked.current = videoBusy;
 
   const canvasColRef = useRef<HTMLDivElement>(null);
   const brushBtnRef = useRef<HTMLButtonElement>(null);
@@ -945,7 +945,6 @@ export default function WorkspaceView({
     setLoupe(null);
     setCropRect(null);
     setCanvasView((view) => ({ ...view, panOffset: FIT_VIEW.panOffset }));
-    setVideoMode(false);
     cancelBoxDraw();
     cancelBrushStroke();
     if (toolRef.current === 'crop') returnToCanvasTool();
@@ -1319,14 +1318,6 @@ export default function WorkspaceView({
     stage.addEventListener('wheel', onWheel, { passive: false });
     return () => stage.removeEventListener('wheel', onWheel);
   }, [activePage, tool, spacePressed, smartBlocks, pixelFitScale]);
-
-  useEffect(() => {
-    if (!videoMode || !videoPlaying) return;
-    const id = setInterval(() => {
-      setVideoTimeMs((prev) => (prev + 120 >= 12000 ? 0 : prev + 120));
-    }, 120);
-    return () => clearInterval(id);
-  }, [videoMode, videoPlaying]);
 
   const selectNote = (note: AnnotationItem, index: number) => {
     setSelectedNoteId(note.id);
@@ -1776,6 +1767,7 @@ export default function WorkspaceView({
   };
 
   const addGlobalGroupNote = () => {
+    if (video) return appendAnnotation({ kind: 'global', text: '' });
     const id = unusedNoteId(groupNotes, `g-${Date.now()}`);
     onUpdateGroupNotes((prev) => [...prev, { id, number: nextNoteNumber(prev), text: '' }]);
     setInspectorTab('group');
@@ -1847,7 +1839,21 @@ export default function WorkspaceView({
 
   // Pointer events should never serialize a gallery. Reuse exactly what the open preview shows.
   const formatJson = () => JSON.stringify(buildFeedbackPayload(pages, groupNotes), null, 2);
-  const previewJson = useMemo(() => jsonOpen ? formatJson() : undefined, [jsonOpen, pages, groupNotes]);
+  const [videoJson, setVideoJson] = useState('');
+  const videoGeneration = video?.generation;
+  useEffect(() => {
+    if (!jsonOpen || videoGeneration === undefined) return;
+    let cancelled = false;
+    setVideoJson('');
+    // The native exporter owns frame timestamps and filters unedited previews.
+    void prepareWorkspaceSnapshot(artboardMediaRef.current)
+      .then((payload) => desktopRpc<{ json: string }>('video.previewFeedback', { payload }))
+      .then(({ json }) => { if (!cancelled) setVideoJson(json); })
+      .catch((error) => { if (!cancelled) setVideoJson(error instanceof Error ? error.message : t('workspace.exportFailed')); });
+    return () => { cancelled = true; };
+  }, [jsonOpen, pages, videoGeneration]);
+  const previewJson = useMemo(() => !jsonOpen ? undefined : videoGeneration !== undefined ? videoJson : formatJson(),
+    [jsonOpen, pages, groupNotes, videoGeneration, videoJson]);
   const feedbackJson = () => previewJson ?? formatJson();
 
   const copyJson = async () => {
@@ -2103,7 +2109,8 @@ export default function WorkspaceView({
     const matchShortcut = createShortcutMatcher(shortcuts, WORKSPACE_SHORTCUT_IDS);
     const matchDialogShortcut = createShortcutMatcher(shortcuts, ['close']);
     const onKeyDown = (event: KeyboardEvent) => {
-      if (galleryDialogOpenRef.current || event.repeat) return;
+      if (galleryDialogOpenRef.current || event.repeat || videoLocked.current ||
+          (event.target instanceof Element && event.target.closest('.video-timeline-bar'))) return;
       if (!canHandleShortcut(event)) {
         if (!event.defaultPrevented && !event.isComposing && matchDialogShortcut(event) &&
             event.target instanceof Element && event.target.closest('.note-textarea')) {
@@ -2308,13 +2315,12 @@ export default function WorkspaceView({
   const canPanActive = tool === 'pan' || spacePressed;
   const isDrawingTool =
     !canPanActive && (tool === 'box' || tool === 'point' || tool === 'mosaic' || tool === 'brush');
-  const isVideoPage = Boolean(activePage?.isVideo);
 
   return (
     <div className={`workspace-root ${!inspectorOpen ? 'inspector-collapsed' : ''}`}>
       {/* Main Canvas Architecture */}
-      <section className="canvas-surface">
-        <div className="canvas-column" ref={canvasColRef}>
+      <section className={video ? "canvas-surface video-workspace" : "canvas-surface"}>
+        <div className="canvas-column" ref={canvasColRef} inert={videoBusy}>
           <div className="canvas-top-hud">
             <div className="canvas-meta-chip">
               <span className="canvas-meta-dot" />
@@ -2814,7 +2820,7 @@ export default function WorkspaceView({
           )}
 
           {/* Two-Tier Contextual Sub-Bars (anchored above source tool button) */}
-          {!videoMode && tool === 'brush' && (
+          {tool === 'brush' && (
             <div
               ref={subbarRef}
               className="dock-subbar"
@@ -2888,7 +2894,7 @@ export default function WorkspaceView({
             </div>
           )}
 
-          {!videoMode && tool === 'mosaic' && (
+          {tool === 'mosaic' && (
             <div
               ref={subbarRef}
               className="dock-subbar"
@@ -2948,7 +2954,7 @@ export default function WorkspaceView({
             </div>
           )}
 
-          {!videoMode && tool === 'crop' && cropRect && (
+          {tool === 'crop' && cropRect && (
             <div
               ref={subbarRef}
               className="dock-subbar"
@@ -2983,7 +2989,7 @@ export default function WorkspaceView({
             </div>
           )}
 
-          {!videoMode && explodeActive && tool !== 'brush' && tool !== 'mosaic' && tool !== 'crop' && (
+          {explodeActive && tool !== 'brush' && tool !== 'mosaic' && tool !== 'crop' && (
             <div className="dock-subbar" role="region" aria-label={t("workspace.explodedViewControls")}>
               {explodeInteractive ? (
                 <>
@@ -3014,50 +3020,6 @@ export default function WorkspaceView({
                     <ResetIcon size={12} />{t("workspace.resetAll")}</button>
                 </>
               )}
-            </div>
-          )}
-
-          {/* Video Timeline Strip (only shown when active page is video) */}
-          {isVideoPage && videoMode && (
-            <div className="video-timeline-bar">
-              <button
-                className="icon-button"
-                aria-label={videoPlaying ? t("workspace.pause") : t("workspace.play")}
-                onClick={() => setVideoPlaying((p) => !p)}
-              >
-                {videoPlaying ? <PauseIcon size={15} /> : <PlayIcon size={15} />}
-              </button>
-              <code style={{ fontSize: 11, fontFamily: 'var(--mono)' }}>
-                {(videoTimeMs / 1000).toFixed(2)}s / 12.00s
-              </code>
-              <div className="video-scrubber">
-                <input
-                  type="range"
-                  min={0}
-                  max={12000}
-                  step={40}
-                  value={videoTimeMs}
-                  onChange={(e) => {
-                    setVideoPlaying(false);
-                    setVideoTimeMs(Number(e.target.value));
-                  }}
-                />
-              </div>
-              <div className="video-markers-row">
-                {initialVideoMarkers(t).map((m) => (
-                  <button
-                    key={m.id}
-                    className={`video-marker-chip ${Math.abs(videoTimeMs - m.timestampMs) < 350 ? 'active' : ''}`}
-                    onClick={() => {
-                      setVideoPlaying(false);
-                      setVideoTimeMs(m.timestampMs);
-                      onToast(m.note);
-                    }}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
             </div>
           )}
 
@@ -3108,7 +3070,7 @@ export default function WorkspaceView({
             >
               <RectToolIcon size={16} />
             </button>
-            <button
+            {!video && <button
               ref={brushBtnRef}
               className={`dock-tool icon-only ${tool === 'brush' ? 'active' : ''}`}
               onClick={() => tool === 'brush' ? returnToCanvasTool() : selectTool('brush')}
@@ -3116,7 +3078,7 @@ export default function WorkspaceView({
               {...tipProps(t("workspace.brushAndHighlighter"))}
             >
               <BrushToolIcon size={16} />
-            </button>
+            </button>}
             <button
               className={`dock-tool explode-btn ${explodeActive ? 'active' : ''}`}
               aria-pressed={explodeActive}
@@ -3126,7 +3088,7 @@ export default function WorkspaceView({
               <ExplodeIcon size={16} />
               <span>{t("workspace.explodedViewTooltip")}</span>
             </button>
-            <button
+            {!video && <button
               ref={mosaicBtnRef}
               className={`dock-tool icon-only ${tool === 'mosaic' ? 'active' : ''}`}
               onClick={() => tool === 'mosaic' ? returnToCanvasTool() : selectTool('mosaic')}
@@ -3134,8 +3096,8 @@ export default function WorkspaceView({
               {...tipProps(t("workspace.pixelateOrBlur"))}
             >
               <MosaicToolIcon size={16} />
-            </button>
-            <button
+            </button>}
+            {!video && <button
               ref={cropBtnRef}
               className={`dock-tool icon-only ${tool === 'crop' ? 'active' : ''}`}
               onClick={() => tool === 'crop' ? returnToCanvasTool() : enterCropMode()}
@@ -3144,7 +3106,7 @@ export default function WorkspaceView({
               {...tipProps(t("workspace.cropCanvas"))}
             >
               <CropToolIcon size={16} />
-            </button>
+            </button>}
             <button
               className={`dock-tool icon-only ${magnifierEnabled ? 'active' : ''}`}
               onClick={() => {
@@ -3166,17 +3128,6 @@ export default function WorkspaceView({
                 <CaptureIcon size={16} />
               </button>
             )}
-            {isVideoPage && (
-              <button
-                className={`dock-tool icon-only ${videoMode ? 'active' : ''}`}
-                onClick={() => setVideoMode((v) => !v)}
-                aria-label={t("workspace.videoTimeline")}
-                {...tipProps(t("workspace.videoTimelineAnnotations"))}
-              >
-                <VideoIcon size={16} />
-              </button>
-            )}
-
             <span className="dock-sep" />
 
             {/* Group 3: Export, Share & Direct CTAs */}
@@ -3199,8 +3150,8 @@ export default function WorkspaceView({
             <button
               className="dock-tool icon-only"
               onClick={onOpenFiles}
-              aria-label={t("workspace.importImage")}
-              {...tipProps(shortcutLabel(t("workspace.openImageOrProject"), 'open'))}
+              aria-label={t(isDesktopWebView() ? "video.openMedia" : "workspace.importImage")}
+              {...tipProps(shortcutLabel(t(isDesktopWebView() ? "video.openMedia" : "workspace.openImageOrProject"), 'open'))}
             >
               <ImportImageIcon size={16} />
             </button>
@@ -3220,7 +3171,10 @@ export default function WorkspaceView({
           )}
         </div>
 
-        {/* Multi-Page Gallery Strip */}
+        {video ? (
+          <VideoTimeline video={video} active={activePage} pages={pages} busy={videoPending}
+            onSelect={onSelectPage} onToast={onToast} onPending={setVideoPending} />
+        ) : (
         <div className="gallery-strip" role="group" aria-label={t("workspace.projectPages")} ref={galleryStripRef}>
           <span className="badge neutral">{t("workspace.projectPageCount", { count: pages.length })}</span>
           {orderedGalleryPages.map(({ page, originalIndex }) => {
@@ -3324,6 +3278,7 @@ export default function WorkspaceView({
             </Dialog.Portal>
           </Dialog.Root>
         </div>
+        )}
 
         {/* Card context menu anchored at the right-click position. */}
         <DropdownMenu.Root open={pageMenu !== null} onOpenChange={(open) => { if (!open) setPageMenu(null); }}>
@@ -3371,15 +3326,16 @@ export default function WorkspaceView({
         <Tabs.Root
           ref={inspectorRef}
           className="inspector-column"
+          inert={videoBusy}
           value={inspectorTab}
           onValueChange={(v) => setInspectorTab(v as 'page' | 'group')}
         >
           <div className="inspector-tabs-wrap">
             <Tabs.List className="inspector-tabs-list" aria-label={t("workspace.annotationPanelView")}>
-              <Tabs.Trigger className="inspector-tab-trigger" value="page">{t("workspace.pageNotes")}<span className="tab-count">{activePage.annotations.length}</span>
+              <Tabs.Trigger className="inspector-tab-trigger" value="page">{t(video ? "video.frameNotes" : "workspace.pageNotes")}<span className="tab-count">{activePage.annotations.length}</span>
               </Tabs.Trigger>
-              <Tabs.Trigger className="inspector-tab-trigger" value="group">{t("workspace.groupNotes")}<span className="tab-count">{groupNotes.length}</span>
-              </Tabs.Trigger>
+              {!video && <Tabs.Trigger className="inspector-tab-trigger" value="group">{t("workspace.groupNotes")}<span className="tab-count">{groupNotes.length}</span>
+              </Tabs.Trigger>}
             </Tabs.List>
           </div>
 
@@ -3394,7 +3350,7 @@ export default function WorkspaceView({
             </div>
             <div className="inspector-list">
               {activePage.annotations.length === 0 ? (
-                <div style={{ padding: '32px 16px', textAlign: 'center', color: 'var(--muted)', fontSize: 12, lineHeight: 1.7 }}>{t("workspace.thisPageHasNoAnnotationsYet")}<br />{t("workspace.useBoxAnnotationBrushMosaicOrCrop")}</div>
+                <div style={{ padding: '32px 16px', textAlign: 'center', color: 'var(--muted)', fontSize: 12, lineHeight: 1.7 }}>{t("workspace.thisPageHasNoAnnotationsYet")}<br />{t(video ? "video.editHint" : "workspace.useBoxAnnotationBrushMosaicOrCrop")}</div>
               ) : (
                 activePage.annotations.map((note, index) => {
                   const image = selectedLayer?.id === note.embeddedImageId ? selectedLayer :
@@ -3640,7 +3596,7 @@ export default function WorkspaceView({
                 <CloseIcon size={16} />
               </Dialog.Close>
             </div>
-            <Dialog.Description className="dialog-desc">{t("workspace.exportsPagesWithAnnotationsOrLayoutAdjustments")}</Dialog.Description>
+            <Dialog.Description className="dialog-desc">{t(video ? "video.exportFrames" : "workspace.exportsPagesWithAnnotationsOrLayoutAdjustments")}</Dialog.Description>
             <pre className="json-preview-pre">{previewJson}</pre>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
               <button className="button secondary" onClick={downloadJson}>

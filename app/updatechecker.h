@@ -9,6 +9,7 @@
 #include <QSaveFile>
 #include <QTemporaryDir>
 #include <QElapsedTimer>
+#include <QDeadlineTimer>
 #include <QJsonObject>
 #include <QLocale>
 #include <functional>
@@ -37,6 +38,7 @@ class UpdateChecker final : public QObject {
         Asset portableHash;
         bool portableInstallerSupported = false;
         Asset installerSignature;
+        bool rateLimited = false;
     };
     explicit UpdateChecker(QObject *parent = nullptr);
     ~UpdateChecker() override;
@@ -64,6 +66,7 @@ class UpdateChecker final : public QObject {
     // Called after READY. This check must not open dialogs or pump the event loop.
     void setExitConfirmation(std::function<bool()> confirmation) { confirmExit_ = std::move(confirmation); }
     void check();
+    void checkOtherSourcesOnce();
     bool busy() const {
         return busy_;
     }
@@ -91,7 +94,11 @@ class UpdateChecker final : public QObject {
 
   private:
     friend class UpdateCheckerTestAccess;
+    void startCheck(bool skipLimitedSource);
     void requestSource(Source source);
+    Result checkError(Source source, int status, QNetworkReply::NetworkError error,
+                      const QByteArray &retryAfter, const QByteArray &remaining);
+    Result limitedSource(Source source) const;
     void collectSource(Source source, Result result);
     void completeCheck();
     void finish(Result result);
@@ -124,6 +131,8 @@ class UpdateChecker final : public QObject {
     QByteArray atomgitOutput_;
     std::optional<Result> githubResult_, giteeResult_;
     std::optional<Result> atomgitResult_;
+    QDeadlineTimer rateLimit_[3];
+    int limitedStatus_[3]{};
     int giteePage_ = 1;
     int atomgitPage_ = 1;
     QString sourcePreference_ = "auto";

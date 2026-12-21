@@ -3328,6 +3328,54 @@
         <source>JSON 文件 (*.json);;全部文件 (*.*)</source>
         <translation>JSON 檔案 (*.json);;所有檔案 (*.*)</translation>
     </message>
+    <message>
+        <source>请先完成当前批注或保存操作，再打开视频。</source>
+        <translation>請先完成目前的批註或儲存操作，再開啟影片。</translation>
+    </message>
+    <message>
+        <source>视频文件不存在</source>
+        <translation>影片檔案不存在</translation>
+    </message>
+    <message>
+        <source>源视频未找到，可查看已保存的批注画面，或重新指定视频。</source>
+        <translation>找不到來源影片，仍可檢視已儲存的批註畫面或重新指定影片。</translation>
+    </message>
+    <message>
+        <source>无法读取当前视频画面</source>
+        <translation>無法讀取目前的影片畫面</translation>
+    </message>
+    <message>
+        <source>视频尺寸或时长与已保存的批注画面不匹配。</source>
+        <translation>影片尺寸或長度與已儲存的批註畫面不符。</translation>
+    </message>
+    <message>
+        <source>视频画面必须保持原始尺寸。</source>
+        <translation>影片畫面必須保留原始尺寸。</translation>
+    </message>
+    <message>
+        <source>标注帧总像素或数量超过限制，请先保存项目。</source>
+        <translation>標註畫格數量或像素總數超過限制，請先儲存專案。</translation>
+    </message>
+    <message>
+        <source>重新指定视频</source>
+        <translation>重新指定影片</translation>
+    </message>
+    <message>
+        <source>视频 (*.mp4 *.mov *.mkv *.webm *.avi *.m4v *.wmv *.mpg *.mpeg *.ogv *.ts *.mts *.m2ts)</source>
+        <translation>影片 (*.mp4 *.mov *.mkv *.webm *.avi *.m4v *.wmv *.mpg *.mpeg *.ogv *.ts *.mts *.m2ts)</translation>
+    </message>
+    <message>
+        <source>请重新指定视频。</source>
+        <translation>請重新指定影片。</translation>
+    </message>
+    <message>
+        <source>视频时长或播放位置不正确</source>
+        <translation>影片長度或播放位置不正確</translation>
+    </message>
+    <message>
+        <source>视频画面由时间轴管理。</source>
+        <translation>請使用時間軸管理影片畫面。</translation>
+    </message>
 </context>
 <context>
     <name>h2d::Canvas</name>
@@ -6310,11 +6358,6 @@
         <translation>已檢查 %1，正式版為 %2；%3 未能完成檢查，暫時無法確認最新版本。</translation>
     </message>
     <message>
-        <location filename="../updatechecker.cpp" line="278"/>
-        <source>%1 均无法检查更新，请检查网络后重试。</source>
-        <translation>%1 均無法檢查更新，請檢查網路後重試。</translation>
-    </message>
-    <message>
         <location filename="../updatechecker.cpp" line="412"/>
         <source>检查超时，请检查网络后重试。</source>
         <translation>檢查逾時，請檢查網路後重試。</translation>
@@ -6474,6 +6517,18 @@
         <location filename="../updatechecker.cpp" line="719"/>
         <source>检测到新的修改或正在进行的操作，更新已取消。</source>
         <translation>偵測到新的變更或正在進行的作業，更新已取消。</translation>
+    </message>
+    <message>
+        <source>%1 请求受限，已通过 %2 检查更新。</source>
+        <translation>%1 的請求受限，已透過 %2 檢查更新。</translation>
+    </message>
+    <message>
+        <source>%1 请求已被限流（HTTP %2）。请稍后重试或切换更新源。</source>
+        <translation>%1 的請求已達上限（HTTP %2）。請稍後再試或切換更新來源。</translation>
+    </message>
+    <message>
+        <source>%1 更新接口返回 HTTP %2。请稍后重试或切换更新源。</source>
+        <translation>%1 更新服務傳回 HTTP %2。請稍後再試或切換更新來源。</translation>
     </message>
 </context>
 <context>

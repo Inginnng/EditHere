@@ -86,11 +86,13 @@ export interface GroupNote {
   text: string;
 }
 
-export interface VideoMarker {
-  id: string;
-  timestampMs: number;
-  label: string;
-  note: string;
+export interface VideoState {
+  generation: number;
+  positionMs: number;
+  durationMs: number;
+  playing: boolean;
+  seeking: boolean;
+  available: boolean;
 }
 
 export interface GalleryPage {
@@ -103,6 +105,7 @@ export interface GalleryPage {
   imageUrl?: string;
   imageBytes?: number;
   isVideo?: boolean;
+  timestampUs?: number;
   favorite?: boolean;
   blocks: ExplodeBlock[];
   // An empty list is authoritative after detection or dismissing the last suggestion.
@@ -199,6 +202,7 @@ export interface DiagnosticsInfo {
 }
 
 export interface UpdateCheckResult {
+  rateLimited?: boolean;
   updateSource?: UpdateSourceId;
   status: 'available' | 'upToDate' | 'failed';
   tagName?: string;

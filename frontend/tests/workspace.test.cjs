@@ -618,6 +618,10 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
           case 'video.openPath':
             reply({ opened: true });
             break;
+          case 'video.previewFeedback':
+            reply({ json: JSON.stringify({ schemaVersion: 'video-feedback-1',
+              frames: [{ timestampUs: window.testFrame.timestampUs, annotations: params.payload.pages[0].annotations }] }) });
+            break;
           case 'clipboard.pasteImage':
             reply({ pasted: false });
             break;
@@ -663,6 +667,69 @@ test('B2 workbench imports images, shares export choices, and keeps its loupe cl
     await snapshot('gitee');
     await install.waitFor({ state: 'detached' });
     assert.equal(await message.filter({ hasText: 'Latest GitHub result' }).count(), 0);
+    await snapshot('atomgit', { status: 'failed', updateSource: 'atomgit', rateLimited: true, message: 'AtomGit HTTP 429' });
+    await button('Check other sources once').click();
+    assert.equal(await editor.evaluate(() => window.testMessages.filter(m => m.method === 'updates.check').at(-1).params.autoOnce), true);
+    await editor.evaluate(() => window.testUpdateReplies.shift()({
+      status: 'upToDate', updateSource: 'atomgit', message: 'Checked with GitHub and Gitee',
+    }));
+    await message.filter({ hasText: 'Checked with GitHub and Gitee' }).waitFor();
+    assert.equal(await button('Check other sources once').count(), 0);
+    assert.equal(await editor.locator('.settings-row').filter({ has: check })
+      .getByRole('button', { name: 'AtomGit', exact: true }).count(), 1);
+  });
+
+  await t.test('desktop video uses decoded timestamps and keeps edits on their own frames', async (t) => {
+    const editor = await newPage({ viewport: { width: 1060, height: 710 }, locale: 'en' });
+    t.after(() => editor.close());
+    editor.setDefaultTimeout(8000);
+    await editor.addInitScript(mockBridge);
+    await editor.goto(url);
+    await editor.locator('.artboard').waitFor();
+    await editor.evaluate(() => window.testNewWorkspace());
+    await editor.evaluate(() => {
+      const frame = { ...window.testPages[0], isVideo: true, name: 'test.mp4', timestampUs: 1333667 };
+      window.testVideo = { playing: false, seeking: false, available: true, positionMs: 1333, durationMs: 60100, generation: 2 };
+      window.testFrame = frame;
+      window.testDesktopEvent('session.state', { video: window.testVideo, workspaceGeneration: 2,
+        pages: [frame], activePageId: frame.id, hasDesktopPages: true });
+    });
+    const time = editor.locator('.video-transport code');
+    await time.waitFor();
+    assert.equal(await time.textContent(), '00:01.333 / 01:00.100');
+    assert.equal(await editor.locator('.gallery-strip').count(), 0);
+    await editor.locator('.inspector-subbar button').click();
+    await editor.locator('.inspector-list textarea').first().fill('Keep the first frame');
+    await editor.getByRole('button', { name: 'Forward 1 second' }).click();
+    const seek = await editor.evaluate(() => window.testMessages.filter(m => m.method === 'video.transport').at(-1).params);
+    assert.deepEqual(seek, { generation: 2, pageId: 'one', action: 'seek', positionMs: 2333, discardPreview: false });
+    await editor.evaluate(() => {
+      window.testDesktopEvent('session.state', { video: { ...window.testVideo, positionMs: 2333 },
+        workspaceGeneration: 2, pages: [window.testFrame, { ...window.testFrame, id: 'next', timestampUs: 2333667 }],
+        activePageId: 'next', hasDesktopPages: true });
+    });
+    await time.filter({ hasText: '00:02.333' }).waitFor();
+    assert.equal(await editor.locator('.video-frame-marker').count(), 1);
+    await editor.getByRole('button', { name: 'Play', exact: true }).click();
+    assert.ok(await editor.evaluate(() => window.testMessages.filter(m => m.method === 'video.transport').at(-1).params.discardPreview));
+    await editor.evaluate(() => window.testDesktopEvent('video.state', { ...window.testVideo, playing: true }));
+    await editor.locator('.video-surface').waitFor();
+    await editor.evaluate(() => window.testDesktopEvent('video.preview', { generation: 2, positionMs: 3000, url: window.fixtureImage }));
+    await time.filter({ hasText: '00:03.000' }).waitFor();
+    await editor.evaluate(() => window.testDesktopEvent('video.state', { ...window.testVideo, playing: false }));
+    await editor.locator('.video-surface').waitFor({ state: 'detached' });
+    await editor.evaluate(() => window.testDesktopEvent('video.state', { ...window.testVideo, generation: 1, playing: true }));
+    assert.equal(await editor.locator('.video-surface').count(), 0);
+    await editor.locator('.video-frame-marker').click();
+    const selected = await editor.evaluate(() => window.testMessages.filter(m => m.method === 'page.select').at(-1).params);
+    assert.deepEqual(selected, { generation: 2, pageId: 'one', discardPreviewId: 'next' });
+    await editor.locator('.workspace-export button[aria-haspopup="menu"]:visible').first().click();
+    await editor.getByRole('menuitem', { name: 'View or Export JSON' }).click();
+    const preview = editor.locator('.json-preview-pre').filter({ hasText: 'Keep the first frame' });
+    await preview.waitFor();
+    const feedback = JSON.parse(await preview.textContent());
+    assert.equal(feedback.schemaVersion, 'video-feedback-1');
+    assert.equal(feedback.frames[0].timestampUs, 1333667);
   });
 
   await t.test('zooming from actual pixels keeps its direction on very small and very large images', async (t) => {

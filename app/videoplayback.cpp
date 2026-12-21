@@ -26,9 +26,7 @@
 #include <cmath>
 #include <functional>
 namespace h2d {
-namespace {
-constexpr int TimelineSteps = 1000000;
-QImage frameImage(const QVideoFrame &frame) {
+QImage VideoPlayback::imageForFrame(const QVideoFrame &frame) {
     QImage image = frame.toImage();
     if (image.isNull()) return image;
     const int rotation = int(frame.rotation());
@@ -36,6 +34,8 @@ QImage frameImage(const QVideoFrame &frame) {
     if (frame.mirrored()) image = image.mirrored(true, false);
     return image;
 }
+namespace {
+constexpr int TimelineSteps = 1000000;
 class VideoTimeline final : public QSlider {
   public:
     explicit VideoTimeline(QWidget *parent) : QSlider(Qt::Horizontal, parent) {
@@ -195,7 +195,7 @@ class VideoSurface final : public QWidget {
         conversionGeneration_ = generation_;
         const QSize target = (QSizeF(size()) * devicePixelRatioF()).toSize();
         watcher_.setFuture(QtConcurrent::run([frame, target] {
-            QImage image = frameImage(frame);
+            QImage image = VideoPlayback::imageForFrame(frame);
             if (!image.isNull() && target.isValid() && target.width() < image.width())
                 image = image.scaled(target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
             return image;
@@ -214,7 +214,7 @@ VideoPlayback::VideoPlayback(QWidget *parent) : QWidget(parent) {
     audio_->setMuted(true);
     player_->setAudioOutput(audio_);
     sink_ = new QVideoSink(this);
-    view_ = new VideoSurface;
+    view_ = new VideoSurface(this);
     view_->setObjectName("videoView");
     view_->setAttribute(Qt::WA_TransparentForMouseEvents);
     view_->setFocusPolicy(Qt::NoFocus);
@@ -375,6 +375,7 @@ void VideoPlayback::receiveFrame(const QVideoFrame &frame) {
     }
     lastFrame_ = frame;
     view_->setFrame(frame);
+    if (playing_) emit playingFrame(frame);
     if (freezeNext_ && !initialSeek_) {
         seeking_ = false; freezeNext_ = false;
         player_->pause(); settlePausedFrame();
@@ -401,7 +402,7 @@ bool VideoPlayback::captureCurrentFrame() {
         emit frameCaptureFailed(tr("当前视频没有可用的画面时间戳，无法安全关联批注"));
         return false;
     }
-    const QImage image = frameImage(captured);
+    const QImage image = imageForFrame(captured);
     if (image.isNull()) { emit frameCaptureFailed(tr("无法读取当前视频画面")); return false; }
     captured_ = true;
     pausedTimeUs_ = pts;

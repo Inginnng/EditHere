@@ -16,7 +16,6 @@ import type {
   ShortcutDefinitionItem,
   SkillSyncState,
   TrayActionDefinitionItem,
-  VideoMarker,
 } from './types';
 
 function makeBlock(id: string, source: PixelRect): ExplodeBlock {
@@ -167,12 +166,6 @@ export function localizePreviewWorkspace(
     }),
   };
 }
-
-export const initialVideoMarkers = (t: Translate): VideoMarker[] => [
-  { id: 'vm-1', timestampMs: 1240, label: t("preview.fadeIn"), note: t("preview.000124StartTheHeadingAnd") },
-  { id: 'vm-2', timestampMs: 3240, label: t("preview.hoverTransition"), note: t("preview.000324EaseTheCardS") },
-  { id: 'vm-3', timestampMs: 8420, label: t("preview.dialogDismissal"), note: t("preview.000842TheConfirmationDialogFlickers") },
-];
 
 export const defaultShortcutDefinitions = (t: Translate): ShortcutDefinitionItem[] => [
   { id: 'capture', label: t("app.screenshotTooltip"), global: true, scope: 'global', defaultKey: 'Alt+Shift+2' },

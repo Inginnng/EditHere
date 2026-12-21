@@ -2,6 +2,7 @@
 
 #include <QHash>
 #include <QImage>
+#include <QMap>
 #include <QObject>
 #include <QString>
 #include <QUrl>
@@ -29,6 +30,7 @@ class B2AssetServer final : public QObject {
     QString registerImage(const QString &pageId, const QImage &image, const QByteArray &preencodedPng = {});
     void removeImage(const QString &pageId);
     void clearImages();
+    QString registerVideoPreview(QByteArray jpeg);
 
   private:
     void handleConnection();
@@ -47,6 +49,7 @@ class B2AssetServer final : public QObject {
         QByteArray png;
     };
     QHash<QString, Media> images_;
+    QMap<quint64, QByteArray> previews_;
     quint64 mediaVersion_ = 0;
 };
 

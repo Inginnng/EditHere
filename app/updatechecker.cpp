@@ -3,6 +3,7 @@
 #include "diagnostics.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -17,6 +18,7 @@
 #include <QVersionNumber>
 #include <QUuid>
 #include <array>
+#include <algorithm>
 #ifdef Q_OS_WIN
 #include <windows.h>
 #endif
@@ -262,20 +264,30 @@ UpdateChecker::Result UpdateChecker::selectRelease(const QVector<Result> &releas
     if (releases.size() != 3)
         return failure(tr("无法读取更新信息，请稍后重试。"), preferred);
     std::optional<Result> best;
-    QStringList unavailable, checked;
+    QStringList unavailable, checked, limited;
     const QVector<Source> order{preferred,
         preferred == GitHub ? AtomGit : GitHub,
         preferred == Gitee ? AtomGit : Gitee};
     for (const auto source : order) {
         const auto &result = releases[int(source)];
-        if (result.status == Failed) { unavailable.append(sourceName(source)); continue; }
+        if (result.status == Failed) {
+            (result.rateLimited ? limited : unavailable).append(sourceName(source));
+            continue;
+        }
         checked.append(sourceName(source));
         if (!best || releaseVersion(result) > releaseVersion(*best) ||
             (releaseVersion(result) == releaseVersion(*best) && completeness(result) > completeness(*best)))
             best = result;
     }
-    if (!best)
-        return failure(tr("%1 均无法检查更新，请检查网络后重试。").arg(unavailable.join("、")), preferred);
+    if (!best) {
+        QStringList errors;
+        for (const auto source : order)
+            errors.append(releases[int(source)].message);
+        return failure(errors.join('\n'), preferred);
+    }
+    if (!limited.isEmpty())
+        best->message += '\n' + tr("%1 请求受限，已通过 %2 检查更新。")
+                                   .arg(limited.join("、"), checked.join("、"));
     if (!unavailable.isEmpty())
         best->message += '\n' + tr("%1 未能完成检查，以上结果来自 %2。")
                                    .arg(unavailable.join("、"), checked.join("、"));
@@ -302,6 +314,12 @@ UpdateChecker::~UpdateChecker() {
     }
 }
 void UpdateChecker::check() {
+    startCheck(false);
+}
+void UpdateChecker::checkOtherSourcesOnce() {
+    startCheck(sourcePreference_ != "auto" && lastResult_.rateLimited);
+}
+void UpdateChecker::startCheck(bool skipLimitedSource) {
     if (busy_ || installing_)
         return;
     busy_ = true;
@@ -314,18 +332,58 @@ void UpdateChecker::check() {
     giteePage_ = 1;
     atomgitPage_ = 1;
     preferredSource_ = preferredSource(sourcePreference_);
-    requestedSources_ = sourcePreference_ == "auto" ? QVector<Source>{preferredSource_,
+    requestedSources_ = sourcePreference_ == "auto" || skipLimitedSource ? QVector<Source>{preferredSource_,
         preferredSource_ == GitHub ? AtomGit : GitHub,
         preferredSource_ == Gitee ? AtomGit : Gitee} : QVector<Source>{preferredSource_};
     timeout_.start();
-    for (const auto source : requestedSources_)
-        requestSource(source);
+    // A cooldown can complete synchronously and a finished handler can start a new check.
+    const auto sources = requestedSources_;
+    for (const auto source : sources) {
+        if (skipLimitedSource && source == preferredSource_)
+            collectSource(source, lastResult_);
+        else
+            requestSource(source);
+    }
+}
+UpdateChecker::Result UpdateChecker::limitedSource(Source source) const {
+    auto result = failure(tr("%1 请求已被限流（HTTP %2）。请稍后重试或切换更新源。")
+                              .arg(sourceName(source)).arg(limitedStatus_[source]), source);
+    result.rateLimited = true;
+    return result;
+}
+UpdateChecker::Result UpdateChecker::checkError(Source source, int status, QNetworkReply::NetworkError error,
+                                                const QByteArray &retryAfter, const QByteArray &remaining) {
+    const auto name = sourceName(source);
+    diagnostics::write(diagnostics::Level::Warning, "updates.source", "Release check failed",
+                       {{"source", name}, {"httpStatus", status}, {"networkError", int(error)}});
+    if (status == 429 || (status == 403 && remaining.trimmed() == "0")) {
+        bool ok = false;
+        auto seconds = retryAfter.trimmed().toLongLong(&ok);
+        if (!ok) {
+            const auto date = QDateTime::fromString(QString::fromLatin1(retryAfter), Qt::RFC2822Date);
+            seconds = date.isValid() ? QDateTime::currentDateTimeUtc().secsTo(date) : 60;
+        }
+        // A missing Retry-After is common on this API. Suppress repeated clicks
+        // briefly without claiming to know when the provider's quota resets.
+        limitedStatus_[source] = status;
+        rateLimit_[source].setRemainingTime(std::clamp<qint64>(seconds, 1, 86400) * 1000);
+        return limitedSource(source);
+    }
+    if (status && status != 200)
+        return failure(tr("%1 更新接口返回 HTTP %2。请稍后重试或切换更新源。").arg(name).arg(status), source);
+    if (error == QNetworkReply::TimeoutError || error == QNetworkReply::OperationCanceledError)
+        return failure(tr("检查超时，请检查网络后重试。"), source);
+    return failure(tr("网络连接失败，暂时无法判断是否有更新。请稍后重试。"), source);
 }
 void UpdateChecker::requestSource(Source source) {
     auto &pointer = source == GitHub ? reply_ : source == Gitee ? giteeReply_ : atomgitReply_;
     const auto &result = source == GitHub ? githubResult_ : source == Gitee ? giteeResult_ : atomgitResult_;
     if (!busy_ || pointer || result)
         return;
+    if (!rateLimit_[source].hasExpired()) {
+        collectSource(source, limitedSource(source));
+        return;
+    }
     const QUrl url = source == GitHub
                          ? QUrl("https://api.github.com/repos/Inginnng/EditHere/releases/latest")
                          : source == Gitee
@@ -358,7 +416,8 @@ void UpdateChecker::requestSource(Source source) {
             return;
         const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         if (status != 200 || reply->error() != QNetworkReply::NoError) {
-            collectSource(source, failure(tr("网络连接失败，暂时无法判断是否有更新。请稍后重试。"), source));
+            collectSource(source, checkError(source, status, reply->error(), reply->rawHeader("Retry-After"),
+                                              reply->rawHeader("X-RateLimit-Remaining")));
             return;
         }
         auto &buffer = source == GitHub ? output_ : source == Gitee ? giteeOutput_ : atomgitOutput_;

@@ -17,6 +17,7 @@
 #include <QKeyEvent>
 #include <QShortcut>
 #include "videoproject.h"
+#include "videoplayback.h"
 #include <QCloseEvent>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -259,6 +260,7 @@ B2Window::B2Window(const AppSettings &settings, const QString &settingsFile, QWi
 }
 
 B2Window::~B2Window() {
+    stopVideo();
     // Close WebView2 before QWidget tears down its parent HWND.
     delete webview_;
 }
@@ -338,7 +340,7 @@ void B2Window::closeEvent(QCloseEvent *event) {
     }
     if (!allowReplace())
         return;
-    if (hasDocument() || dirty_) {
+    if (hasDocument() || dirty_ || openingVideo_) {
         resetWorkspace();
         pushWorkspaceState();
     }
@@ -347,6 +349,8 @@ void B2Window::closeEvent(QCloseEvent *event) {
 }
 
 void B2Window::resetWorkspace() {
+    stopVideo();
+    pendingVideoError_.clear();
     workspace_ = {};
     server_.clearImages();
     dirty_ = false;
@@ -495,6 +499,10 @@ ImageSetSize B2Window::imageSetSize() const {
 
 void B2Window::appendPages(QVector<B2Page> additions, bool fromFileDialog, bool replaceExisting) {
     if (additions.isEmpty()) return;
+    if (workspace_.video && !replaceExisting) {
+        if (agentSession_ || !allowReplace()) return;
+        replaceExisting = true;
+    }
     // Reject the entire batch before registering any media or replacing the current project.
     auto size = replaceExisting ? ImageSetSize{} : imageSetSize();
     for (const auto &page : std::as_const(additions)) size.add(page.document);
@@ -534,6 +542,7 @@ void B2Window::appendPages(QVector<B2Page> additions, bool fromFileDialog, bool 
 }
 
 bool B2Window::openMediaPath(const QString &path) {
+    if (isVideoFile(path) || isVideoProjectFile(path)) return openVideoByPath(path);
     if (agentSession_ || !allowReplace())
         return false;
     const QFileInfo fi(path);
@@ -661,6 +670,7 @@ QJsonObject B2Window::updateResultJson() const {
     else if (result.status != UpdateChecker::Failed) status = "upToDate";
     // Switching sources always cancels pending checks and drops their cached results.
     return {{"updateSource", settings_.updateSource}, {"status", status},
+            {"rateLimited", result.rateLimited},
             {"tagName", result.tagName}, {"currentVersion", EDITHERE_VERSION},
             {"url", result.url.toString()}, {"message", result.message},
             {"canInstall", UpdateChecker::canAutoInstall(result, UpdateChecker::installedCopy(), true)}};
@@ -933,6 +943,7 @@ void B2Window::runStartupSkillCheckIfNeeded() {
 
 QJsonObject B2Window::buildWorkspaceStateJson() const {
     return {{"hasDesktopPages", !workspace_.pages.isEmpty()}, {"workspaceGeneration", workspaceGeneration_},
+            {"video", videoState()},
             {"activePageId", workspace_.activePageId}, {"pages", workspace_.pagesJson()}, {"groupNotes", workspace_.groupNotes}};
 }
 
@@ -1047,6 +1058,8 @@ void B2Window::dispatchRpc(const QJsonValue &id, const QString &method, const QJ
                            "WebView2 JS bridge connected",
                            {{"pages", workspace_.pages.size()}, {"agentMode", agentSession_}});
         sendRpcResult(id, true, buildSessionStateJson());
+        if (!pendingVideoError_.isEmpty())
+            videoError(std::exchange(pendingVideoError_, {}));
         pendingView_.clear();
         runStartupSkillCheckIfNeeded();
         return;
@@ -1120,6 +1133,13 @@ void B2Window::dispatchRpc(const QJsonValue &id, const QString &method, const QJ
         const bool opened = openVideoByPath(path);
         sendRpcResult(id, true, QJsonObject{{"opened", opened}});
         return;
+    }
+
+    if (method == "video.transport") return handleVideoTransport(id, params);
+    if (method == "video.previewFeedback" && workspace_.video) {
+        const auto result = buildBundleFromPayload(params.value("payload").toObject(),
+                                                   manualExportOptions(ImageExportMode::None));
+        return sendRpcResult(id, true, QJsonObject{{"json", QString::fromUtf8(result.bundle.json)}});
     }
 
     if (method == "window.fullscreen") {
@@ -1230,7 +1250,7 @@ void B2Window::dispatchRpc(const QJsonValue &id, const QString &method, const QJ
 
     if (method == "diagnostics.export") return handleDiagnosticsExport(id);
     if (method == "diagnostics.openFolder") return handleDiagnosticsOpenFolder(id);
-    if (method == "updates.check") return handleUpdatesCheck(id);
+    if (method == "updates.check") return handleUpdatesCheck(id, params.value("autoOnce").toBool());
 
     if (method == "updates.downloadAndInstall") {
         if (updater_->busy() || updater_->downloading() || agentSession_ || !updateResult_ ||
@@ -1317,7 +1337,7 @@ QJsonObject B2Window::pasteImages(bool embed) {
     const auto *mime = QGuiApplication::clipboard()->mimeData();
     QVector<B2Page> additions;
     QJsonArray images;
-    auto size = embed ? ImageSetSize{} : imageSetSize();
+    auto size = (embed || workspace_.video) ? ImageSetSize{} : imageSetSize();
     qint64 encodedBytes = 0;
     const auto append = [&](Document doc) {
         size.add(doc);
@@ -1371,9 +1391,24 @@ void B2Window::handlePageCommand(const QJsonValue &id, const QString &method, co
         return sendRpcResult(id, false, {}, QStringLiteral("Page not found"));
     const auto index = page - pages.cbegin();
     if (method == "page.select") {
+        const auto previous = workspace_.activePageId;
         workspace_.activePageId = pageId;
+        if (workspace_.video) {
+            if (videoPlayer_) videoPlayer_->reviewAt(page->timestampUs);
+            ++videoEpoch_;
+            workspace_.video->positionMs = page->timestampUs / 1000;
+            transientFrame_.clear();
+            if (previous != pageId && params.value("discardPreviewId").toString() == previous) {
+                pages.removeIf([&](const B2Page &frame) { return frame.id == previous; });
+                server_.removeImage(previous);
+                workspaceSnapshot_ = {};
+                pushWorkspaceState();
+            } else pushTransportState();
+        }
         return sendRpcResult(id, true);
     }
+    if (workspace_.video)
+        return sendRpcResult(id, false, {}, tr("视频画面由时间轴管理。"));
     if (method == "page.favorite") {
         const auto favorite = params.value("favorite");
         if (!favorite.isBool())
@@ -1425,16 +1460,6 @@ void B2Window::handlePageCommand(const QJsonValue &id, const QString &method, co
     sendRpcResult(id, true, result);
 }
 
-bool B2Window::openVideoByPath(const QString &path) {
-    if (!isVideoFile(path) && !isVideoProjectFile(path))
-        return false;
-    const auto canonical = QFileInfo(path).absoluteFilePath();
-    QTimer::singleShot(0, this, [this, canonical, generation = workspaceGeneration_] {
-        if (generation == workspaceGeneration_) emit openVideoRequested(canonical);
-    });
-    return true;
-}
-
 void B2Window::handleDropFilePaths(const QJsonObject &message, const QStringList &paths) {
     if (message.value("method") == "image.resolveDropPaths") {
         QJsonArray result;
@@ -1444,8 +1469,11 @@ void B2Window::handleDropFilePaths(const QJsonObject &message, const QStringList
     }
     if (message.contains("generation") && message.value("generation").toInt(-1) != workspaceGeneration_) return;
     for (const auto &path : paths) {
-        if (openVideoByPath(path))
-            return;
+        try {
+            if (openVideoByPath(path)) return;
+        } catch (const std::exception &error) {
+            return videoError(QString::fromUtf8(error.what()));
+        }
     }
     if (paths.size() == 1) {
         const auto &path = paths.first();
@@ -1477,8 +1505,8 @@ void B2Window::handleOpenFilesDialog(const QJsonValue &rpcId) {
                 sendRpcResult(rpcId, false, {}, tr("无法读取图片或项目文件"));
                 return;
             }
-            openVideoByPath(*video);
-            sendRpcResult(rpcId, true, QJsonObject{{"cancelled", true}});
+            const bool opened = openVideoByPath(*video);
+            sendRpcResult(rpcId, true, QJsonObject{{"cancelled", !opened}});
             return;
         }
         if (files.size() == 1 && (isImageSetFile(files.first()) || files.first().endsWith(".edithere", Qt::CaseInsensitive))) {
@@ -1489,7 +1517,7 @@ void B2Window::handleOpenFilesDialog(const QJsonValue &rpcId) {
         } else {
             QVector<B2Page> addedPages;
             addedPages.reserve(std::min<qsizetype>(files.size(), MaxImageSetPages));
-            auto size = imageSetSize();
+            auto size = workspace_.video ? ImageSetSize{} : imageSetSize();
             for (const QString &file : files) {
                 Document doc = loadDocument(file);
                 if (doc.image.isNull()) continue;
@@ -1626,11 +1654,14 @@ B2Window::WorkspaceFeedback B2Window::buildBundleFromPayload(
     const auto snapshot = workspace_.snapshot(payload, SnapshotPurpose::Feedback);
     if (const auto *doc = std::get_if<Document>(&snapshot))
         return {buildFeedbackBundle(*doc, options), FeedbackSchemaVersion};
+    if (const auto *video = std::get_if<VideoProject>(&snapshot))
+        return {buildVideoFeedbackBundle(*video, options), QStringLiteral("video-feedback-1")};
     const auto &set = std::get<ImageSet>(snapshot);
     return {buildImageSetFeedbackBundle(set, options), ImageSetFeedbackVersion};
 }
 
 void B2Window::handleUpdatePageImage(const QJsonValue &rpcId, const QJsonObject &params) {
+    if (workspace_.video) return sendRpcResult(rpcId, false, {}, tr("视频画面必须保持原始尺寸。"));
     const QString pageId = params.value("pageId").toString();
     try {
         requireCurrentSnapshot(params);
@@ -1745,7 +1776,9 @@ QString B2Window::saveProject(const QJsonObject &payload, const QString &suggest
 
     const auto snapshot = workspace_.snapshot(payload, SnapshotPurpose::Project);
     const auto *doc = std::get_if<Document>(&snapshot);
-    const auto bytes = doc ? serializeDocument(*doc, true) : serializeImageSet(std::get<ImageSet>(snapshot));
+    const auto *video = std::get_if<VideoProject>(&snapshot);
+    const auto bytes = video ? serializeVideoProject(*video) :
+                       doc ? serializeDocument(*doc, true) : serializeImageSet(std::get<ImageSet>(snapshot));
 
     const QScopedValueRollback saving(savingProject_, true);
     changedWhileSaving_ = payload.value("changedSinceSnapshot").toBool();
@@ -2109,7 +2142,7 @@ void B2Window::handleDiagnosticsOpenFolder(const QJsonValue &rpcId) {
     sendRpcResult(rpcId, true, QJsonObject{{"opened", true}, {"path", QDir::toNativeSeparators(folder)}});
 }
 
-void B2Window::handleUpdatesCheck(const QJsonValue &rpcId) {
+void B2Window::handleUpdatesCheck(const QJsonValue &rpcId, bool autoOnce) {
     if (!updater_) {
         sendRpcResult(rpcId, false, {}, tr("更新检查器尚未初始化。"));
         return;
@@ -2120,7 +2153,8 @@ void B2Window::handleUpdatesCheck(const QJsonValue &rpcId) {
     }
     pendingUpdateCheckId_ = rpcId;
     updater_->setSourcePreference(settings_.updateSource);
-    updater_->check();
+    if (autoOnce && updateResult_ && updateResult_->rateLimited) updater_->checkOtherSourcesOnce();
+    else updater_->check();
 }
 
 void B2Window::handleSkillsSync(const QJsonValue &rpcId, const QJsonObject &params) {

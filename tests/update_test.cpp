@@ -100,6 +100,13 @@ class UpdateCheckerTestAccess {
     static void expireCheck(UpdateChecker &checker) {
         checker.completeCheck();
     }
+    static void expireCooldown(UpdateChecker &checker, UpdateChecker::Source source) {
+        checker.rateLimit_[source].setRemainingTime(0);
+    }
+    static UpdateChecker::Result httpFailure(UpdateChecker &checker, UpdateChecker::Source source, int status,
+                                             QByteArray retryAfter = {}, QByteArray remaining = {}) {
+        return checker.checkError(source, status, QNetworkReply::UnknownContentError, retryAfter, remaining);
+    }
     static const std::optional<UpdateChecker::Result> &sourceResult(const UpdateChecker &checker,
                                                                    UpdateChecker::Source source) {
         return source == UpdateChecker::GitHub ? checker.githubResult_ :
@@ -261,6 +268,39 @@ class UpdateTests : public QObject {
         UpdateCheckerTestAccess::collect(checker, UpdateChecker::AtomGit, atomgit);
         UpdateCheckerTestAccess::expireCheck(checker);
         QCOMPARE(finished.size(), 2);
+    }
+    void rateLimitedMirrorDoesNotMaskGoodReleasesOrChangeManualPreference() {
+        UpdateChecker checker;
+        checker.setSourcePreference("atomgit");
+        const auto limited = UpdateCheckerTestAccess::httpFailure(checker, UpdateChecker::AtomGit, 429);
+        QVERIFY(limited.rateLimited);
+        QVERIFY(limited.message.contains("429") && limited.message.contains("AtomGit"));
+        QSignalSpy finished(&checker, &UpdateChecker::finished);
+        checker.check();
+        QCOMPARE(finished.size(), 1);
+        QVERIFY(checker.lastResult().rateLimited);
+        const auto github = UpdateChecker::parseRelease(releaseWithAssets("v0.13.4", false), "0.13.2");
+        const auto gitee = UpdateChecker::parseRelease(giteeRelease("v0.13.3", true), "0.13.2", UpdateChecker::Gitee);
+        const auto selected = UpdateChecker::selectRelease({github, gitee, limited}, UpdateChecker::AtomGit);
+        QCOMPARE(selected.tagName, github.tagName);
+        QVERIFY(selected.message.contains("AtomGit") && selected.message.contains("GitHub"));
+        QVERIFY(!selected.rateLimited);
+        const auto http = UpdateCheckerTestAccess::httpFailure(checker, UpdateChecker::Gitee, 503);
+        QVERIFY(!http.rateLimited && http.message.contains("503"));
+        const auto quota = UpdateCheckerTestAccess::httpFailure(checker, UpdateChecker::GitHub, 403, "30", "0");
+        QVERIFY(quota.rateLimited && quota.message.contains("403"));
+        const auto failed = UpdateChecker::selectRelease({quota, http, limited}, UpdateChecker::AtomGit);
+        QVERIFY(failed.status == UpdateChecker::Failed && failed.message.contains("429") && failed.message.contains("503"));
+        UpdateCheckerTestAccess::httpFailure(checker, UpdateChecker::Gitee, 429);
+        UpdateCheckerTestAccess::expireCooldown(checker, UpdateChecker::AtomGit);
+        // Even after the original limit expires, the one-off action must not contact AtomGit.
+        checker.checkOtherSourcesOnce();
+        QCOMPARE(finished.size(), 2);
+        QVERIFY(checker.lastResult().message.contains("AtomGit"));
+        UpdateCheckerTestAccess::httpFailure(checker, UpdateChecker::AtomGit, 429);
+        checker.check();
+        QCOMPARE(finished.size(), 3);
+        QVERIFY(checker.lastResult().rateLimited && !checker.lastResult().message.contains("Gitee"));
     }
     void publisherPinMustBePresentAndWellFormed() {
         QString error;
