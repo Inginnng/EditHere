@@ -57,7 +57,7 @@ import ProvidersView, { type SaveProviders } from './ProvidersView';
 interface SettingsViewProps {
   updateStatus: UpdateCheckResult | null;
   checkingUpdate: boolean;
-  onCheckUpdates: () => Promise<void>;
+  onCheckUpdates: (autoOnce?: boolean) => Promise<void>;
   updateProgress: UpdateProgress;
   activeTab: SettingsTabId;
   onChangeTab: (tab: SettingsTabId) => void;
@@ -836,6 +836,10 @@ export default function SettingsView({
                 <div className="settings-row-label">
                   <strong>{t("settings.checkForUpdatesOnStartup")}</strong>
                   {updateStatus?.message && <p>{updateStatus.message}</p>}
+                  {updateStatus?.rateLimited && preferences.updateSource !== 'auto' && (
+                    <button className="button secondary sm" disabled={checkingUpdate || applyingUpdate}
+                      onClick={() => void onCheckUpdates(true)}>{t("settings.checkOtherSources")}</button>
+                  )}
                   {applyingUpdate && (
                     <p role="status">
                       {updateProgress.phase === 'preparing' ? t("settings.checkingInstallerRequirements")

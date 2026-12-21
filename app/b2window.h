@@ -21,6 +21,7 @@
 namespace h2d {
 
 class WebView2Host;
+class VideoPlayback;
 
 // Native desktop shell window hosting the unified React/Radix B2 workbench
 // inside Microsoft Edge WebView2 (Windows), backed directly by EditHere's C++20
@@ -56,12 +57,12 @@ class B2Window final : public QMainWindow {
     bool hasDocument() const { return !workspace_.pages.isEmpty(); }
     bool hasImageSet() const { return workspace_.hasImageSet(); }
     bool hasUnsavedChanges() const { return dirty_; }
-    bool startsNewWorkspaceOnCapture() const { return workspace_.imageSetProject; }
+    bool startsNewWorkspaceOnCapture() const { return workspace_.imageSetProject || workspace_.video.has_value(); }
     bool isAgentSessionActive() const { return agentSession_; }
 
   signals:
     void captureRequested(bool append);
-    void openVideoRequested(const QString &path);
+    void videoOpened();
     void pinImageRequested(const QImage &image);
     void preferencesUpdated(const AppSettings &settings);
     void agentSessionCompleted(const QString &outputPath, int annotationCount,
@@ -128,6 +129,14 @@ class B2Window final : public QMainWindow {
     void requireManualSaveTarget(const QString &dest, int generation) const;
     WorkspaceFeedback buildBundleFromPayload(const QJsonObject &payload, const FeedbackExportOptions &options) const;
     bool openVideoByPath(const QString &path);
+    void startVideo(VideoProject project, bool relocate = false);
+    void stopVideo();
+    void attachVideoPlayer(VideoPlayback *player);
+    void displayVideoFrame(const QImage &image, qint64 timestampUs);
+    void handleVideoTransport(const QJsonValue &id, const QJsonObject &params);
+    void videoError(const QString &message);
+    void pushTransportState();
+    QJsonObject videoState() const;
     void handleOpenFilesDialog(const QJsonValue &rpcId);
     void handleSaveTextDialog(const QJsonValue &rpcId, const QJsonObject &params);
     void handleUpdatePageImage(const QJsonValue &rpcId, const QJsonObject &params);
@@ -140,7 +149,7 @@ class B2Window final : public QMainWindow {
     void commitSettings(const QJsonValue &rpcId, const AppSettings &next);
     void handleDiagnosticsExport(const QJsonValue &rpcId);
     void handleDiagnosticsOpenFolder(const QJsonValue &rpcId);
-    void handleUpdatesCheck(const QJsonValue &rpcId);
+    void handleUpdatesCheck(const QJsonValue &rpcId, bool autoOnce);
     void handleSkillsSync(const QJsonValue &rpcId, const QJsonObject &params);
     void handleOcrRect(const QJsonValue &rpcId, const QJsonObject &params);
     void handleAgentComplete(const QJsonValue &rpcId, const QJsonObject &params);
@@ -171,10 +180,16 @@ class B2Window final : public QMainWindow {
     QJsonValue pendingUpdateCheckId_;
     std::optional<UpdateChecker::Result> updateResult_;
     QString pendingView_;
+    QString pendingVideoError_;
     QString snapshotRequest_;
     QJsonObject workspaceSnapshot_;
 
     B2Workspace workspace_;
+    VideoPlayback *videoPlayer_ = nullptr;
+    VideoPlayback *openingVideo_ = nullptr;
+    QString transientFrame_;
+    quint64 videoEpoch_ = 0;
+    bool videoPreviewBusy_ = false;
 
     bool agentSession_ = false;
     int agentGeneration_ = 0;

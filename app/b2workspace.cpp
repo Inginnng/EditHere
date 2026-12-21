@@ -287,11 +287,12 @@ QJsonObject B2Page::toJson() const {
         {"height", document.image.height()},
         {"imageUrl", mediaUrl},
         {"imageBytes", double(document.png.size())},
-        {"isVideo", document.source == "video"},
+        {"isVideo", timestampUs >= 0},
         {"blocks", blocksForPage(*this, markers)},
         {"blocksDetected", document.blocksDetected},
         {"annotations", annArr},
     };
+    if (timestampUs >= 0) item.insert("timestampUs", timestampUs);
     if (!document.embeddedImages.isEmpty()) item.insert("embeddedImages", embeddedImagesForProject(document));
     return item;
 }
@@ -385,6 +386,21 @@ WorkspaceSnapshot B2Workspace::snapshot(const QJsonObject &payload, SnapshotPurp
         (!groupNotes.isEmpty() && !payload.contains("groupNotes")))
         outOfSync();
     const auto populated = populatedGroupNotes(jsGroupNotes);
+    if (video) {
+        if (!populated.isEmpty()) outOfSync();
+        VideoProject project = *video;
+        project.frames.clear();
+        for (int i = 0; i < pages.size(); ++i) {
+            const auto &page = pages.at(i);
+            const auto edits = jsPages.at(i).toObject();
+            if (page.timestampUs < 0 || edits.value("id").toString() != page.id) outOfSync();
+            auto document = page.withEdits(edits);
+            if (confirmParents) requireConfirmedNoteParents(document);
+            if (hasEditableVideoFrame(document))
+                project.frames.append({page.timestampUs, std::move(document)});
+        }
+        return project;
+    }
     if (!hasImageSet() && populated.isEmpty()) {
         const auto jsPage = jsPages.first().toObject();
         if (jsPage.value("id").toString() != pages.first().id) outOfSync();

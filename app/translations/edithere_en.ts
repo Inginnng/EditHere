@@ -3328,6 +3328,54 @@ Cancel this session and return?</translation>
         <source>JSON 文件 (*.json);;全部文件 (*.*)</source>
         <translation>JSON files (*.json);;All files (*.*)</translation>
     </message>
+    <message>
+        <source>请先完成当前批注或保存操作，再打开视频。</source>
+        <translation>Finish the current annotation session or save operation before opening a video.</translation>
+    </message>
+    <message>
+        <source>视频文件不存在</source>
+        <translation>The video file does not exist.</translation>
+    </message>
+    <message>
+        <source>源视频未找到，可查看已保存的批注画面，或重新指定视频。</source>
+        <translation>The source video is missing. You can review saved frames or relink the video.</translation>
+    </message>
+    <message>
+        <source>无法读取当前视频画面</source>
+        <translation>Cannot read the current video frame.</translation>
+    </message>
+    <message>
+        <source>视频尺寸或时长与已保存的批注画面不匹配。</source>
+        <translation>Video dimensions or duration do not match the saved frames.</translation>
+    </message>
+    <message>
+        <source>视频画面必须保持原始尺寸。</source>
+        <translation>Video frames must retain their original dimensions.</translation>
+    </message>
+    <message>
+        <source>标注帧总像素或数量超过限制，请先保存项目。</source>
+        <translation>Frame or pixel limit reached. Save the project before continuing.</translation>
+    </message>
+    <message>
+        <source>重新指定视频</source>
+        <translation>Relink video</translation>
+    </message>
+    <message>
+        <source>视频 (*.mp4 *.mov *.mkv *.webm *.avi *.m4v *.wmv *.mpg *.mpeg *.ogv *.ts *.mts *.m2ts)</source>
+        <translation>Video (*.mp4 *.mov *.mkv *.webm *.avi *.m4v *.wmv *.mpg *.mpeg *.ogv *.ts *.mts *.m2ts)</translation>
+    </message>
+    <message>
+        <source>请重新指定视频。</source>
+        <translation>Relink the video to continue.</translation>
+    </message>
+    <message>
+        <source>视频时长或播放位置不正确</source>
+        <translation>Invalid video duration or playback position.</translation>
+    </message>
+    <message>
+        <source>视频画面由时间轴管理。</source>
+        <translation>Use the timeline to manage video frames.</translation>
+    </message>
 </context>
 <context>
     <name>h2d::Canvas</name>
@@ -6316,11 +6364,6 @@ If EditHere helps you, a star on GitHub matters a lot to me. Or just tell me abo
         <translation>Checked %1: its stable release is %2. Could not finish checking %3, so the latest version cannot be confirmed yet.</translation>
     </message>
     <message>
-        <location filename="../updatechecker.cpp" line="278"/>
-        <source>%1 均无法检查更新，请检查网络后重试。</source>
-        <translation>Could not check updates from %1. Check your connection and try again.</translation>
-    </message>
-    <message>
         <location filename="../updatechecker.cpp" line="412"/>
         <source>检查超时，请检查网络后重试。</source>
         <translation>The check timed out. Check your connection and try again.</translation>
@@ -6480,6 +6523,18 @@ If EditHere helps you, a star on GitHub matters a lot to me. Or just tell me abo
         <location filename="../updatechecker.cpp" line="719"/>
         <source>检测到新的修改或正在进行的操作，更新已取消。</source>
         <translation>The update was canceled because there are new changes or an operation is in progress.</translation>
+    </message>
+    <message>
+        <source>%1 请求受限，已通过 %2 检查更新。</source>
+        <translation>%1 is rate-limited. Checked for updates using %2.</translation>
+    </message>
+    <message>
+        <source>%1 请求已被限流（HTTP %2）。请稍后重试或切换更新源。</source>
+        <translation>%1 has reached its request limit (HTTP %2). Try again later or switch update sources.</translation>
+    </message>
+    <message>
+        <source>%1 更新接口返回 HTTP %2。请稍后重试或切换更新源。</source>
+        <translation>The %1 update service returned HTTP %2. Try again later or switch update sources.</translation>
     </message>
 </context>
 <context>

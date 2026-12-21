@@ -1,6 +1,7 @@
 #pragma once
 
 #include "imageset.h"
+#include "videoproject.h"
 #include <variant>
 
 namespace h2d {
@@ -18,6 +19,7 @@ struct B2Page {
     QString routeHint;
     Document document;
     QString mediaUrl;
+    qint64 timestampUs = -1;
 
     QJsonArray blocks() const;
     QJsonObject toJson() const;
@@ -25,7 +27,7 @@ struct B2Page {
 };
 
 enum class SnapshotPurpose { Project, Feedback };
-using WorkspaceSnapshot = std::variant<Document, ImageSet>;
+using WorkspaceSnapshot = std::variant<Document, ImageSet, VideoProject>;
 
 // The desktop owns page identity, order and original pixels. The web client
 // owns the editable annotations, transforms and layers in a snapshot.
@@ -35,8 +37,11 @@ struct B2Workspace {
     QString setTitle;
     QJsonArray groupNotes;
     bool imageSetProject = false;
+    // Video metadata lives here. Editable frames use the same page store as
+    // images, so the canvas, OCR and undo history always refer to one identity.
+    std::optional<VideoProject> video;
 
-    bool hasImageSet() const { return imageSetProject || pages.size() > 1; }
+    bool hasImageSet() const { return !video && (imageSetProject || pages.size() > 1); }
     QJsonArray pagesJson() const;
     WorkspaceSnapshot snapshot(const QJsonObject &payload, SnapshotPurpose purpose) const;
 };

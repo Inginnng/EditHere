@@ -22,6 +22,7 @@ class VideoPlayback final : public QWidget {
     void pause();
     void seek(qint64 positionMs);
     bool captureCurrentFrame();
+    static QImage imageForFrame(const QVideoFrame &frame);
     void cancelFrameCapture() { captured_ = false; }
     QSize frameSize() const;
     void reviewAt(qint64 timestampUs);
@@ -35,6 +36,7 @@ class VideoPlayback final : public QWidget {
     void playbackStarted();
     void positioningStarted();
     void framePaused(const QSize &size, qint64 timestampUs);
+    void playingFrame(const QVideoFrame &frame);
     void frameCaptured(const QImage &image, qint64 timestampUs);
     void frameCaptureFailed(const QString &message);
     void metadataChanged(qint64 durationMs);

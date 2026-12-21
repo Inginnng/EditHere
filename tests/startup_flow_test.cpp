@@ -79,6 +79,14 @@ class StartupFlowTestAccess {
         window.handleDropFilePaths({{"type", "drop-files"}, {"generation", generation}}, {file});
     }
     static QJsonObject updateState(const B2Window &window) { return window.updateResultJson(); }
+    static QJsonObject transport(const B2Window &window) { return window.videoState(); }
+    static bool openingVideo(const B2Window &window) { return window.openingVideo_ != nullptr; }
+    static VideoProject videoProject(B2Window &window, const QJsonObject &payload) {
+        return std::get<VideoProject>(window.workspace_.snapshot(payload, SnapshotPurpose::Project));
+    }
+    static QByteArray videoFeedback(B2Window &window, const QJsonObject &payload) {
+        return window.buildBundleFromPayload(payload, {}).bundle.json;
+    }
     static QJsonObject aiState(const B2Window &window) { return window.buildAiStateJson(); }
     static bool hasCachedAiKey(const B2Window &window, const QString &id) { return window.apiKeys_.contains(id); }
     static QJsonObject snapshot(B2Window &window) {
@@ -3111,7 +3119,7 @@ class StartupFlowTests : public QObject {
         QJsonObject result;
         StartupFlowTestAccess::observeRpcResult(window, result);
         QSignalSpy capture(&window, &B2Window::captureRequested);
-        QSignalSpy video(&window, &B2Window::openVideoRequested);
+        QSignalSpy video(&window, &B2Window::videoOpened);
         QImage image(40, 32, QImage::Format_RGB32);
         image.fill(Qt::red);
         const auto initial = StartupFlowTestAccess::snapshot(window).value("generation");
@@ -3399,13 +3407,109 @@ class StartupFlowTests : public QObject {
         QTRY_VERIFY(window.isMaximized());
         QVERIFY(window.isVisible());
 
-        const auto path = fixture.filePath("existing-video.mp4");
-        saveBytes(path, QByteArray("video routing stub"));
-        QSignalSpy requested(&window, &B2Window::openVideoRequested);
+        const auto path = fixture.filePath("existing-video.edithere");
+        VideoProject video;
+        video.source = fixture.filePath("moved.mp4");
+        video.durationMs = 4000;
+        QImage image(60, 40, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        auto doc = fromImage(image, "video", "review");
+        doc.notes.append(Note{.point = {10, 12}, .comment = "Keep this frame"});
+        video.frames.append({1234567, doc});
+        saveBytes(path, serializeVideoProject(video));
+        QSignalSpy requested(&window, &B2Window::videoOpened);
         QVERIFY(chooseWorkbenchFile(window, path));
         QTRY_COMPARE(requested.size(), 1);
-        QCOMPARE(QFileInfo(requested.first().first().toString()).canonicalFilePath(), QFileInfo(path).canonicalFilePath());
-        QVERIFY(!window.hasDocument());
+        QVERIFY(window.hasDocument() && !window.hasImageSet() && window.isMaximized());
+        const auto snapshot = StartupFlowTestAccess::snapshot(window);
+        const auto restored = StartupFlowTestAccess::videoProject(window, snapshot);
+        QCOMPARE(restored.frames.size(), 1);
+        QCOMPARE(restored.frames.first().timestampUs, 1234567);
+        QCOMPARE(restored.frames.first().document.notes.first().comment, QString("Keep this frame"));
+        QVERIFY(!StartupFlowTestAccess::transport(window)["available"].toBool());
+        const auto feedback = QJsonDocument::fromJson(StartupFlowTestAccess::videoFeedback(window, snapshot)).object();
+        QCOMPARE(feedback["schemaVersion"].toString(), QString("video-feedback-1"));
+        QCOMPARE(feedback["frames"].toArray().first().toObject()["timestampUs"].toInteger(), 1234567);
+    }
+
+    void invalidDroppedVideoKeepsCurrentWorkbench() {
+        QTemporaryDir dir;
+        B2Window window(quietSettings(), dir.filePath("settings.ini"));
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        QImage image(48, 48, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        window.openCapturedDocument(fromImage(image, "screen", "untouched"));
+        const auto before = StartupFlowTestAccess::snapshot(window);
+        const auto id = StartupFlowTestAccess::activePage(window);
+        const auto invalid = dir.filePath("bad.mp4");
+        saveBytes(invalid, "not a video");
+        StartupFlowTestAccess::drop(window, before["generation"], invalid);
+        QTRY_VERIFY_WITH_TIMEOUT(!StartupFlowTestAccess::openingVideo(window), 17000);
+        QCOMPARE(StartupFlowTestAccess::activePage(window), id);
+        QCOMPARE(StartupFlowTestAccess::snapshot(window)["generation"], before["generation"]);
+        QVERIFY(StartupFlowTestAccess::transport(window).isEmpty());
+    }
+
+    void droppedVideoStaysInWorkbenchAndSavesOnlyMarkedFrames() {
+        const auto source = qEnvironmentVariable("EDITHERE_VIDEO_TEST_SOURCE");
+        if (source.isEmpty()) QSKIP("Set EDITHERE_VIDEO_TEST_SOURCE to a local test video");
+        QTemporaryDir dir;
+        B2Window window(quietSettings(), dir.filePath("settings.ini"));
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        window.show();
+        const auto handle = window.winId();
+        auto snapshot = [&] { return StartupFlowTestAccess::snapshot(window); };
+        auto transport = [&] { return StartupFlowTestAccess::transport(window); };
+        StartupFlowTestAccess::drop(window, snapshot()["generation"], source);
+        QTRY_VERIFY_WITH_TIMEOUT(window.hasDocument(), 15000);
+        QCOMPARE(window.winId(), handle);
+        QVERIFY(window.isVisible() && !window.hasImageSet());
+        QVERIFY(transport()["available"].toBool() && transport()["durationMs"].toInteger() > 1000);
+        QCOMPARE(StartupFlowTestAccess::videoProject(window, snapshot()).frames.size(), 0);
+        const auto initial = StartupFlowTestAccess::activePage(window);
+        const QJsonValue generation = snapshot()["generation"];
+        QJsonObject response;
+        StartupFlowTestAccess::observeRpcResult(window, response);
+        auto action = [&](const QString &name, bool discard, int ms = 0) {
+            StartupFlowTestAccess::rpc(window, "video.transport",
+                {{"generation", generation}, {"pageId", StartupFlowTestAccess::activePage(window)},
+                 {"action", name}, {"discardPreview", discard}, {"positionMs", ms}});
+        };
+        action("seek", false, 1000);
+        QVERIFY2(response["ok"].toBool(), qPrintable(response["error"].toString()));
+        QTRY_VERIFY_WITH_TIMEOUT(StartupFlowTestAccess::activePage(window) != initial, 8000);
+        QCOMPARE(StartupFlowTestAccess::pages(window).size(), 2);
+        const auto second = StartupFlowTestAccess::activePage(window);
+        QVERIFY(!window.hasImageSet());
+        action("play", true);
+        QVERIFY2(response["ok"].toBool(), qPrintable(response["error"].toString()));
+        QTRY_VERIFY(transport()["playing"].toBool());
+        QTest::qWait(400);
+        action("pause", true);
+        QTRY_VERIFY_WITH_TIMEOUT(!transport()["playing"].toBool() && StartupFlowTestAccess::activePage(window) != second, 5000);
+        auto payload = snapshot();
+        auto pages = payload["pages"].toArray();
+        QCOMPARE(pages.size(), 2);
+        auto first = pages.first().toObject();
+        QCOMPARE(first["id"], initial);
+        first["annotations"] = QJsonArray{QJsonObject{{"kind", "global"}, {"id", "first"}, {"number", 1}, {"text", "cut"}}};
+        pages[0] = first;
+        payload["pages"] = pages;
+        const auto result = StartupFlowTestAccess::videoProject(window, payload);
+        QCOMPARE(result.frames.size(), 1);
+        QCOMPARE(result.frames.first().timestampUs, first["timestampUs"].toInteger());
+        const auto output = dir.filePath("review.edithere");
+        saveBytes(output, serializeVideoProject(result));
+        QCOMPARE(loadVideoProject(output).frames.first().document.notes.first().comment, QString("cut"));
+        payload["pages"] = QJsonArray{pages.last(), pages.first()};
+        QVERIFY_EXCEPTION_THROWN(StartupFlowTestAccess::videoProject(window, payload), std::runtime_error);
+        StartupFlowTestAccess::rpc(window, "page.select", {{"generation", generation}, {"pageId", initial},
+            {"discardPreviewId", StartupFlowTestAccess::activePage(window)}});
+        QCOMPARE(StartupFlowTestAccess::pages(window).size(), 1);
+        QCOMPARE(transport()["positionMs"].toInteger(), first["timestampUs"].toInteger() / 1000);
+        window.openEmpty();
+        action("play", true);
+        QVERIFY(transport().isEmpty() && !window.hasDocument());
     }
 
     void workbenchShowsCapturedDocumentAfterMinimize() {

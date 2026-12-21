@@ -210,8 +210,6 @@ B2Window *Controller::ensureB2Window() {
             scheduleStartupUpdate();
             beginCapture(false, append);
         });
-        connect(b2Window_.get(), &B2Window::openVideoRequested, this,
-                [this](const QString &path) { editor_.openFile(path); });
         connect(b2Window_.get(), &B2Window::pinImageRequested, this, [this](const QImage &img) {
             pinImage(img);
         });
@@ -591,14 +589,10 @@ void Controller::start(bool demo, const QString &path, bool background, bool fir
     }
     if (useB2Ui_) {
         if (!path.isEmpty()) {
-            if (isVideoFile(path) || isVideoProjectFile(path)) {
-                editor_.openFile(path);
-            } else {
-                try {
-                    ensureB2Window()->openMediaPath(path);
-                } catch (const std::exception &e) {
-                    QMessageBox::warning(ensureB2Window(), tr("无法打开文件"), QString::fromUtf8(e.what()));
-                }
+            try {
+                ensureB2Window()->openMediaPath(path);
+            } catch (const std::exception &e) {
+                QMessageBox::warning(ensureB2Window(), tr("无法打开文件"), QString::fromUtf8(e.what()));
             }
         } else if (!background) {
             if (demo) {

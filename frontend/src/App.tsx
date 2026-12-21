@@ -43,6 +43,7 @@ import type {
   SkillSyncState,
   ThemeMode,
   UpdateCheckResult,
+  VideoState,
   UpdateProgress,
   ViewId,
 } from './bridge/types';
@@ -108,10 +109,15 @@ export default function App() {
     groupNotes: isDesktopWebView() ? [] : initialGroupNotes(t),
   }));
   const { pages, groupNotes } = workspaceState;
+  const [video, setVideo] = useState<VideoState | null>(null);
   const canAnalyze = preferences.aiAnalysisEnabled && pages.length > 0;
   const view = requestedView === 'analysis' && !canAnalyze ? 'workspace' : requestedView;
   const [activePageId, setActivePageId] = useState(() => isDesktopWebView() ? '' : 'home');
   const workspaceGeneration = useRef(-1);
+  useEffect(() => {
+    if (view !== 'workspace' && video?.playing)
+      void desktopRpc('video.transport', { action: 'pause', pageId: activePageId, generation: video.generation }).catch(() => {});
+  }, [view, video, activePageId]);
   const renderedGeneration = workspaceGeneration.current;
   // The host requests snapshots even while the editor is unmounted. Mark both
   // edges of each bitmap replacement so an entire crop during encoding is seen.
@@ -237,7 +243,7 @@ export default function App() {
     if (announce && result.message) notify(result.message);
   };
 
-  const handleCheckUpdates = async () => {
+  const handleCheckUpdates = async (autoOnce = false) => {
     if (!isDesktop) {
       setUpdateStatus({ status: 'upToDate', message: t("settings.thePreviewIsUpToDate") });
       return;
@@ -246,7 +252,7 @@ export default function App() {
     const request = pendingUpdateCheck.current = Symbol();
     setCheckingUpdate(true);
     try {
-      const result = await desktopRpc<UpdateCheckResult>('updates.check', {}, 35000);
+      const result = await desktopRpc<UpdateCheckResult>('updates.check', autoOnce ? { autoOnce } : {}, 35000);
       if (pendingUpdateCheck.current === request) acceptUpdateResult(result, true);
     } catch (err) {
       if (pendingUpdateCheck.current === request)
@@ -431,6 +437,8 @@ export default function App() {
       if (Array.isArray(state.pages) && typeof state.workspaceGeneration === 'number') {
         const reset = workspaceGeneration.current !== state.workspaceGeneration;
         workspaceGeneration.current = state.workspaceGeneration;
+        const transport = state.video as VideoState | undefined;
+        setVideo(transport?.generation === state.workspaceGeneration ? transport : null);
         if (reset) {
           workspaceDirty.current = false;
           history.current = { undo: [], redo: [] };
@@ -471,6 +479,10 @@ export default function App() {
     const unsub = subscribeDesktopEvents((eventName, data) => {
       if (eventName === 'session.state') {
         applyDesktopState(data);
+      } else if (eventName === 'video.state' && data.generation === workspaceGeneration.current) {
+        setVideo(data as unknown as VideoState);
+      } else if (eventName === 'video.error' && data.generation === workspaceGeneration.current) {
+        if (typeof data.message === 'string') notify(data.message);
       } else if (eventName === 'agent.state') {
         applyAgentSession(data.active, data.agentGeneration, data.reason);
       } else if (eventName === 'page.favoriteUpdated') {
@@ -713,11 +725,11 @@ export default function App() {
     }
   };
 
-  const selectPage = (pageId: string) => {
+  const selectPage = (pageId: string, discardPreviewId?: string) => {
     const generation = workspaceGeneration.current;
     setActivePageId(pageId);
     if (isDesktopWebView()) {
-      void desktopRpc('page.select', { generation, pageId }).catch(() => {});
+      void desktopRpc('page.select', { generation, pageId, discardPreviewId }).catch(() => {});
     }
   };
 
@@ -1281,7 +1293,7 @@ export default function App() {
             <span className="topbar-divider" />
             <span className="topbar-view-title">{viewTitle}</span>
             <span className="topbar-meta">
-              <span>{t("app.pageCount", { count: pages.length })}</span>
+              <span>{video ? t("video.workspace") : t("app.pageCount", { count: pages.length })}</span>
               <span>·</span>
               <span>{t("app.noteCount", { count: totalNotesCount })}</span>
             </span>
@@ -1384,7 +1396,7 @@ export default function App() {
                 <button className="button primary" onClick={() => void handleCaptureStart()}>
                   <CaptureIcon size={16} />{t("app.screenshotTooltip")}</button>
                 <button className="button secondary" onClick={() => void openFiles()}>
-                  <OpenFolderIcon size={16} />{t("app.openImageOrProject")}</button>
+                  <OpenFolderIcon size={16} />{t(isDesktop ? "video.openMedia" : "app.openImageOrProject")}</button>
               </div>
             </section>
           )}
@@ -1413,6 +1425,7 @@ export default function App() {
             <WorkspaceView
               key={workspaceGeneration.current}
               history={history.current}
+              video={video}
               pendingCropPageId={pendingCropPageId}
               setPendingCropPageId={(id) => {
                 if (renderedGeneration === workspaceGeneration.current) setPendingCropPageId(id);

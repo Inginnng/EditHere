@@ -109,6 +109,16 @@ void B2AssetServer::removeImage(const QString &pageId) {
 
 void B2AssetServer::clearImages() {
     images_.clear();
+    previews_.clear();
+}
+
+QString B2AssetServer::registerVideoPreview(QByteArray jpeg) {
+    // Keep a short window for in-flight paints. Never expose the source file,
+    // and never let an old frame URL resolve to another frame's pixels.
+    const auto version = ++mediaVersion_;
+    previews_.insert(version, std::move(jpeg));
+    while (previews_.size() > 4) previews_.erase(previews_.begin());
+    return QString("http://127.0.0.1:%1/preview/%2/%3.jpg").arg(port()).arg(token_).arg(version);
 }
 
 void B2AssetServer::handleConnection() {
@@ -155,6 +165,15 @@ void B2AssetServer::processSocket(QTcpSocket *socket) {
     const auto query = qIdx < 0 ? QString() : target.mid(qIdx + 1);
     if (qIdx >= 0) target.truncate(qIdx);
     if (target.isEmpty() || target == "/") target = "/index.html";
+
+    const auto previewPath = "/preview/" + token_ + "/";
+    if (target.startsWith(previewPath) && target.endsWith(".jpg")) {
+        const auto key = target.mid(previewPath.size(), target.size() - previewPath.size() - 4).toULongLong();
+        const auto frame = previews_.constFind(key);
+        if (frame == previews_.cend())
+            return sendResponse(socket, 404, "Not Found", "text/plain", "Not Found", headOnly);
+        return sendResponse(socket, 200, "OK", "image/jpeg", *frame, headOnly);
+    }
 
     // An in-flight read of an old URL must never return pixels from a later
     // crop or a different project that happens to reuse the same page ID.
