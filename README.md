@@ -13,6 +13,11 @@
 </p>
 
 <p align="center">
+  <a href="#项目荣誉"><img src="assets/readme/awards/openatom-zh.svg" width="244" alt="第四届开放原子大赛 · 创新软件奖"></a>
+  <a href="#项目荣誉"><img src="assets/readme/awards/honor-intel-zh.svg" width="244" alt="荣耀·英特尔 AI 智造创新赛 · 研发赛道第一名"></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/Inginnng/EditHere/stargazers"><img src="https://img.shields.io/github/stars/Inginnng/EditHere?style=flat&amp;label=Stars&amp;labelColor=253553&amp;color=eca641&amp;logo=github&amp;logoColor=white" alt="GitHub Stars"></a>
   <a href="https://github.com/Inginnng/EditHere/releases"><img src="https://img.shields.io/github/downloads/Inginnng/EditHere/total?label=Downloads&amp;labelColor=253553&amp;color=3674ed" alt="累计下载量"></a>
   <a href="https://github.com/Inginnng/EditHere/releases/latest"><img src="https://img.shields.io/github/v/release/Inginnng/EditHere?label=Release&amp;labelColor=253553&amp;color=3674ed" alt="最新版本"></a>
@@ -294,6 +299,14 @@ edithere-cli annotate "$PWD/home.png" --output "$PWD/review-$(date +%s).json"
 可以。桌面版保存为 `.edithere`，Web 版保存为 `.edithere-web.json`，两种项目格式独立。组图会保留所有页面。视频项目只保存有批注或布局调整的帧，继续播放需要源视频，文件移走后可以重新关联。
 
 </details>
+
+## <img src="assets/readme/marks/awards.svg" width="37" align="absmiddle" alt="">项目荣誉
+
+**第四届开放原子大赛 · 2026 开源行业解决方案创新赛**\
+《面向AIGC 创作的可视化反馈与迭代工具》（EditHere）获得[**创新软件奖**](https://www.oschina.net/oa2026/winners#special-software)。
+
+**2026 荣耀·英特尔 AI 智造创新赛**\
+华南理工大学 EditHere-web 团队获得[**研发赛道第一名**](https://finance.sina.com.cn/roll/2026-12-18/doc-inkephrn3139134.shtml)。
 
 ## <img src="assets/readme/marks/community.svg" width="37" align="absmiddle" alt="">交流与贡献
 
