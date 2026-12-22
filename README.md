@@ -1,4 +1,18 @@
 <p align="center">
+  <img src="assets/icons/edithere-256.png" width="132" alt="EditHere 应用图标"><br>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/edithere-wordmark-light.svg">
+    <img src="assets/brand/edithere-wordmark.svg" width="268" alt="EditHere">
+  </picture>
+</p>
+
+<p align="center">
+  <b>把修改意见标在画面上，让 AI 照着改。</b><br>
+  EditHere 是一款本地视觉批注工具。你可以圈出按钮、拖动卡片，或在视频里标记某一帧。<br>
+  Codex、Claude Code 等编程助手能对照原图和批注修改代码，再把新截图交给你确认。
+</p>
+
+<p align="center">
   <a href="https://github.com/Inginnng/EditHere/stargazers"><img src="https://img.shields.io/github/stars/Inginnng/EditHere?style=flat&amp;label=Stars&amp;labelColor=253553&amp;color=eca641&amp;logo=github&amp;logoColor=white" alt="GitHub Stars"></a>
   <a href="https://github.com/Inginnng/EditHere/releases"><img src="https://img.shields.io/github/downloads/Inginnng/EditHere/total?label=Downloads&amp;labelColor=253553&amp;color=3674ed" alt="累计下载量"></a>
   <a href="https://github.com/Inginnng/EditHere/releases/latest"><img src="https://img.shields.io/github/v/release/Inginnng/EditHere?label=Release&amp;labelColor=253553&amp;color=3674ed" alt="最新版本"></a>
@@ -8,8 +22,8 @@
 </p>
 
 <p align="center">
-  <a href="#快速上手"><b>快速上手</b></a> ·
-  <a href="#核心功能">演示</a> ·
+  <a href="#核心功能"><b>演示</b></a> ·
+  <a href="#快速上手">怎么用</a> ·
   <a href="#下载与安装">下载</a> ·
   <a href="#接入-ai">接入 AI</a> ·
   <a href="#支持与致谢">支持</a> ·
@@ -18,151 +32,114 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/cover-zh-dark.webp">
-    <img src="assets/readme/cover-zh-light.webp" width="1280" alt="EditHere · 你在图上标，AI 照着改。在工作台里框选标题和购买按钮，点选颜色选项，右侧列出三条对应的修改意见。">
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/readme/cover-zh-dark.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/cover-zh-light.webp">
+    <img src="assets/readme/walkthrough-zh.webp" width="1200" alt="在耳机商品页框住购买按钮，写下「按钮改成耳机同款橙色」，提交后查看按钮已变橙的新截图。">
   </picture>
+  <br><sub>Web Agent 实录 · 框选按钮 → 写下意见 → 提交 → 复审</sub>
 </p>
 
-<p align="center">
-  <b>EditHere 把画面和批注一起交给 AI。</b><br>
-  圈选按钮、拖动卡片、标记视频帧。每条意见都带着对应的坐标或时间戳。
-</p>
+## 核心功能
 
-<p align="center">
-  <a href="https://github.com/Inginnng/EditHere/releases/latest/download/EditHere-win-x64-setup.exe"><b>Windows</b></a> &nbsp;·&nbsp;
-  <a href="https://github.com/Inginnng/EditHere/releases/latest/download/EditHere-macos-universal.dmg">macOS</a> &nbsp;·&nbsp;
-  <a href="https://github.com/Inginnng/EditHere/releases/latest/download/EditHere-linux-x86_64.AppImage">Linux</a> &nbsp;·&nbsp;
-  <a href="https://github.com/Inginnng/EditHere/releases/latest/download/EditHere-web.zip">离线 Web</a>
-</p>
+### 一张图，标出多处修改
 
-<p align="center"><sub>
-  <a href="CHANGELOG.md">更新日志</a> &nbsp;·&nbsp;
-  <a href="https://github.com/Inginnng/EditHere">GitHub</a> &nbsp;·&nbsp;
-  <a href="https://gitee.com/InnGing/EditHere">Gitee</a> &nbsp;·&nbsp;
-  <a href="https://atomgit.com/Inginnng/EditHere">AtomGit</a>
-</sub></p>
+同一张商品页上，标题要换文案，按钮要改色，右下角的颜色选项也要去掉。**每条意见都有编号，画面上的标记和右侧的意见一一对应。** AI 能对照原图和选区坐标，逐项找到要改的元素。
 
-## 快速上手
-
-<a id="自己打开画面批注"></a>
-
-### 在浏览器里做一次批注
-
-1. **打开程序**　[下载离线 Web 版](https://github.com/Inginnng/EditHere/releases/latest/download/EditHere-web.zip)，解压后双击 `EditHere.html`。点 **「打开示例画布」**，就能看到一张仪表盘。无需安装或配置模型。
-2. **框住按钮**　按 <kbd>R</kbd> 或点底部的「框」，圈住仪表盘右上角的 **Export**，输入「把 Export 改成『导出报表』」，点 **「保存批注」**。右侧会出现第 1 条意见。
-3. **导出反馈**　点右上角 **「导出反馈」**，保持「原图嵌入 JSON」未勾选，再点 **「复制 JSON 与图片」**。浏览器会下载 `示例仪表盘-feedback.zip`，内含原图 PNG 和记录位置、文字的 JSON。
-
-关闭导出窗口，点「打开」选回刚下载的 ZIP。若提示替换素材，确认已下载后再继续，就能重新看到这条批注。想让 AI 修改项目，请把原图和 JSON 一起交给能编辑源码的 AI，或[直接让 AI 发起评审](#在自己的项目里试用)。
-
-### 编辑首图里的三条批注
-
-[**下载耳机商品页示例**](https://github.com/Inginnng/EditHere/raw/refs/heads/codex/native/assets/readme/quickstart-zh.zip)　这个 ZIP **不用解压**。在 Web 版点「打开」，选中 `quickstart-zh.zip`。点第 2 条意见旁的铅笔，把「橙色」改成「蓝色」，保存后再导出一次。
+- **点批注**适合指向图标、文字或某个像素。**框批注**可以圈出整块区域。
+- **智能选块**会在鼠标悬停时显示候选范围。滚动滚轮，就能从按钮切换到外层卡片。
+- **全局意见**适合「整页留白再多一点」这类要求。想换配图时，还可以拖入新图，直接摆好位置、大小和角度。
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/readme/result-zh-dark.webp">
-    <img src="assets/readme/result-zh-light.webp" width="1280" alt="示例页面修改后，标题换成了「听见每个细节」，购买按钮变成橙色，右下角的颜色选项已移除。">
+    <img src="assets/readme/result-zh-light.webp" width="1200" alt="商品页的三条修改要求与预期结果。标题换成「听见每个细节」，购买按钮变橙，右下角的颜色选项已移除。">
   </picture>
-  <br><sub>这里展示原始三条批注的预期效果。EditHere 记录要求，AI 在项目里改代码。</sub>
+  <br><sub><a href="assets/readme/cover-zh-light.webp">查看原图上的三个标记</a> · <a href="assets/readme/annotate-zh.gif">观看点选和框选演示</a></sub>
 </p>
 
-<a id="让-ai-发起一轮修改"></a>
+### 大爆炸，直接拖出想要的布局
 
-### 在自己的项目里试用
+想把右上角的 **Export** 按钮挪到标题旁边？开启「大爆炸」，选中按钮，拖到目标位置就行。也可以拉动边缘调整大小，或按住 <kbd>Ctrl</kbd> / <kbd>⌘</kbd> 点选多个组件一起移动。
 
-在 Windows 或 macOS 上，用 Codex 或 Claude Code 打开项目，把下面整段发给它。AI 需要能运行项目、截图和修改源码。Linux 用户可以参考 [AppImage 与 CLI 用法](docs/LINUX.md)。
+![在仪表盘开启大爆炸，圈出 Export 按钮并拖到 Overview 旁，原位置和新位置之间出现位移箭头。](assets/readme/layout-zh.webp)
 
-```text
-按 https://github.com/Inginnng/EditHere/blob/HEAD/docs/AI-SETUP.md
-配置 EditHere 和当前工具的 edithere skill，优先复用已有程序，验证 CLI 和技能。
-运行当前项目，把首页的真实截图交给 EditHere，让我标注。
-等我提交后，按批注修改代码并验证，再把更新后的截图交给我复审。
-```
+上面这次操作没有输入文字。EditHere 记录了按钮的原始范围和**向左移动 513 像素**的结果。AI 可以据此修改页面布局。拖动时看到的空位只存在于截图预览中。
 
-画面打开后，圈出想改的地方，写下意见，点 **「完成并返回 AI」**。只想自己截图时，用桌面版的 <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>2</kbd>，macOS 将 Alt 换成 Option。[更多接入方式](#接入-ai)
-
-<details>
-<summary><b>看演示 · 从 AI 打开截图到按批注修改</b></summary>
-
-![AI 打开画面，用户圈出问题并写下批注，AI 读取提交的反馈](assets/readme/hero-zh.gif)
-
-</details>
-
-## 核心功能
-
-![大爆炸把组件向左移 48 像素、组图按页批注、视频在第 3.20 秒标记画面](assets/readme/features.svg)
-
-| 想改哪里 | 在 EditHere 里怎么做 |
-| --- | --- |
-| 按钮的文字或颜色 | **点一下或画个框**，写下新文案或颜色。智能选块时，滚动鼠标切换选区大小。 |
-| 卡片的位置和尺寸 | 开启 **大爆炸**，拖动卡片或拉动边缘。即使不写文字，AI 也能看到移动前后的坐标。 |
-| 商品配图 | **拖入新图**，选择嵌入，调整位置、大小和角度。每张贴图都有独立编号。 |
-| 多个页面的同一处细节 | 把最多 64 页放入[项目组图](docs/PROJECT-REVIEW.md)，逐页批注或写一条 **整组意见**，更新截图后原地复审。 |
-| 第 3 秒挡住人物的字幕 | **暂停后框住字幕**。反馈保留这一帧和时间戳，点击时间轴标记就能回看。 |
-| 只接收文字的 AI | 用桌面版的 [AI 解析](docs/AI-INSTRUCTIONS.md)把图文意见整理成 **可编辑的文字清单**。需自行配置模型。 |
-
-### 操作演示
-
-<sub>点击展开动图。部分录屏来自早期版本，按钮位置可能与当前界面略有不同。</sub>
-
-<details>
-<summary><b>圈选与拖动</b>　点选、框选、移动和缩放</summary>
-
-![智能选块、点批注、框批注及全局意见](assets/readme/annotate-zh.gif)
-
-![开启大爆炸，拖动按钮并缩放卡片](assets/readme/explode-zh.gif)
-
-**只想移动按钮的一部分？** 开启「大爆炸」，按 `R`，在蓝框内也能画出新的矩形切片。松手后即可移动或缩放。选中切片按 `Delete` 可取消选框并复位，文字批注保留。移动的是截图中的像素区域，实际页面布局由 AI 在项目里修改。
-
-</details>
+选块不够准时，按 <kbd>R</kbd> 在原选区里重新画框，就能单独移动其中一部分。按 <kbd>Delete</kbd> 取消选框并复位，已有的文字批注会保留。[查看移动与缩放演示](assets/readme/explode-zh.gif)
 
 <a id="组图演示"></a>
 
-<details>
-<summary><b>项目组图</b>　逐页批注、整组意见与复审</summary>
+### 项目组图，一次评审多个页面
 
-![在三个页面之间切换，逐页批注并添加整组意见，更新页面后复审](assets/readme/image-set-zh.gif)
+把首页、商品详情和购物袋放进同一组图。可以在详情页单独标出「图片再大一点」，也可以写一条**整组意见**，让所有页面的购买按钮统一用橙色。
 
-组图反馈保留完整的页面索引，只附上有批注或布局调整的页面。整组意见单独保存，例如「所有购买按钮统一用橙色」。AI 可以按页面 ID 替换改动过的截图，保留其他页面和顺序。
+![切换三个页面分别批注，添加整组意见，一次提交后在同一组图内复审。](assets/readme/image-set-zh.gif)
 
-</details>
+一组最多容纳 **64 页**。提交时保留完整页面索引，只附上有批注或布局变化的截图。AI 改完后可以只替换有变化的页面，你仍然能按原来的顺序复审。[了解项目组图](docs/PROJECT-REVIEW.md)
 
-<details>
-<summary><b>视频批注</b>　暂停、标记与回看</summary>
+### 视频批注，直接指向出问题的那一帧
 
-![在视频的不同时间点添加批注，点击时间轴标记回看](assets/readme/video-zh.gif)
+游戏里的提示出现得太早，或某一秒的字幕挡住了人物，都可以暂停视频，圈出位置，写下意见。继续播放，在别的时间点接着标。点击时间轴上的标记，就能跳回对应画面。
 
-只有添加了批注或布局变化的帧才会进入反馈。视频格式支持取决于系统或浏览器的解码能力。
+<p align="center">
+  <img src="assets/readme/video-zh.gif" width="760" alt="暂停游戏演示视频，在不同时间点批注画面，再通过时间轴回看。">
+</p>
 
-</details>
+每条视频反馈都带有**时间戳、对应帧截图和批注位置**。只有做过标记或布局调整的帧才会进入反馈。实际剪辑或动画修改由接收反馈的人或 AI 完成。
+
+### 桌面工具，从截图到提意见
+
+按 <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>2</kbd> 唤起截图，macOS 用 <kbd>Option</kbd> + <kbd>Shift</kbd> + <kbd>2</kbd>。选中区域后可以直接批注，也能把它置顶，放在正在修改的页面旁边对照。
+
+<p align="center">
+  <img src="assets/readme/capture-zh.gif" width="760" alt="截图时悬停选块，调整截图样式并将图片置顶。">
+</p>
+
+| 工具 | 适合做什么 |
+| --- | --- |
+| [滚动长截图](assets/readme/scrolling-zh.gif) | 框住滚动区域，边滚动边拼接，给整张长页面提意见。 |
+| [本地文字识别（OCR）](assets/readme/ocr-zh.gif) | 从截图里提取文字，点击识别结果定位原文，复制单行或整段。 |
+| 取色 | 截图时按 <kbd>C</kbd>，复制鼠标指向位置的颜色值。 |
+| 置顶贴图 | 把参考图留在其他窗口上方，缩放、旋转或调低透明度来比对细节。 |
 
 <a id="ai-解析演示"></a>
 
-<details>
-<summary><b>AI 解析</b>　把图文批注整理成文字</summary>
+### AI 解析，把图文批注整理成文字
 
-![桌面版 AI 解析窗口中核对、编辑并复制修改清单](assets/readme/ai-interpretation-zh.gif)
+如果接收意见的工具只支持文字，可以让桌面版把截图、批注和布局变化整理成一份修改清单。逐条核对后，直接复制或保存成 TXT、Markdown。
 
-演示中的模型回复为本地示例回放。实际使用时，在「设置 → 实验室」配置服务，点击「开始解析」才会发送本次图文并消耗 API 额度。
+![在 AI 解析窗口生成、核对并编辑修改清单，再复制到其他工具。](assets/readme/ai-interpretation-zh.gif)
 
-</details>
+<sub>演示中的模型回复为本地回放，部分桌面录屏来自早期版本。[AI 解析](docs/AI-INSTRUCTIONS.md)是可选功能，需在「设置 → 实验室」配置模型服务。点击「开始解析」才会发送本次图文并消耗 API 额度。</sub>
 
-<details>
-<summary><b>桌面工具</b>　截图、置顶贴图、取色、长截图与 OCR</summary>
+## 快速上手
 
-**截图与置顶贴图**　截取选区后，可直接批注或把截图置顶作为参考。按 `C` 进入取色模式。
+<a id="让-ai-发起一轮修改"></a>
 
-![截图时悬停选块，调整截图样式并置顶](assets/readme/capture-zh.gif)
+<a id="在自己的项目里试用"></a>
 
-**滚动长截图**　框住需要滚动的区域，边滚动边拼接，完成后可裁剪或继续批注。
+### 让 AI 打开你的项目
 
-![滚动时连续拼接截图并预览](assets/readme/scrolling-zh.gif)
+在 Windows 或 macOS 上，用 Codex 或 Claude Code 打开你的项目，把下面这段发给它。它需要有运行项目、截图和修改源码的权限。Linux 用户可参考 [AppImage 与 CLI 用法](docs/LINUX.md)。
 
-**本地文字识别**　点击识别结果定位原文，按行或整段复制。
+```text
+按 https://github.com/Inginnng/EditHere/blob/HEAD/docs/AI-SETUP.md
+配置 EditHere 和当前工具的 edithere skill。优先复用已有程序，验证 CLI 和技能。
+运行当前项目，把首页截图交给 EditHere，让我标注。
+等我提交后，按批注修改代码并验证，再把更新后的截图交给我复审。
+```
 
-![文字识别后逐行定位原图中的文字](assets/readme/ocr-zh.gif)
+画面打开后，圈出想改的地方，写下意见，点 **「完成并返回 AI」**。如果使用开头演示的 Web Agent 浏览器模式，点 **「反馈」**，再回到原对话说「继续」。[查看桌面端完整流程](assets/readme/hero-zh.gif)
 
-</details>
+<a id="自己打开画面批注"></a>
+
+### 自己截图或导入素材
+
+1. 在[桌面版](#下载与安装)里截图，或把图片或视频拖进窗口。也可以解压[离线 Web 版](https://github.com/Inginnng/EditHere/releases/latest/download/EditHere-web.zip)，双击 `EditHere.html` 后拖入素材。
+2. 按 <kbd>R</kbd> 框出要改的地方，写下意见并保存。想调整位置就开启「大爆炸」直接拖动。
+3. 桌面版可以复制带批注的图片发给同事或 AI。在离线 Web 版点「导出反馈」，保持「原图嵌入 JSON」未勾选，再点「复制 JSON 与图片」，浏览器会下载反馈包。解压后把原图和 JSON 一起交给 AI。
+
+**截图、批注和导出都在本机完成，不需要模型密钥。** 手动导出后，由你决定将反馈交给谁。
 
 ## 下载与安装
 
@@ -186,18 +163,23 @@
 
 </details>
 
+<p align="center"><sub>
+  <a href="CHANGELOG.md">更新日志</a> &nbsp;·&nbsp;
+  <a href="https://github.com/Inginnng/EditHere">GitHub</a> &nbsp;·&nbsp;
+  <a href="https://gitee.com/InnGing/EditHere">Gitee</a> &nbsp;·&nbsp;
+  <a href="https://atomgit.com/Inginnng/EditHere">AtomGit</a>
+</sub></p>
+
 ## 接入 AI
 
-如果已按[快速上手](#在自己的项目里试用)配置好桌面版，之后在项目对话里直接说就可以了。
+[桌面配置指南](docs/AI-SETUP.md)介绍了如何让 AI 找到 EditHere 和配套技能。配置好后，用一句话就能发起多页评审。
 
-> 用 EditHere 打开首页和购物袋，让我一起标注。等我提交后，按批注修改代码，再把改过的页面截给我看。
-
-[桌面配置指南](docs/AI-SETUP.md)适用于 Windows 和 macOS。Linux 预览版请参考 [AppImage 与 CLI 用法](docs/LINUX.md)。普通网页聊天可以直接粘贴批注图。**批注、导出和交给现有 AI 都无需在 EditHere 里配置模型密钥。**
+> 用 EditHere 把首页、详情页和购物袋一起打开。等我提交后按意见修改，只更新改过的截图，让我在原组图里复审。
 
 <details>
 <summary><b>免安装版、Web Agent、MCP 和 DeepSeek Harness</b></summary>
 
-- **Windows 免安装版**可以沿用[快速上手中的提示词](#在自己的项目里试用)，补充「使用完整解压的 ZIP，通过绝对路径调用 `edithere-cli.exe`，不运行安装器，不改 PATH 或开机启动」。
+- **Windows 免安装版**可以沿用[快速上手中的提示词](#让-ai-打开你的项目)，补充「使用完整解压的 ZIP，通过绝对路径调用 `edithere-cli.exe`，不运行安装器，不改 PATH 或开机启动」。
 - **桌面 MCP** 可通过[桌面连接器](connector/README.md)调用已安装的 EditHere。远程项目可参考 [VS Code Remote SSH](docs/AGENT-CLI.md#vs-code-remote-ssh远程项目与本地-windows-标注)。
 - **Web Agent** [下载 ZIP](https://github.com/Inginnng/EditHere/releases/latest/download/EditHere-web-agent.zip)，按 [Web 安装指南](web/AI-SETUP.md)配置。MCP Apps 可在支持的客户端中内嵌工作台，需要 Node.js 20+。浏览器兼容模式支持 Node.js 18+，提交后通常需回到原对话说「继续」。
 - **DeepSeek Harness** [下载 DSH 包](https://github.com/Inginnng/EditHere/releases/latest/download/EditHere-dsh.zip)，按 [DSH 说明](dsh/README.md)配置本机组图服务、CLI 和技能。
@@ -207,12 +189,12 @@
 <details>
 <summary><b>开发者如何通过命令行取得反馈？</b></summary>
 
-已将 `edithere-cli` 加入 PATH 时，可以用上面的耳机示例试跑。**这次先解压示例包**，在含有 `sono-zh-feedback.png` 的目录里打开终端。
+把要批注的截图命名为 `home.png`，在图片所在目录里打开终端。以下命令假定 `edithere-cli` 已加入 PATH。
 
 **Windows · PowerShell**
 
 ```powershell
-$inputImage = (Resolve-Path ./sono-zh-feedback.png).Path
+$inputImage = (Resolve-Path ./home.png).Path
 $outputFile = Join-Path $PWD ("review-" + [guid]::NewGuid() + ".json")
 edithere-cli annotate $inputImage --output $outputFile
 ```
@@ -220,7 +202,7 @@ edithere-cli annotate $inputImage --output $outputFile
 **macOS · Linux**
 
 ```sh
-edithere-cli annotate "$PWD/sono-zh-feedback.png" --output "$(mktemp -d)/review.json"
+edithere-cli annotate "$PWD/home.png" --output "$PWD/review-$(date +%s).json"
 ```
 
 `annotate` 会等待用户提交，`open` 仅打开素材。读取反馈时请保留配套原图。位置和尺寸以图像像素为单位，映射到页面时要考虑缩放比例。
