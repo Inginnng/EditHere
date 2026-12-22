@@ -1,4 +1,18 @@
 <p align="center">
+  <img src="assets/icons/edithere-256.png" width="132" alt="EditHere app icon"><br>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/edithere-wordmark-light.svg">
+    <img src="assets/brand/edithere-wordmark.svg" width="268" alt="EditHere">
+  </picture>
+</p>
+
+<p align="center">
+  <b>Show your AI exactly what to change.</b><br>
+  Mark up screenshots and video locally. Box a button, move a card or mark a frame.<br>
+  Codex or Claude Code can apply your notes to the code and show you the result.
+</p>
+
+<p align="center">
   <a href="https://github.com/Inginnng/EditHere/stargazers"><img src="https://img.shields.io/github/stars/Inginnng/EditHere?style=flat&amp;label=Stars&amp;labelColor=253553&amp;color=eca641&amp;logo=github&amp;logoColor=white" alt="GitHub Stars"></a>
   <a href="https://github.com/Inginnng/EditHere/releases"><img src="https://img.shields.io/github/downloads/Inginnng/EditHere/total?label=Downloads&amp;labelColor=253553&amp;color=3674ed" alt="Total downloads"></a>
   <a href="https://github.com/Inginnng/EditHere/releases/latest"><img src="https://img.shields.io/github/v/release/Inginnng/EditHere?label=Release&amp;labelColor=253553&amp;color=3674ed" alt="Latest release"></a>
@@ -8,8 +22,8 @@
 </p>
 
 <p align="center">
-  <a href="#quick-start"><b>Start</b></a> ·
-  <a href="#features">Demos</a> ·
+  <a href="#features"><b>Demos</b></a> ·
+  <a href="#quick-start">Start</a> ·
   <a href="#download-and-install">Download</a> ·
   <a href="#set-up-with-ai">AI</a> ·
   <a href="#support-and-credits">Support</a> ·
@@ -18,57 +32,89 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/cover-en-dark.webp">
-    <img src="assets/readme/cover-en-light.webp" width="1280" alt="EditHere — Show AI exactly what to change. Two boxes and a pin on a product page match three numbered notes in the sidebar.">
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/readme/cover-en-dark.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/cover-en-light.webp">
+    <img src="assets/readme/walkthrough-en.webp" width="1200" alt="Draw a box around Shop now, ask for the orange of the headphones, submit the note and review the orange button on the updated page.">
   </picture>
+  <br><sub>Web Agent · Select → Annotate → Submit → Review</sub>
 </p>
 
-<p align="center">
-  <b>EditHere pairs screenshots with your notes.</b><br>
-  Circle a button, move a card or mark a video frame. Your AI sees exactly where and when to make the edit.
-</p>
+## Features
 
-<p align="center">
-  <a href="https://github.com/Inginnng/EditHere/releases/latest/download/EditHere-win-x64-setup.exe"><b>Windows</b></a> &nbsp;·&nbsp;
-  <a href="https://github.com/Inginnng/EditHere/releases/latest/download/EditHere-macos-universal.dmg">macOS</a> &nbsp;·&nbsp;
-  <a href="https://github.com/Inginnng/EditHere/releases/latest/download/EditHere-linux-x86_64.AppImage">Linux</a> &nbsp;·&nbsp;
-  <a href="https://github.com/Inginnng/EditHere/releases/latest/download/EditHere-web.zip">Offline web</a>
-</p>
+### Point to several changes on one screen
 
-<p align="center"><sub>
-  <a href="CHANGELOG.md">Changelog</a> &nbsp;·&nbsp;
-  <a href="https://github.com/Inginnng/EditHere">GitHub</a> &nbsp;·&nbsp;
-  <a href="https://gitee.com/InnGing/EditHere">Gitee</a> &nbsp;·&nbsp;
-  <a href="https://atomgit.com/Inginnng/EditHere">AtomGit</a>
-</sub></p>
+On a product page, you might want a different headline, an orange button and one fewer color option. **Each note has a number that matches a marker on the image.** Your agent receives the original image and the location of each change.
 
-## Quick start
-
-### Make your first annotation in a browser
-
-The offline editor has Chinese controls. The labels below match what you’ll see on screen.
-
-1. **Open the app.** [Download the offline web app](https://github.com/Inginnng/EditHere/releases/latest/download/EditHere-web.zip), extract it and double-click `EditHere.html`. Click **打开示例画布** (Open sample canvas) to load a dashboard. No installation or API key required.
-2. **Mark a button.** Press <kbd>R</kbd> or click **框** (Box). Draw a rectangle around **Export** at the top right of the dashboard. Type “Rename Export to Download report” and click **保存批注** (Save note). The sidebar should show one note.
-3. **Export the result.** Click **导出反馈** (Export feedback). Leave **原图嵌入 JSON** (Embed image) unchecked and click **复制 JSON 与图片** (Copy JSON and image). The browser downloads `示例仪表盘-feedback.zip` with the original PNG and a JSON file containing the note and its coordinates.
-
-Close the export dialog and click **打开** (Open) to reload the ZIP. If prompted to replace the canvas, confirm once the download is complete. To apply it to a project, give both files to an AI agent that can edit the source, or [start a review from your project](#try-it-in-your-project).
-
-### Edit the headphone example
-
-[**Download the product page with three notes**](https://github.com/Inginnng/EditHere/raw/refs/heads/codex/native/assets/readme/quickstart-en.zip). **Keep this ZIP intact.** In the web app, click **打开** (Open) and select `quickstart-en.zip`. Click the pencil next to note 2, change the request to “Make the button blue,” save and export again.
+- **Point** to an icon or a line of text. Draw a **box** around a larger area.
+- **Smart Select** highlights a region as you hover. Scroll to switch from a button to the card around it.
+- Use a **global note** for a request like “Give this page more breathing room.” To replace a photo, drop in the new image, then position, resize or rotate it.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/readme/result-en-dark.webp">
-    <img src="assets/readme/result-en-light.webp" width="1280" alt="The revised example reads “Hear every detail.” The button is orange and the color picker is gone.">
+    <img src="assets/readme/result-en-light.webp" width="1200" alt="The three changes on the product page. The headline reads Hear every detail, the button is orange and the color picker is gone.">
   </picture>
-  <br><sub>The example after the original three edits. EditHere records the requests. Your agent changes the code.</sub>
+  <br><sub><a href="assets/readme/cover-en-light.webp">See the three markers on the original</a> · <a href="assets/readme/annotate-en.gif">Watch point and box annotations</a></sub>
 </p>
 
-### Try it in your project
+### Drag a layout into place with Explode
 
-On Windows or macOS, open a project in Codex or Claude Code and paste this prompt. On Linux, see the [AppImage and CLI guide](docs/LINUX.en.md). The agent needs to be able to run the project locally, take screenshots and edit the source.
+Want **Export** next to the heading? Turn on **Explode**, select the button and drag it into place. Drag an edge to resize it, or hold <kbd>Ctrl</kbd> / <kbd>⌘</kbd> and click to move several components together.
+
+![Select the Export button in a dashboard, drag it next to Overview and see an arrow linking the original and new positions.](assets/readme/layout-en.webp)
+
+The example above moves the button **513 pixels left** without a written note. EditHere records its original bounds and destination. Your agent uses that information to update the layout in code. The gap left by the move is part of the screenshot preview.
+
+To select a smaller detail, press <kbd>R</kbd> and draw a box inside an existing selection. Press <kbd>Delete</kbd> to remove the selection and restore its position while keeping your text. [Watch a move and resize](assets/readme/explode-en.gif)
+
+### Review several pages together
+
+Put the home page, product details and shopping bag in one image set. Ask for a larger photo on the product page, then leave a **group note** asking for orange purchase buttons throughout the site.
+
+![Switch pages, add individual and group notes, submit them together and review the revised screens in place.](assets/readme/image-set-zh.gif)
+
+An [image set](docs/PROJECT-REVIEW.en.md) holds **up to 64 pages**. Feedback lists every page and includes screenshots only for those with notes or layout changes. The agent can replace just the screens it changed, keeping the others in their original order.
+
+### Mark the exact video frame
+
+A tooltip appears too soon in a game, or a subtitle covers a face. Pause, draw a box and leave a note. Resume playback to mark another moment. Click a timeline marker to jump back to it.
+
+<p align="center">
+  <img src="assets/readme/video-en.gif" width="760" alt="Pause a gameplay video at different times, add notes and revisit each marker on the timeline.">
+</p>
+
+Feedback includes the **timestamp, frame and location** of each change. Only frames with notes or layout changes are included. The person or agent receiving your feedback makes the actual edits.
+
+### Capture and compare on the desktop
+
+Press <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>2</kbd> to take a screenshot. On macOS, use <kbd>Option</kbd> + <kbd>Shift</kbd> + <kbd>2</kbd>. Annotate the selection immediately or pin it next to the page you’re working on.
+
+<p align="center">
+  <img src="assets/readme/capture-en.gif" width="760" alt="Select a region, style the screenshot and pin it over another window.">
+</p>
+
+| Tool | What you can do |
+| --- | --- |
+| [Scrolling capture](assets/readme/scrolling-en.gif) | Select a region and scroll to stitch a long page into one image for review. |
+| [Local OCR](assets/readme/ocr-en.gif) | Extract text from a screenshot, locate it on the image and copy a line or the whole passage. |
+| Color picker | Press <kbd>C</kbd> during capture to copy the color under your pointer. |
+| Pinned images | Keep a reference visible above other windows. Zoom, rotate or lower its opacity to compare details. |
+
+### Turn visual feedback into text with AI Analysis
+
+If your next tool accepts only text, the desktop app can turn screenshots, notes and layout changes into a checklist. Review and edit it, then copy the result or save a TXT or Markdown file.
+
+![Review, edit and copy a checklist in AI Analysis. The demo uses a recorded response.](assets/readme/ai-interpretation-zh.gif)
+
+<sub>Some recordings use the Chinese interface or an earlier desktop version. This demo replays a sample response locally. Optional [AI Analysis](docs/AI-INSTRUCTIONS.en.md) requires a provider in Settings → Labs. Starting an analysis sends your current images and notes to that provider and uses your API credits.</sub>
+
+## Quick start
+
+<a id="try-it-in-your-project"></a>
+
+### Start a review with your coding agent
+
+On Windows or macOS, open your project in Codex or Claude Code and paste this prompt. The agent needs to run the project, take screenshots and edit source files. On Linux, see the [AppImage and CLI guide](docs/LINUX.en.md).
 
 ```text
 Follow https://github.com/Inginnng/EditHere/blob/HEAD/docs/AI-SETUP.en.md
@@ -78,86 +124,15 @@ Open the screenshot in EditHere and wait for me to submit my notes.
 Apply the changes, test them and show me a fresh screenshot for review.
 ```
 
-Mark what you want changed and click **Finish and return to AI**. To capture the screen yourself, press <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>2</kbd> in the desktop app. On macOS, use Option in place of Alt. [More setup options](#set-up-with-ai)
+Mark what you want changed and click **Finish and return to AI**. In the Web Agent browser session shown above, click **反馈** (Submit feedback), then return to the chat and say “Continue.” [Watch a desktop review](assets/readme/hero-en.gif)
 
-<details>
-<summary><b>Watch a review from the first screenshot to the handoff</b></summary>
+### Capture or import your own material
 
-![An agent opens a screenshot, waits for notes and reads the submitted feedback.](assets/readme/hero-en.gif)
+1. Take a screenshot in the [desktop app](#download-and-install) or drop in your own image or video. You can also extract the [offline web app](https://github.com/Inginnng/EditHere/releases/latest/download/EditHere-web.zip) and open `EditHere.html` in your browser.
+2. Press <kbd>R</kbd> to draw a box, type a note and save it. To show a layout change, enable Explode and drag the component.
+3. On desktop, copy the annotated image into a chat. In the offline editor, click **导出反馈** (Export feedback), leave **原图嵌入 JSON** (Embed image) unchecked, then click **复制 JSON 与图片** (Copy JSON and image). Extract the downloaded ZIP and send both the original image and the JSON to your agent.
 
-</details>
-
-## Features
-
-![A component moves 48 pixels left, an image set has numbered notes, and a video has a marker at 3.20 seconds.](assets/readme/features.svg)
-
-| What to change | How to show it |
-| --- | --- |
-| A button label or color | **Click or draw a box**, then type the new wording or color. In Smart Select, scroll to cycle through overlapping targets. |
-| A card’s position or size | Enable **Explode** and drag or resize the card. The agent gets the original and final coordinates even without a written note. |
-| A product photo | **Drop in a replacement** and choose to embed it. Move, resize or rotate it. Each image gets its own number. |
-| A shared detail on several screens | Add up to 64 pages to an [image set](docs/PROJECT-REVIEW.en.md). Leave notes on individual pages or the **whole set**, then review updated pages in place. |
-| A subtitle covering a face | **Pause and box the subtitle.** Feedback includes the frame and its timestamp. Click the timeline marker to revisit it. |
-| A request for a text-only AI | Turn notes and screenshots into an **editable checklist** with desktop [AI Analysis](docs/AI-INSTRUCTIONS.en.md). This option requires a model API key. |
-
-### Watch the tools in action
-
-<sub>Expand a demo to watch it here. Some recordings show earlier versions of the interface.</sub>
-
-<details>
-<summary><b>Annotate and move</b> · Select, drag and resize</summary>
-
-![Smart Select, point notes, box notes and global feedback](assets/readme/annotate-en.gif)
-
-![Explode lets you move a button and resize a card](assets/readme/explode-en.gif)
-
-**Need a smaller region?** With Explode enabled, press `R` and draw a box, even inside an existing selection. Release to move or resize it. Press `Delete` to remove the selection and restore the original position while keeping your text. You are moving pixels in a screenshot. Your agent implements the layout in the project.
-
-</details>
-
-<details>
-<summary><b>Image sets</b> · Review several pages together (Chinese UI)</summary>
-
-![Review individual pages, add a group note and check updated screenshots](assets/readme/image-set-zh.gif)
-
-The feedback lists every page and attaches images only for pages with notes or layout changes. A group note such as “Use the same orange for every purchase button” travels separately. Stable page IDs let the agent replace only the screenshots that changed, keeping the rest in order.
-
-</details>
-
-<details>
-<summary><b>Video</b> · Pause, mark a frame and jump back</summary>
-
-![Add time-stamped notes and use timeline markers to find them again](assets/readme/video-en.gif)
-
-Only frames with notes or layout changes appear in the feedback. Video support depends on your system or browser codecs.
-
-</details>
-
-<details>
-<summary><b>AI Analysis</b> · Turn visual notes into text (Chinese UI)</summary>
-
-![Review, edit and copy a checklist in AI Analysis](assets/readme/ai-interpretation-zh.gif)
-
-The recording replays a sample response locally. In the desktop app, configure a provider in **Settings → Labs**. Starting an analysis sends the current images and notes to that provider and uses your API credits.
-
-</details>
-
-<details>
-<summary><b>Desktop tools</b> · Capture, pin, pick colors, scroll and recognize text</summary>
-
-**Capture and pin.** Annotate a selection or pin it over another window for reference. Press `C` to pick a color.
-
-![Select a region, style the screenshot and pin it](assets/readme/capture-en.gif)
-
-**Scrolling capture.** Select a region, scroll to stitch it together, then crop or annotate the result.
-
-![Preview the stitched screenshot as you scroll](assets/readme/scrolling-en.gif)
-
-**Local OCR.** Select a line to highlight it on the image. Copy one line or the full text.
-
-![Review recognized text and find the corresponding line in the original](assets/readme/ocr-en.gif)
-
-</details>
+**Capture, annotation and export run locally without a model API key.** You choose who receives the exported files.
 
 ## Download and install
 
@@ -181,18 +156,23 @@ The recording replays a sample response locally. In the desktop app, configure a
 
 </details>
 
+<p align="center"><sub>
+  <a href="CHANGELOG.md">Changelog</a> &nbsp;·&nbsp;
+  <a href="https://github.com/Inginnng/EditHere">GitHub</a> &nbsp;·&nbsp;
+  <a href="https://gitee.com/InnGing/EditHere">Gitee</a> &nbsp;·&nbsp;
+  <a href="https://atomgit.com/Inginnng/EditHere">AtomGit</a>
+</sub></p>
+
 ## Set up with AI
 
-After the [initial setup](#try-it-in-your-project), ask your agent for a review directly in the project chat.
+The [desktop setup guide](docs/AI-SETUP.en.md) explains how to connect your agent to EditHere and its skill. Once configured, ask for a review in your project chat.
 
-> Open the home page and shopping bag in EditHere so I can review them together. Wait for me to submit, apply my notes to the code and show me fresh screenshots of the pages you changed.
-
-The [desktop setup guide](docs/AI-SETUP.en.md) covers Windows and macOS. On Linux, see the [AppImage and CLI guide](docs/LINUX.en.md). In a regular chat, paste the annotated image yourself. **Annotating, exporting and sharing feedback with your agent require no model API key in EditHere.**
+> Open the home page, product details and shopping bag as one image set in EditHere. Wait for me to submit, apply my notes and replace only the screenshots that changed.
 
 <details>
 <summary><b>Portable setup, Web Agent, MCP and DeepSeek Harness</b></summary>
 
-- **Portable Windows installation** — Add this to the [quick start prompt](#try-it-in-your-project). “Use the fully extracted ZIP and call `edithere-cli.exe` by its absolute path. Skip the installer and leave PATH and startup settings unchanged.”
+- **Portable Windows installation** — Add this to the [quick start prompt](#start-a-review-with-your-coding-agent). “Use the fully extracted ZIP and call `edithere-cli.exe` by its absolute path. Skip the installer and leave PATH and startup settings unchanged.”
 - **Desktop MCP** — Connect an installed copy of EditHere using the [desktop connector](connector/README.md). For remote projects, see [VS Code Remote SSH](docs/AGENT-CLI.en.md#vs-code-remote-ssh-remote-projects-and-local-windows-annotation).
 - **Web Agent** — [Download the ZIP](https://github.com/Inginnng/EditHere/releases/latest/download/EditHere-web-agent.zip) and follow the [setup guide](web/AI-SETUP.en.md). MCP Apps can embed EditHere in compatible clients with Node.js 20+. Browser mode works with Node.js 18+ and usually needs you to return to the chat and say “Continue” after submitting.
 - **DeepSeek Harness** — [Download the DSH package](https://github.com/Inginnng/EditHere/releases/latest/download/EditHere-dsh.zip) and follow the [DSH guide](dsh/README.md) for its local image-set service, CLI and skill.
@@ -202,12 +182,12 @@ The [desktop setup guide](docs/AI-SETUP.en.md) covers Windows and macOS. On Linu
 <details>
 <summary><b>How do I collect feedback from the command line?</b></summary>
 
-With `edithere-cli` on PATH, use the headphone sample above. **For the CLI, extract the sample** and open a terminal in the folder containing `sono-en-feedback.png`.
+Save your screenshot as `home.png` and open a terminal in the same folder. These commands assume `edithere-cli` is on PATH.
 
 **Windows · PowerShell**
 
 ```powershell
-$inputImage = (Resolve-Path ./sono-en-feedback.png).Path
+$inputImage = (Resolve-Path ./home.png).Path
 $outputFile = Join-Path $PWD ("review-" + [guid]::NewGuid() + ".json")
 edithere-cli annotate $inputImage --output $outputFile
 ```
@@ -215,7 +195,7 @@ edithere-cli annotate $inputImage --output $outputFile
 **macOS · Linux**
 
 ```sh
-edithere-cli annotate "$PWD/sono-en-feedback.png" --output "$(mktemp -d)/review.json"
+edithere-cli annotate "$PWD/home.png" --output "$PWD/review-$(date +%s).json"
 ```
 
 `annotate` waits for the user to submit. `open` only opens the input. Keep the companion image with the feedback JSON. Coordinates are in image pixels, so account for scaling when mapping them to the page.
