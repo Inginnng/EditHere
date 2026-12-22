@@ -13,6 +13,11 @@
 </p>
 
 <p align="center">
+  <a href="#awards"><img src="assets/readme/awards/honor-intel-en.svg" width="326" alt="HONOR × Intel AI Innovation Challenge · First Place, R&amp;D Track"></a>
+  <a href="#awards"><img src="assets/readme/awards/openatom-en.svg" width="326" alt="4th OpenAtom Competition · Software Innovation Award"></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/Inginnng/EditHere/stargazers"><img src="https://img.shields.io/github/stars/Inginnng/EditHere?style=flat&amp;label=Stars&amp;labelColor=253553&amp;color=eca641&amp;logo=github&amp;logoColor=white" alt="GitHub Stars"></a>
   <a href="https://github.com/Inginnng/EditHere/releases"><img src="https://img.shields.io/github/downloads/Inginnng/EditHere/total?label=Downloads&amp;labelColor=253553&amp;color=3674ed" alt="Total downloads"></a>
   <a href="https://github.com/Inginnng/EditHere/releases/latest"><img src="https://img.shields.io/github/v/release/Inginnng/EditHere?label=Release&amp;labelColor=253553&amp;color=3674ed" alt="Latest release"></a>
@@ -29,6 +34,23 @@
   <a href="#support-and-credits">Support</a> ·
   <a href="README.md">中文</a>
 </p>
+
+<details id="platform-notes">
+  <summary align="center"><sub>
+    <b>Platform notes</b> &nbsp;·&nbsp;
+    <a href="CHANGELOG.md">Changelog</a> &nbsp;·&nbsp;
+    <a href="https://github.com/Inginnng/EditHere">GitHub</a> &nbsp;·&nbsp;
+    <a href="https://gitee.com/InnGing/EditHere">Gitee</a> &nbsp;·&nbsp;
+    <a href="https://atomgit.com/Inginnng/EditHere">AtomGit</a>
+  </sub></summary>
+
+**Permissions, upgrades and system warnings**
+
+- **Windows** targets Windows 10 version 1809 or later. The installer runs per user. If you add EditHere to PATH, restart your terminal and AI tool. In-app updates verify a project signature and SHA-256. Windows may still show an unknown publisher warning. Versions 0.12.7 and earlier need [one manual upgrade](docs/SECURITY.md).
+- **macOS** preview builds have not been notarized. Drag the app to Applications. Screen capture requires Screen Recording permission. Reading system control bounds requires Accessibility. You can import existing images without either permission.
+- The **Linux** preview targets Ubuntu 24.04. Capture and automatic scrolling depend on X11 or Wayland. Local OCR uses Tesseract. See the [Linux guide](docs/LINUX.en.md).
+
+</details>
 
 <p align="center">
   <picture>
@@ -206,16 +228,8 @@ Mark what you want changed and click **Finish and return to AI**. In the Web Age
 
 [All releases](https://github.com/Inginnng/EditHere/releases) · [SHA-256 checksums](https://github.com/Inginnng/EditHere/releases/latest/download/SHA256SUMS.txt) · [Web guide](web/README.en.md) · [Platforms and packages](docs/DISTRIBUTION.en.md)
 
-<details>
-<summary><b>Permissions, upgrades and system warnings</b></summary>
-
-- **Windows** targets Windows 10 version 1809 or later. The installer runs per user. If you add EditHere to PATH, restart your terminal and AI tool. In-app updates verify a project signature and SHA-256. Windows may still show an unknown publisher warning. Versions 0.12.7 and earlier need [one manual upgrade](docs/SECURITY.md).
-- **macOS** preview builds have not been notarized. Drag the app to Applications. Screen capture requires Screen Recording permission. Reading system control bounds requires Accessibility. You can import existing images without either permission.
-- The **Linux** preview targets Ubuntu 24.04. Capture and automatic scrolling depend on X11 or Wayland. Local OCR uses Tesseract. See the [Linux guide](docs/LINUX.en.md).
-
-</details>
-
 <p align="center"><sub>
+  <a href="#platform-notes">Platform notes</a> &nbsp;·&nbsp;
   <a href="CHANGELOG.md">Changelog</a> &nbsp;·&nbsp;
   <a href="https://github.com/Inginnng/EditHere">GitHub</a> &nbsp;·&nbsp;
   <a href="https://gitee.com/InnGing/EditHere">Gitee</a> &nbsp;·&nbsp;
@@ -287,6 +301,14 @@ The button is available while an agent is waiting for feedback. If you opened th
 Yes. Desktop projects use `.edithere` and web projects use `.edithere-web.json`. These are separate formats. Image sets keep all their pages. Video projects keep frames with notes or layout changes. Playback requires the source video, which you can relink if it moves.
 
 </details>
+
+## <img src="assets/readme/marks/awards.svg" width="37" align="absmiddle" alt="">Awards
+
+**2026 HONOR × Intel AI Innovation Challenge**\
+[**First Place, R&D Track**](https://finance.sina.com.cn/roll/2026-12-18/doc-inkephrn3139134.shtml)
+
+**4th OpenAtom Competition · 2026 Open Source Industry Solutions Challenge**\
+[**Software Innovation Award**](https://www.oschina.net/oa2026/winners#special-software) · *A Visual Feedback and Iteration Tool for AI-Generated Content*
 
 ## <img src="assets/readme/marks/community.svg" width="37" align="absmiddle" alt="">Community and contributions
 

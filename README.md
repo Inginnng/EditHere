@@ -13,6 +13,11 @@
 </p>
 
 <p align="center">
+  <a href="#项目荣誉"><img src="assets/readme/awards/honor-intel-zh.svg" width="244" alt="荣耀·英特尔 AI 智造创新赛 · 研发赛道第一名"></a>
+  <a href="#项目荣誉"><img src="assets/readme/awards/openatom-zh.svg" width="244" alt="第四届开放原子大赛 · 创新软件奖"></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/Inginnng/EditHere/stargazers"><img src="https://img.shields.io/github/stars/Inginnng/EditHere?style=flat&amp;label=Stars&amp;labelColor=253553&amp;color=eca641&amp;logo=github&amp;logoColor=white" alt="GitHub Stars"></a>
   <a href="https://github.com/Inginnng/EditHere/releases"><img src="https://img.shields.io/github/downloads/Inginnng/EditHere/total?label=Downloads&amp;labelColor=253553&amp;color=3674ed" alt="累计下载量"></a>
   <a href="https://github.com/Inginnng/EditHere/releases/latest"><img src="https://img.shields.io/github/v/release/Inginnng/EditHere?label=Release&amp;labelColor=253553&amp;color=3674ed" alt="最新版本"></a>
@@ -29,6 +34,23 @@
   <a href="#支持与致谢">支持</a> ·
   <a href="README.en.md">English</a>
 </p>
+
+<details id="平台提示">
+  <summary align="center"><sub>
+    <b>平台提示</b> &nbsp;·&nbsp;
+    <a href="CHANGELOG.md">更新日志</a> &nbsp;·&nbsp;
+    <a href="https://github.com/Inginnng/EditHere">GitHub</a> &nbsp;·&nbsp;
+    <a href="https://gitee.com/InnGing/EditHere">Gitee</a> &nbsp;·&nbsp;
+    <a href="https://atomgit.com/Inginnng/EditHere">AtomGit</a>
+  </sub></summary>
+
+**平台权限、升级和系统提示**
+
+- **Windows** 最低构建目标为 Windows 10 1809。安装器默认安装到当前用户目录，可选择加入 PATH，修改后需重开终端和 AI 工具。应用内更新会验证项目签名和 SHA-256，首次运行仍可能出现系统提示。0.12.7 及更早版本需[手动升级一次](docs/SECURITY.md)。
+- **macOS** 预览版尚未公证。将应用拖入「应用程序」文件夹。首次截图需要屏幕录制权限，读取系统控件边界需要辅助功能权限。导入已有图片无需这两项权限。
+- **Linux** 预览版面向 Ubuntu 24.04。截图和自动滚动能力因 X11 与 Wayland 而异。本地 OCR 需安装 Tesseract，详见 [Linux 说明](docs/LINUX.md)。
+
+</details>
 
 <p align="center">
   <picture>
@@ -213,16 +235,8 @@
 
 [全部发行版](https://github.com/Inginnng/EditHere/releases) · [SHA-256 校验和](https://github.com/Inginnng/EditHere/releases/latest/download/SHA256SUMS.txt) · [网页版说明](web/README.md) · [平台与分发目录](docs/DISTRIBUTION.md)
 
-<details>
-<summary><b>平台权限、升级和系统提示</b></summary>
-
-- **Windows** 最低构建目标为 Windows 10 1809。安装器默认安装到当前用户目录，可选择加入 PATH，修改后需重开终端和 AI 工具。应用内更新会验证项目签名和 SHA-256，首次运行仍可能出现系统提示。0.12.7 及更早版本需[手动升级一次](docs/SECURITY.md)。
-- **macOS** 预览版尚未公证。将应用拖入「应用程序」文件夹。首次截图需要屏幕录制权限，读取系统控件边界需要辅助功能权限。导入已有图片无需这两项权限。
-- **Linux** 预览版面向 Ubuntu 24.04。截图和自动滚动能力因 X11 与 Wayland 而异。本地 OCR 需安装 Tesseract，详见 [Linux 说明](docs/LINUX.md)。
-
-</details>
-
 <p align="center"><sub>
+  <a href="#平台提示">平台提示</a> &nbsp;·&nbsp;
   <a href="CHANGELOG.md">更新日志</a> &nbsp;·&nbsp;
   <a href="https://github.com/Inginnng/EditHere">GitHub</a> &nbsp;·&nbsp;
   <a href="https://gitee.com/InnGing/EditHere">Gitee</a> &nbsp;·&nbsp;
@@ -294,6 +308,14 @@ edithere-cli annotate "$PWD/home.png" --output "$PWD/review-$(date +%s).json"
 可以。桌面版保存为 `.edithere`，Web 版保存为 `.edithere-web.json`，两种项目格式独立。组图会保留所有页面。视频项目只保存有批注或布局调整的帧，继续播放需要源视频，文件移走后可以重新关联。
 
 </details>
+
+## <img src="assets/readme/marks/awards.svg" width="37" align="absmiddle" alt="">项目荣誉
+
+**2026 荣耀·英特尔 AI 智造创新赛**\
+[**研发赛道第一名**](https://finance.sina.com.cn/roll/2026-12-18/doc-inkephrn3139134.shtml)
+
+**第四届开放原子大赛 · 2026 开源行业解决方案创新赛**\
+[**创新软件奖**](https://www.oschina.net/oa2026/winners#special-software) · 《面向AIGC 创作的可视化反馈与迭代工具》
 
 ## <img src="assets/readme/marks/community.svg" width="37" align="absmiddle" alt="">交流与贡献
 

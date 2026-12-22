@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="244" height="56" viewBox="0 0 244 56">
+  <title>荣耀·英特尔 AI 智造创新赛 · 研发赛道第一名</title>
+  <style>
+    text { font-family: system-ui, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif; fill: #202e47 }
+    .event { fill: #586881 }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #f1f5ff }
+      .event { fill: #aebed7 }
+    }
+  </style>
+  <defs>
+    <linearGradient id="gold" x2=".3" y2="1">
+      <stop stop-color="#e2a349"/><stop offset=".52" stop-color="#f1b54f"/><stop offset="1" stop-color="#c5862f"/>
+    </linearGradient>
+    <g id="laurel" fill="url(#gold)">
+      <path d="M18 15Q20 6 30 4 27 12 18 15 M15 24Q10 17 15 9 18 16 15 24 M15 26Q16 18 25 15 22 23 15 26 M16 34Q8 30 8 20 15 25 16 34 M17 34Q15 27 22 23 22 30 17 34 M22 42Q13 41 9 33 18 35 22 42 M23 41Q18 35 22 29 26 35 23 41 M31 48Q23 51 16 44 25 43 31 48 M31 47Q24 44 25 36 31 39 31 47 M42 51Q35 56 27 51 34 48 42 51 M41 50Q33 49 31 41 39 43 41 50"/>
+      <path d="M20 12C7 32 21 48 45 51" stroke="#dda146" fill="none" stroke-width="1.1" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <use xlink:href="#laurel"/>
+  <use xlink:href="#laurel" transform="translate(244 0) scale(-1 1)"/>
+  <g text-anchor="middle">
+    <text x="122" y="24" font-size="18" font-weight="700" letter-spacing="0.6">研发赛道第一名</text>
+    <text class="event" x="122" y="43" font-size="13" font-weight="500">荣耀·英特尔 AI 智造创新赛</text>
+  </g>
+</svg>
