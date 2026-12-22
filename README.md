@@ -8,8 +8,8 @@
 
 <p align="center">
   <b>把修改意见标在画面上，让 AI 照着改。</b><br>
-  EditHere 是一款本地视觉批注工具。你可以圈出按钮、拖动卡片，或在视频里标记某一帧。<br>
-  Codex、Claude Code 等编程助手能对照原图和批注修改代码，再把新截图交给你确认。
+  用 EditHere 在本机批注图片和视频，圈出按钮、拖动卡片，或标记某一帧。<br>
+  Codex、Claude Code 等编程助手能对照批注修改代码，再把新截图交给你确认。
 </p>
 
 <p align="center">
@@ -32,87 +32,137 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/readme/cover-zh-dark.webp">
-    <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/cover-zh-light.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/walkthrough-zh-still.webp">
     <img src="assets/readme/walkthrough-zh.webp" width="1200" alt="在耳机商品页框住购买按钮，写下「按钮改成耳机同款橙色」，提交后查看按钮已变橙的新截图。">
   </picture>
-  <br><sub>Web Agent 实录 · 框选按钮 → 写下意见 → 提交 → 复审</sub>
+  <br><sub>Web Agent 实录　·　框选按钮 → 写下意见 → 提交 → 复审</sub>
 </p>
 
-## 核心功能
+## <img src="assets/readme/marks/features.svg" width="37" align="absmiddle" alt="">核心功能
 
-### 一张图，标出多处修改
+### <img src="assets/readme/marks/01.svg" width="43" align="absmiddle" alt="">图片批注 · 一张图标出多处修改
 
-同一张商品页上，标题要换文案，按钮要改色，右下角的颜色选项也要去掉。**每条意见都有编号，画面上的标记和右侧的意见一一对应。** AI 能对照原图和选区坐标，逐项找到要改的元素。
+标题换成「听见每个细节」，购买按钮改成耳机同款橙色，再去掉右下角的颜色选项。画面上的编号和右侧的意见一一对应。
 
-- **点批注**适合指向图标、文字或某个像素。**框批注**可以圈出整块区域。
-- **智能选块**会在鼠标悬停时显示候选范围。滚动滚轮，就能从按钮切换到外层卡片。
-- **全局意见**适合「整页留白再多一点」这类要求。想换配图时，还可以拖入新图，直接摆好位置、大小和角度。
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/readme/cover-zh-dark.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/cover-zh-light.webp">
+    <img src="assets/readme/annotate-zh.webp" width="1200" alt="框住商品页的标题和购买按钮，再用点批注标记颜色选项。右侧依次列出三条意见。">
+  </picture>
+</p>
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/readme/result-zh-dark.webp">
-    <img src="assets/readme/result-zh-light.webp" width="1200" alt="商品页的三条修改要求与预期结果。标题换成「听见每个细节」，购买按钮变橙，右下角的颜色选项已移除。">
+    <img src="assets/readme/result-zh-light.webp" width="1200" alt="左图标出三处修改，右图展示修改结果。标题已替换，按钮变橙，颜色选项已移除。">
   </picture>
-  <br><sub><a href="assets/readme/cover-zh-light.webp">查看原图上的三个标记</a> · <a href="assets/readme/annotate-zh.gif">观看点选和框选演示</a></sub>
 </p>
 
-### 大爆炸，直接拖出想要的布局
+用 **点批注** 指向图标或文字，用 **框批注** 圈出整块区域。开启 **智能选块** 后，悬停就能预览范围，滚动滚轮可从按钮切换到外层卡片。
 
-想把右上角的 **Export** 按钮挪到标题旁边？开启「大爆炸」，选中按钮，拖到目标位置就行。也可以拉动边缘调整大小，或按住 <kbd>Ctrl</kbd> / <kbd>⌘</kbd> 点选多个组件一起移动。
+「整页留白再多一点」可以写成**全局意见**。要换配图，也可以直接拖入新图，摆好位置、大小和角度。
 
-![在仪表盘开启大爆炸，圈出 Export 按钮并拖到 Overview 旁，原位置和新位置之间出现位移箭头。](assets/readme/layout-zh.webp)
+### <img src="assets/readme/marks/02.svg" width="43" align="absmiddle" alt="">大爆炸 · 拖动组件调整布局
 
-上面这次操作没有输入文字。EditHere 记录了按钮的原始范围和**向左移动 513 像素**的结果。AI 可以据此修改页面布局。拖动时看到的空位只存在于截图预览中。
+想把右上角的 **Export** 按钮挪到 **Overview** 旁边？开启「大爆炸」，框住按钮，拖到标题右侧。
 
-选块不够准时，按 <kbd>R</kbd> 在原选区里重新画框，就能单独移动其中一部分。按 <kbd>Delete</kbd> 取消选框并复位，已有的文字批注会保留。[查看移动与缩放演示](assets/readme/explode-zh.gif)
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/layout-zh-still.webp">
+    <img src="assets/readme/layout-zh.webp" width="1200" alt="开启大爆炸，框住 Export 按钮并移到 Overview 旁。箭头连接按钮的原位置和新位置。">
+  </picture>
+</p>
+
+这次没有输入文字。EditHere 记录了按钮的原始范围和**向左移动 513 像素**的结果，AI 可以据此修改代码。原位置的空白只出现在截图预览中。
+
+<details>
+<summary><b>移动、缩放与精确选框</b></summary>
+
+拖动边缘可以缩放。按住 <kbd>Ctrl</kbd> / <kbd>⌘</kbd> 可以多选并一起移动。按 <kbd>R</kbd> 可在原选区内重新画框，按 <kbd>Delete</kbd> 取消选框并复位，保留已有的文字批注。
+
+<img src="assets/readme/explode-zh.webp" width="1200" alt="框住 Export 按钮，移到标题旁，拖动手柄放大，再打开组件布局核对位置和尺寸。">
+
+</details>
 
 <a id="组图演示"></a>
 
-### 项目组图，一次评审多个页面
+### <img src="assets/readme/marks/03.svg" width="43" align="absmiddle" alt="">项目组图 · 一次评审多个页面
 
-把首页、商品详情和购物袋放进同一组图。可以在详情页单独标出「图片再大一点」，也可以写一条**整组意见**，让所有页面的购买按钮统一用橙色。
-
-![切换三个页面分别批注，添加整组意见，一次提交后在同一组图内复审。](assets/readme/image-set-zh.gif)
-
-一组最多容纳 **64 页**。提交时保留完整页面索引，只附上有批注或布局变化的截图。AI 改完后可以只替换有变化的页面，你仍然能按原来的顺序复审。[了解项目组图](docs/PROJECT-REVIEW.md)
-
-### 视频批注，直接指向出问题的那一帧
-
-游戏里的提示出现得太早，或某一秒的字幕挡住了人物，都可以暂停视频，圈出位置，写下意见。继续播放，在别的时间点接着标。点击时间轴上的标记，就能跳回对应画面。
+把首页、商品详情和购物袋放进同一组图。「商品图再大一点」只标在详情页，所有页面都要改的按钮颜色，写一条**整组意见**就够了。
 
 <p align="center">
-  <img src="assets/readme/video-zh.gif" width="760" alt="暂停游戏演示视频，在不同时间点批注画面，再通过时间轴回看。">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/image-set-zh-still.webp">
+    <img src="assets/readme/image-set-zh.webp" width="1200" alt="切到详情页框选商品图，再到购物袋添加整组意见。一次提交后，按原顺序回看更新的首页和详情页。">
+  </picture>
 </p>
 
-每条视频反馈都带有**时间戳、对应帧截图和批注位置**。只有做过标记或布局调整的帧才会进入反馈。实际剪辑或动画修改由接收反馈的人或 AI 完成。
+一组最多容纳 **64 页**。提交时保留完整页面索引，只附上有批注或布局变化的截图。AI 改完后可以只替换有变化的页面，你仍能按原顺序复审。[了解项目组图](docs/PROJECT-REVIEW.md)
 
-### 桌面工具，从截图到提意见
+### <img src="assets/readme/marks/04.svg" width="43" align="absmiddle" alt="">视频批注 · 精确到帧
 
-按 <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>2</kbd> 唤起截图，macOS 用 <kbd>Option</kbd> + <kbd>Shift</kbd> + <kbd>2</kbd>。选中区域后可以直接批注，也能把它置顶，放在正在修改的页面旁边对照。
+在 **1.6 秒** 暂停，框住标题，写下「晚半秒出现」。再拖到 **4.4 秒**，给底部字幕留一句「向上移一点」。点击时间轴下的标记，就能跳回对应画面。
 
 <p align="center">
-  <img src="assets/readme/capture-zh.gif" width="760" alt="截图时悬停选块，调整截图样式并将图片置顶。">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/video-zh-still.webp">
+    <img src="assets/readme/video-zh.webp" width="1200" alt="在唱片短片的两个时间点分别框选标题和字幕，点击第一条时间标记跳回开场画面。">
+  </picture>
 </p>
 
-| 工具 | 适合做什么 |
+每条意见都带有**时间戳、帧截图和批注位置**。只有做过批注或布局调整的帧才会进入反馈，实际剪辑由收到反馈的人或 AI 完成。
+
+### <img src="assets/readme/marks/05.svg" width="43" align="absmiddle" alt="">桌面截图 · 批注与贴图
+
+按 <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>2</kbd> 截图，macOS 用 <kbd>Option</kbd> + <kbd>Shift</kbd> + <kbd>2</kbd>。选中区域后可以直接批注，也可以把参考图置顶，放在正在修改的页面旁边对照。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/capture-zh-still.webp">
+    <img src="assets/readme/capture-zh.webp" width="1200" alt="框住商品图，调整圆角和阴影，再把截图贴在桌面上拖动对照。">
+  </picture>
+</p>
+
+| 工具 | 用法 |
 | --- | --- |
-| [滚动长截图](assets/readme/scrolling-zh.gif) | 框住滚动区域，边滚动边拼接，给整张长页面提意见。 |
-| [本地文字识别（OCR）](assets/readme/ocr-zh.gif) | 从截图里提取文字，点击识别结果定位原文，复制单行或整段。 |
+| 滚动长截图 | 框住滚动区域，边滚动边拼接，给整张长页面提意见。 |
+| 本地文字识别（OCR） | 从截图里提取文字，点选识别结果定位原文，复制单行或整段。 |
 | 取色 | 截图时按 <kbd>C</kbd>，复制鼠标指向位置的颜色值。 |
-| 置顶贴图 | 把参考图留在其他窗口上方，缩放、旋转或调低透明度来比对细节。 |
+| 置顶贴图 | 缩放、旋转参考图，或调低透明度来比对细节。 |
+
+<details>
+<summary><b>观看滚动长截图</b></summary>
+
+<img src="assets/readme/scrolling-zh.webp" width="1200" alt="框住规格页，向下滚动查看拼接预览，完成后打开整张长图。">
+
+</details>
+
+<details>
+<summary><b>观看本地文字识别</b></summary>
+
+<img src="assets/readme/ocr-zh.webp" width="1200" alt="选中商品规格表，运行本地 OCR，点击识别结果核对原文。">
+
+</details>
 
 <a id="ai-解析演示"></a>
 
-### AI 解析，把图文批注整理成文字
+### <img src="assets/readme/marks/06.svg" width="43" align="absmiddle" alt="">AI 解析 · 实验室功能
 
-如果接收意见的工具只支持文字，可以让桌面版把截图、批注和布局变化整理成一份修改清单。逐条核对后，直接复制或保存成 TXT、Markdown。
+**仅桌面版提供，默认关闭。** 如果对方只能接收文字，可以把截图、批注和布局变化整理成一份可编辑的修改清单。普通批注、导出和「完成并返回 AI」都不需要开启它。
 
-![在 AI 解析窗口生成、核对并编辑修改清单，再复制到其他工具。](assets/readme/ai-interpretation-zh.gif)
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/ai-interpretation-zh-still.webp">
+    <img src="assets/readme/ai-interpretation-zh.webp" width="1200" alt="在设置的实验室里开启 AI 解析，查看模型服务，回到工作台运行解析，核对、编辑并复制修改清单。模型回复为本地回放。">
+  </picture>
+</p>
 
-<sub>演示中的模型回复为本地回放，部分桌面录屏来自早期版本。[AI 解析](docs/AI-INSTRUCTIONS.md)是可选功能，需在「设置 → 实验室」配置模型服务。点击「开始解析」才会发送本次图文并消耗 API 额度。</sub>
+在 **设置 → 实验室** 开启「AI 解析」，配置模型服务和自己的 API Key。回到工作台，打开「AI 解析」，核对内容后再运行解析。生成的清单可以编辑、复制或保存为文本文件。
 
-## 快速上手
+<sub>演示中的模型回复为本地回放。只有主动运行解析，EditHere 才会把本次图文发给你配置的模型服务，并消耗你的 API 额度。[查看配置与数据说明](docs/AI-INSTRUCTIONS.md)</sub>
+
+## <img src="assets/readme/marks/start.svg" width="37" align="absmiddle" alt="">快速上手
 
 <a id="让-ai-发起一轮修改"></a>
 
@@ -129,19 +179,28 @@
 等我提交后，按批注修改代码并验证，再把更新后的截图交给我复审。
 ```
 
-画面打开后，圈出想改的地方，写下意见，点 **「完成并返回 AI」**。如果使用开头演示的 Web Agent 浏览器模式，点 **「反馈」**，再回到原对话说「继续」。[查看桌面端完整流程](assets/readme/hero-zh.gif)
+画面打开后，圈出想改的地方，写下意见，点 **「完成并返回 AI」**。如果使用开头演示的 Web Agent 浏览器模式，点 **「反馈」**，再回到原对话说「继续」。
+
+<details>
+<summary><b>观看桌面版提交与复审</b></summary>
+
+<sub>演示使用桌面版工作台和本地模拟的 Agent 会话，复审画面为预先准备的示例。</sub>
+
+<img src="assets/readme/hero-zh.webp" width="1200" alt="在桌面工作台框住购买按钮，填写改色意见，点击完成并返回 AI，再检查新截图中的橙色按钮。">
+
+</details>
 
 <a id="自己打开画面批注"></a>
 
 ### 自己截图或导入素材
 
-1. 在[桌面版](#下载与安装)里截图，或把图片或视频拖进窗口。也可以解压[离线 Web 版](https://github.com/Inginnng/EditHere/releases/latest/download/EditHere-web.zip)，双击 `EditHere.html` 后拖入素材。
+1. 在[桌面版](https://github.com/Inginnng/EditHere/releases/latest)里截图，或把图片或视频拖进窗口。也可以解压[离线 Web 版](https://github.com/Inginnng/EditHere/releases/latest/download/EditHere-web.zip)，双击 `EditHere.html` 后拖入素材。
 2. 按 <kbd>R</kbd> 框出要改的地方，写下意见并保存。想调整位置就开启「大爆炸」直接拖动。
 3. 桌面版可以复制带批注的图片发给同事或 AI。在离线 Web 版点「导出反馈」，保持「原图嵌入 JSON」未勾选，再点「复制 JSON 与图片」，浏览器会下载反馈包。解压后把原图和 JSON 一起交给 AI。
 
 **截图、批注和导出都在本机完成，不需要模型密钥。** 手动导出后，由你决定将反馈交给谁。
 
-## 下载与安装
+## <img src="assets/readme/marks/download.svg" width="37" align="absmiddle" alt="">下载与安装
 
 <a id="选择使用方式"></a>
 
@@ -170,7 +229,7 @@
   <a href="https://atomgit.com/Inginnng/EditHere">AtomGit</a>
 </sub></p>
 
-## 接入 AI
+## <img src="assets/readme/marks/connect.svg" width="37" align="absmiddle" alt="">接入 AI
 
 [桌面配置指南](docs/AI-SETUP.md)介绍了如何让 AI 找到 EditHere 和配套技能。配置好后，用一句话就能发起多页评审。
 
@@ -211,14 +270,14 @@ edithere-cli annotate "$PWD/home.png" --output "$PWD/review-$(date +%s).json"
 
 </details>
 
-## 常见问题
+## <img src="assets/readme/marks/faq.svg" width="37" align="absmiddle" alt="">常见问题
 
 <details>
-<summary><b>图片会上传吗？「AI 解析」有什么用？</b></summary>
+<summary><b>图片会上传吗？需要开启实验室的 AI 解析吗？</b></summary>
 
 截图、选块、OCR 和批注都在本机完成。把反馈交给外部 AI 后，数据由该工具处理。桌面版会联网检查更新，可在设置中关闭启动检查。
 
-如果对方只接收文字，可在桌面版「设置 → 实验室」开启 [AI 解析](docs/AI-INSTRUCTIONS.md)。它默认关闭，点击「开始解析」后才会把本次图文发给你配置的模型服务，使用你的 API 额度。生成的修改清单可以编辑、复制或保存。
+如果对方只接收文字，可在桌面版「设置 → 实验室」开启 [AI 解析](docs/AI-INSTRUCTIONS.md)。它默认关闭，主动运行解析时才会把本次待解析的图文发给你配置的模型服务，使用你的 API 额度。生成的修改清单可以编辑、复制或保存。
 
 </details>
 
@@ -236,13 +295,13 @@ edithere-cli annotate "$PWD/home.png" --output "$PWD/review-$(date +%s).json"
 
 </details>
 
-## 交流与贡献
+## <img src="assets/readme/marks/community.svg" width="37" align="absmiddle" alt="">交流与贡献
 
 [反馈问题或建议](https://github.com/Inginnng/EditHere/issues) · [构建与开发](docs/DEVELOPMENT.md) · [贡献指南](CONTRIBUTING.md) · [贡献者许可协议](CLA.md) · [更新日志](CHANGELOG.md)
 
 反馈 QQ 群 **1018416966**，加群请注明来自 GitHub。提交问题时请附系统版本、EditHere 版本、复现步骤和可以公开的示例。
 
-## 支持与致谢
+## <img src="assets/readme/marks/thanks.svg" width="37" align="absmiddle" alt="">支持与致谢
 
 <a id="作者的话"></a>
 
@@ -260,13 +319,13 @@ Vibe Coding 时 AI 像一台许愿机，一句话就能变出能跑的界面。�
 
 感谢 [LINUX DO](https://linux.do/) 社区的试用与建议，感谢 [HelloGitHub](https://hellogithub.com/repository/Inginnng/EditHere) 将 EditHere 收录进[第 127 期月刊](https://hellogithub.com/periodical/volume/127)。也谢谢每一位提交反馈、贡献代码和分享项目的朋友。
 
-## 许可与商业合作
+## <img src="assets/readme/marks/license.svg" width="37" align="absmiddle" alt="">许可与商业合作
 
 EditHere 采用 [PolyForm Noncommercial 1.0.0](LICENSE) 源码可用许可。非商业使用、修改和分发须遵守[许可条款](LICENSING.md)并保留相应声明。**商业用途需另行取得作者书面授权**，详见[商业授权与合作](COMMERCIAL-LICENSE.md)，联系 <inginnng@163.com>。
 
 [商标与品牌政策](TRADEMARK-POLICY.md) · [第三方声明](packaging/THIRD-PARTY-NOTICES.md)
 
-## Star History
+## <img src="assets/readme/marks/history.svg" width="37" align="absmiddle" alt="">Star History
 
 <p align="center">
   <a href="https://star-history.com/#Inginnng/EditHere&amp;Date">

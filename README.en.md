@@ -32,83 +32,133 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/readme/cover-en-dark.webp">
-    <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/cover-en-light.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/walkthrough-en-still.webp">
     <img src="assets/readme/walkthrough-en.webp" width="1200" alt="Draw a box around Shop now, ask for the orange of the headphones, submit the note and review the orange button on the updated page.">
   </picture>
   <br><sub>Web Agent · Select → Annotate → Submit → Review</sub>
 </p>
 
-## Features
+## <img src="assets/readme/marks/features.svg" width="37" align="absmiddle" alt="">Features
 
-### Point to several changes on one screen
+### <img src="assets/readme/marks/01.svg" width="43" align="absmiddle" alt="">Annotate an image
 
-On a product page, you might want a different headline, an orange button and one fewer color option. **Each note has a number that matches a marker on the image.** Your agent receives the original image and the location of each change.
+Replace the headline, match the button to the orange headphones and remove the color picker. **Each number on the image matches a note** in the panel on the right.
 
-- **Point** to an icon or a line of text. Draw a **box** around a larger area.
-- **Smart Select** highlights a region as you hover. Scroll to switch from a button to the card around it.
-- Use a **global note** for a request like “Give this page more breathing room.” To replace a photo, drop in the new image, then position, resize or rotate it.
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/readme/cover-en-dark.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/cover-en-light.webp">
+    <img src="assets/readme/annotate-en.webp" width="1200" alt="Draw boxes around the headline and button, then place a pin on the color picker. The three notes appear in the sidebar.">
+  </picture>
+</p>
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/readme/result-en-dark.webp">
-    <img src="assets/readme/result-en-light.webp" width="1200" alt="The three changes on the product page. The headline reads Hear every detail, the button is orange and the color picker is gone.">
+    <img src="assets/readme/result-en-light.webp" width="1200" alt="The marked original and the revised product page. The headline now reads Hear every detail, the button is orange and the color picker is gone.">
   </picture>
-  <br><sub><a href="assets/readme/cover-en-light.webp">See the three markers on the original</a> · <a href="assets/readme/annotate-en.gif">Watch point and box annotations</a></sub>
 </p>
 
-### Drag a layout into place with Explode
+Use a **point** for an icon or a word and a **box** for a larger area. With **Smart Select**, hover to preview a region and scroll to switch from a button to the card around it.
 
-Want **Export** next to the heading? Turn on **Explode**, select the button and drag it into place. Drag an edge to resize it, or hold <kbd>Ctrl</kbd> / <kbd>⌘</kbd> and click to move several components together.
+Leave a **global note** for a request like “Give the whole page more breathing room.” To replace a photo, drop in the new image, then position, resize or rotate it.
 
-![Select the Export button in a dashboard, drag it next to Overview and see an arrow linking the original and new positions.](assets/readme/layout-en.webp)
+### <img src="assets/readme/marks/02.svg" width="43" align="absmiddle" alt="">Rearrange with Explode
 
-The example above moves the button **513 pixels left** without a written note. EditHere records its original bounds and destination. Your agent uses that information to update the layout in code. The gap left by the move is part of the screenshot preview.
-
-To select a smaller detail, press <kbd>R</kbd> and draw a box inside an existing selection. Press <kbd>Delete</kbd> to remove the selection and restore its position while keeping your text. [Watch a move and resize](assets/readme/explode-en.gif)
-
-### Review several pages together
-
-Put the home page, product details and shopping bag in one image set. Ask for a larger photo on the product page, then leave a **group note** asking for orange purchase buttons throughout the site.
-
-![Switch pages, add individual and group notes, submit them together and review the revised screens in place.](assets/readme/image-set-zh.gif)
-
-An [image set](docs/PROJECT-REVIEW.en.md) holds **up to 64 pages**. Feedback lists every page and includes screenshots only for those with notes or layout changes. The agent can replace just the screens it changed, keeping the others in their original order.
-
-### Mark the exact video frame
-
-A tooltip appears too soon in a game, or a subtitle covers a face. Pause, draw a box and leave a note. Resume playback to mark another moment. Click a timeline marker to jump back to it.
+Want **Export** next to **Overview**? Turn on **Explode**, select the button and drag it beside the heading.
 
 <p align="center">
-  <img src="assets/readme/video-en.gif" width="760" alt="Pause a gameplay video at different times, add notes and revisit each marker on the timeline.">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/layout-en-still.webp">
+    <img src="assets/readme/layout-en.webp" width="1200" alt="Move Export next to Overview. An arrow connects its old and new positions.">
+  </picture>
 </p>
 
-Feedback includes the **timestamp, frame and location** of each change. Only frames with notes or layout changes are included. The person or agent receiving your feedback makes the actual edits.
+No typing was needed. EditHere recorded the original bounds and a move of **513 pixels to the left**. Your agent can use both to update the code. The gap at the original position appears only in the screenshot preview.
 
-### Capture and compare on the desktop
+<details>
+<summary><b>Move, resize and refine a selection</b></summary>
 
-Press <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>2</kbd> to take a screenshot. On macOS, use <kbd>Option</kbd> + <kbd>Shift</kbd> + <kbd>2</kbd>. Annotate the selection immediately or pin it next to the page you’re working on.
+Drag an edge to resize. Hold <kbd>Ctrl</kbd> / <kbd>⌘</kbd> and click to move multiple items together. Press <kbd>R</kbd> to draw a smaller box inside a selection. Press <kbd>Delete</kbd> to clear the selection and restore its position while keeping your notes.
+
+<img src="assets/readme/explode-en.webp" width="1200" alt="Move Export, enlarge it by dragging a handle, then check the position and size in the layout panel.">
+
+</details>
+
+### <img src="assets/readme/marks/03.svg" width="43" align="absmiddle" alt="">Review a set of pages
+
+Put the homepage, product details and shopping bag in one image set. Request a larger photo on the product page, then add a **group note** to make every purchase button orange.
 
 <p align="center">
-  <img src="assets/readme/capture-en.gif" width="760" alt="Select a region, style the screenshot and pin it over another window.">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/image-set-en-still.webp">
+    <img src="assets/readme/image-set-en.webp" width="1200" alt="Mark the photo on the product page, add a group note from the shopping bag, submit once and review the revised pages in order.">
+  </picture>
+</p>
+
+An [image set](docs/PROJECT-REVIEW.en.md) holds **up to 64 pages**. Feedback lists every page and includes screenshots only for those with notes or layout changes. Your agent can replace just the screens it changed and keep the original order.
+
+### <img src="assets/readme/marks/04.svg" width="43" align="absmiddle" alt="">Mark a video frame
+
+Pause at **1.6 seconds**, box the title and ask for a half-second delay. At **4.4 seconds**, mark the caption and ask to move it up. Click either timestamp below the timeline to return to that frame.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/video-en-still.webp">
+    <img src="assets/readme/video-en.webp" width="1200" alt="Add notes to the title and caption at two timestamps in a short music clip, then click the first marker to return to the opening frame.">
+  </picture>
+</p>
+
+Each note includes the **timestamp, frame and location**. Feedback contains only frames with notes or layout changes. The person or agent receiving the feedback makes the edits.
+
+### <img src="assets/readme/marks/05.svg" width="43" align="absmiddle" alt="">Capture and compare
+
+Press <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>2</kbd> to take a screenshot. On macOS, use <kbd>Option</kbd> + <kbd>Shift</kbd> + <kbd>2</kbd>. Annotate the selection or pin it beside the page you’re working on.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/capture-en-still.webp">
+    <img src="assets/readme/capture-en.webp" width="1200" alt="Select the product photo, adjust the corners and shadow, then pin and move the screenshot.">
+  </picture>
 </p>
 
 | Tool | What you can do |
 | --- | --- |
-| [Scrolling capture](assets/readme/scrolling-en.gif) | Select a region and scroll to stitch a long page into one image for review. |
-| [Local OCR](assets/readme/ocr-en.gif) | Extract text from a screenshot, locate it on the image and copy a line or the whole passage. |
-| Color picker | Press <kbd>C</kbd> during capture to copy the color under your pointer. |
-| Pinned images | Keep a reference visible above other windows. Zoom, rotate or lower its opacity to compare details. |
+| Scrolling capture | Select a region and scroll to stitch a long page into a single image for review. |
+| Local OCR | Extract text from a screenshot, locate it on the image and copy one line or all of it. |
+| Color picker | Press <kbd>C</kbd> during capture to copy the color under the pointer. |
+| Pinned images | Zoom, rotate or lower the opacity of a reference to compare details. |
 
-### Turn visual feedback into text with AI Analysis
+<details>
+<summary><b>Watch a scrolling capture</b></summary>
 
-If your next tool accepts only text, the desktop app can turn screenshots, notes and layout changes into a checklist. Review and edit it, then copy the result or save a TXT or Markdown file.
+<img src="assets/readme/scrolling-en.webp" width="1200" alt="Select the specification page, scroll to build a preview and open the stitched screenshot.">
 
-![Review, edit and copy a checklist in AI Analysis. The demo uses a recorded response.](assets/readme/ai-interpretation-zh.gif)
+</details>
 
-<sub>Some recordings use the Chinese interface or an earlier desktop version. This demo replays a sample response locally. Optional [AI Analysis](docs/AI-INSTRUCTIONS.en.md) requires a provider in Settings → Labs. Starting an analysis sends your current images and notes to that provider and uses your API credits.</sub>
+<details>
+<summary><b>Watch local OCR</b></summary>
 
-## Quick start
+<img src="assets/readme/ocr-en.webp" width="1200" alt="Select the specification table, run OCR and click a line to check it against the original.">
+
+</details>
+
+### <img src="assets/readme/marks/06.svg" width="43" align="absmiddle" alt="">AI Analysis · Labs
+
+**This experimental desktop feature is off by default.** If the next tool only accepts text, turn screenshots, notes and layout changes into an editable checklist. Annotation, export and **Finish and return to AI** work with Labs turned off.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/ai-interpretation-en-still.webp">
+    <img src="assets/readme/ai-interpretation-en.webp" width="1200" alt="Enable AI Analysis in Settings → Labs, check the provider, run the analysis, edit the checklist and copy it. The response is a local replay.">
+  </picture>
+</p>
+
+In **Settings → Labs**, enable **AI Analysis** and configure a model provider with your own API key. Open AI Analysis in the workspace, check the inputs and run it. You can edit, copy or save the checklist as text.
+
+<sub>The demo replays a sample response locally. Running an analysis sends the selected content to your provider and uses your API credits. [Setup and data handling](docs/AI-INSTRUCTIONS.en.md)</sub>
+
+## <img src="assets/readme/marks/start.svg" width="37" align="absmiddle" alt="">Quick start
 
 <a id="try-it-in-your-project"></a>
 
@@ -124,17 +174,26 @@ Open the screenshot in EditHere and wait for me to submit my notes.
 Apply the changes, test them and show me a fresh screenshot for review.
 ```
 
-Mark what you want changed and click **Finish and return to AI**. In the Web Agent browser session shown above, click **反馈** (Submit feedback), then return to the chat and say “Continue.” [Watch a desktop review](assets/readme/hero-en.gif)
+Mark what you want changed and click **Finish and return to AI**. In the Web Agent browser session shown above, click **反馈** (Submit feedback), then return to the chat and say “Continue.”
+
+<details>
+<summary><b>Watch a desktop review</b></summary>
+
+<sub>This demo uses the desktop workspace with a simulated agent session and a prepared revision.</sub>
+
+<img src="assets/readme/hero-en.webp" width="1200" alt="Box the button in the desktop workspace, submit the note to the agent and review the orange button.">
+
+</details>
 
 ### Capture or import your own material
 
-1. Take a screenshot in the [desktop app](#download-and-install) or drop in your own image or video. You can also extract the [offline web app](https://github.com/Inginnng/EditHere/releases/latest/download/EditHere-web.zip) and open `EditHere.html` in your browser.
+1. Take a screenshot in the [desktop app](https://github.com/Inginnng/EditHere/releases/latest) or drop in your own image or video. You can also extract the [offline web app](https://github.com/Inginnng/EditHere/releases/latest/download/EditHere-web.zip) and open `EditHere.html` in your browser.
 2. Press <kbd>R</kbd> to draw a box, type a note and save it. To show a layout change, enable Explode and drag the component.
 3. On desktop, copy the annotated image into a chat. In the offline editor, click **导出反馈** (Export feedback), leave **原图嵌入 JSON** (Embed image) unchecked, then click **复制 JSON 与图片** (Copy JSON and image). Extract the downloaded ZIP and send both the original image and the JSON to your agent.
 
 **Capture, annotation and export run locally without a model API key.** You choose who receives the exported files.
 
-## Download and install
+## <img src="assets/readme/marks/download.svg" width="37" align="absmiddle" alt="">Download and install
 
 <a id="desktop-and-web-editions"></a>
 
@@ -163,7 +222,7 @@ Mark what you want changed and click **Finish and return to AI**. In the Web Age
   <a href="https://atomgit.com/Inginnng/EditHere">AtomGit</a>
 </sub></p>
 
-## Set up with AI
+## <img src="assets/readme/marks/connect.svg" width="37" align="absmiddle" alt="">Set up with AI
 
 The [desktop setup guide](docs/AI-SETUP.en.md) explains how to connect your agent to EditHere and its skill. Once configured, ask for a review in your project chat.
 
@@ -204,10 +263,10 @@ edithere-cli annotate "$PWD/home.png" --output "$PWD/review-$(date +%s).json"
 
 </details>
 
-## FAQ
+## <img src="assets/readme/marks/faq.svg" width="37" align="absmiddle" alt="">FAQ
 
 <details>
-<summary><b>What leaves my device? When would I use AI Analysis?</b></summary>
+<summary><b>What leaves my device? Do I need AI Analysis in Labs?</b></summary>
 
 Capture, region detection, OCR and annotation run locally. When you share feedback with an external AI tool, that tool handles the data. The desktop app checks for updates online. You can disable startup checks in settings.
 
@@ -229,13 +288,13 @@ Yes. Desktop projects use `.edithere` and web projects use `.edithere-web.json`.
 
 </details>
 
-## Community and contributions
+## <img src="assets/readme/marks/community.svg" width="37" align="absmiddle" alt="">Community and contributions
 
 [Report an issue](https://github.com/Inginnng/EditHere/issues) · [Build and development](docs/DEVELOPMENT.en.md) · [Contributing](CONTRIBUTING.md) · [Contributor agreement](CLA.md) · [Changelog in Chinese](CHANGELOG.md)
 
 Please include your OS, EditHere version, steps to reproduce and an example you can share publicly. You can also join feedback group **1018416966** on QQ and mention GitHub.
 
-## Support and credits
+## <img src="assets/readme/marks/thanks.svg" width="37" align="absmiddle" alt="">Support and credits
 
 <a id="a-note-from-the-author"></a>
 
@@ -253,13 +312,13 @@ If EditHere helps you, a star on [GitHub](https://github.com/Inginnng/EditHere) 
 
 Thanks to [LINUX DO](https://linux.do/) for testing and feedback, to [HelloGitHub](https://hellogithub.com/repository/Inginnng/EditHere) for featuring EditHere in [issue 127](https://hellogithub.com/periodical/volume/127), and to everyone who has reported issues, contributed code or shared the project.
 
-## License and commercial use
+## <img src="assets/readme/marks/license.svg" width="37" align="absmiddle" alt="">License and commercial use
 
 EditHere is source-available under [PolyForm Noncommercial 1.0.0](LICENSE). Follow the [license terms](LICENSING.md) and retain the required notices for noncommercial use, modification and distribution. **Commercial use requires separate written permission from the author.** See [commercial licensing](COMMERCIAL-LICENSE.md) or email <inginnng@163.com>.
 
 [Trademark policy](TRADEMARK-POLICY.md) · [Third-party notices](packaging/THIRD-PARTY-NOTICES.md)
 
-## Star History
+## <img src="assets/readme/marks/history.svg" width="37" align="absmiddle" alt="">Star History
 
 <p align="center">
   <a href="https://star-history.com/#Inginnng/EditHere&amp;Date">
