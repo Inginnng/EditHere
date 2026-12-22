@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="232" viewBox="0 0 1200 232" fill="none">
+  <title>Layout changes, image sets and timestamped video notes</title>
+  <defs>
+    <linearGradient id="bg" x2="1" y2=".8">
+      <stop stop-color="#112041"/>
+      <stop offset=".55" stop-color="#172f5d"/>
+      <stop offset="1" stop-color="#101c3b"/>
+    </linearGradient>
+    <linearGradient id="blue" x1=".15" x2=".8" y2="1">
+      <stop stop-color="#589fff"/>
+      <stop offset="1" stop-color="#245deb"/>
+    </linearGradient>
+    <linearGradient id="sky" x2=".3" y2="1">
+      <stop stop-color="#5988f8"/>
+      <stop offset=".65" stop-color="#b6cfff"/>
+      <stop offset="1" stop-color="#ffe0b7"/>
+    </linearGradient>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="10" cy="10" r="1.1" fill="#a2c1ff" opacity=".17"/>
+    </pattern>
+    <g id="handle">
+      <rect x="-4.5" y="-4.5" width="9" height="9" fill="white" stroke="#6eb3ff" stroke-width="2" rx="1"/>
+    </g>
+    <g id="frame">
+      <rect width="76" height="64" rx="4" fill="url(#sky)"/>
+      <circle cx="53" cy="25" r="11" fill="#ffb259"/>
+      <path fill="#5271c0" d="M0 46 17 32 25 38 40 29 57 43 66 39 76 45V59Q76 64 72 64H4Q0 64 0 60Z"/>
+      <path fill="#28478f" d="M0 44 19 48 35 55 53 48 76 36V60Q76 64 72 64H4Q0 64 0 60Z"/>
+    </g>
+  </defs>
+
+  <rect width="1200" height="232" rx="24" fill="url(#bg)"/>
+  <rect width="1200" height="232" rx="24" fill="url(#grid)"/>
+  <path d="M400 32V200M800 32V200" stroke="#98baff" stroke-opacity=".25"/>
+
+  <!-- The right edge moves 48 image pixels to the left. -->
+  <g transform="translate(77 0)">
+    <rect x="54" y="96" width="192" height="77" rx="12" stroke="#97b3e6" stroke-dasharray="6 5" stroke-width="2"/>
+    <path d="M198 81V47M246 81V47M198 57H246m-42-6-6 6 6 6m36-12 6 6-6 6" stroke="#98c2ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="178" y="64" fill="#ebf4ff" font-family="Consolas,monospace" font-weight="bold" font-size="22" text-anchor="end">−48 px</text>
+    <rect x="6" y="96" width="192" height="77" rx="12" fill="url(#blue)"/>
+    <path d="M39 135H104" stroke="white" stroke-width="9" stroke-linecap="round"/>
+    <path d="M134 135H163m-11-11 11 11-11 11" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M0 90H204V179H0Z" stroke="#7db9ff" stroke-width="2"/>
+    <use href="#handle" x="0" y="90"/><use href="#handle" x="204" y="90"/>
+    <use href="#handle" x="0" y="179"/><use href="#handle" x="204" y="179"/>
+    <path d="M162 158 198 179 181 183 173 198Z" fill="white" stroke="#122957" stroke-width="3" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Several screens, with numbered comments on the active one. -->
+  <g transform="translate(463 37)">
+    <rect x="0" y="3" width="188" height="124" rx="13" fill="#284984" stroke="#6088cb" stroke-width="1.6"/>
+    <rect x="23" y="19" width="188" height="124" rx="13" fill="#3464b1" stroke="#86b2f7" stroke-width="1.6"/>
+    <rect x="46" y="35" width="188" height="124" rx="13" fill="#f1f6ff"/>
+    <path d="M46 61H234" stroke="#c6d7f6" stroke-width="2"/>
+    <g fill="#83a5db"><circle cx="63" cy="49" r="3"/><circle cx="73" cy="49" r="3"/><circle cx="83" cy="49" r="3"/></g>
+    <path d="M65 84H128M65 99H111" stroke="#2c4478" stroke-width="7.5" stroke-linecap="round"/>
+    <rect x="61" y="117" width="55" height="19" rx="6" fill="url(#blue)"/>
+    <rect x="151" y="76" width="68" height="67" rx="7" fill="#d6e5ff"/>
+    <circle cx="185" cy="109" r="22" fill="#ff8934"/>
+    <rect x="145" y="70" width="80" height="79" rx="9" stroke="#2875ff" stroke-width="2.5"/>
+    <circle cx="224" cy="69" r="18" fill="#2378fc" stroke="#f0f6ff" stroke-width="3"/>
+    <text x="224" y="76" fill="white" text-anchor="middle" font-family="Arial,sans-serif" font-weight="bold" font-size="20">2</text>
+  </g>
+
+  <!-- A note tied to one frame of a video. -->
+  <g transform="translate(837 0)">
+    <g transform="translate(5 102)">
+      <use href="#frame" opacity=".49"/><use href="#frame" x="80" opacity=".76"/>
+      <use href="#frame" x="160"/><use href="#frame" x="240" opacity=".74"/>
+    </g>
+    <path d="M7 183H319" stroke="#5874a7" stroke-width="5" stroke-linecap="round"/>
+    <path d="M7 183H195" stroke="#75acff" stroke-width="5" stroke-linecap="round"/>
+    <path d="M195 78V190" stroke="#ff9942" stroke-width="3"/>
+    <path d="M187 79H203L195 90Z" fill="#ff9942"/>
+    <rect x="125" y="37" width="140" height="43" rx="11" fill="#ff9b47"/>
+    <text x="195" y="65" text-anchor="middle" font-family="Consolas,monospace" font-weight="bold" font-size="22" fill="#19213a">00:03.20</text>
+  </g>
+</svg>
