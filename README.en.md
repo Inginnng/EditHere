@@ -32,7 +32,14 @@
   <a href="#download-and-install">Download</a> ·
   <a href="#set-up-with-ai">AI</a> ·
   <a href="#support-and-credits">Support</a> ·
-  <a href="README.md">中文</a>
+  <a href="README.md">中文</a><br>
+  <sub>
+    <a href="#platform-notes" title="Permissions, upgrades and system warnings">Platform notes</a> &nbsp;·&nbsp;
+    <a href="CHANGELOG.md">Changelog</a> &nbsp;·&nbsp;
+    <a href="https://github.com/Inginnng/EditHere">GitHub</a> &nbsp;·&nbsp;
+    <a href="https://gitee.com/InnGing/EditHere">Gitee</a> &nbsp;·&nbsp;
+    <a href="https://atomgit.com/Inginnng/EditHere">AtomGit</a>
+  </sub>
 </p>
 
 <p align="center">
@@ -214,6 +221,8 @@ Mark what you want changed and click **Finish and return to AI**. In the Web Age
 <details>
 <summary><b>Permissions, upgrades and system warnings</b></summary>
 
+<a id="platform-notes"></a>
+
 - **Windows** targets Windows 10 version 1809 or later. The installer runs per user. If you add EditHere to PATH, restart your terminal and AI tool. In-app updates verify a project signature and SHA-256. Windows may still show an unknown publisher warning. Versions 0.12.7 and earlier need [one manual upgrade](docs/SECURITY.md).
 - **macOS** preview builds have not been notarized. Drag the app to Applications. Screen capture requires Screen Recording permission. Reading system control bounds requires Accessibility. You can import existing images without either permission.
 - The **Linux** preview targets Ubuntu 24.04. Capture and automatic scrolling depend on X11 or Wayland. Local OCR uses Tesseract. See the [Linux guide](docs/LINUX.en.md).
@@ -296,10 +305,10 @@ Yes. Desktop projects use `.edithere` and web projects use `.edithere-web.json`.
 ## <img src="assets/readme/marks/awards.svg" width="37" align="absmiddle" alt="">Awards
 
 **4th OpenAtom Competition · 2026 Open Source Industry Solutions Challenge**\
-EditHere won the [**Software Innovation Award**](https://www.oschina.net/oa2026/winners#special-software) for *A Visual Feedback and Iteration Tool for AI-Generated Content*.
+[**Software Innovation Award**](https://www.oschina.net/oa2026/winners#special-software) · *A Visual Feedback and Iteration Tool for AI-Generated Content*
 
 **2026 HONOR × Intel AI Innovation Challenge**\
-The EditHere-web team from South China University of Technology took [**first place in the R&D track**](https://finance.sina.com.cn/roll/2026-12-18/doc-inkephrn3139134.shtml).
+[**First Place, R&D Track**](https://finance.sina.com.cn/roll/2026-12-18/doc-inkephrn3139134.shtml)
 
 ## <img src="assets/readme/marks/community.svg" width="37" align="absmiddle" alt="">Community and contributions
 
