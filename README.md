@@ -111,12 +111,14 @@
 
 ### <img src="assets/readme/marks/03.svg" width="43" align="absmiddle" alt="">项目组图 · 一次评审多个页面
 
-把首页、商品详情和购物袋放进同一组图。「商品图再大一点」只标在详情页，所有页面都要改的按钮颜色，写一条**整组意见**就够了。
+把首页、商品详情和购物袋放进同一组图。在详情页开启「大爆炸」，用「框组件」选中商品图，按住 <kbd>Shift</kbd> 向外拖动角点，等比放大到原来的 **1.33 倍**。
+
+这次缩放只记录在详情页。要把三页的购买按钮都改成橙色，写一条**整组意见**就够了。
 
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/image-set-zh-still.webp">
-    <img src="assets/readme/image-set-zh.webp" width="1200" alt="切到详情页框选商品图，再到购物袋添加整组意见。一次提交后，按原顺序回看更新的首页和详情页。">
+    <img src="assets/readme/image-set-zh.webp" width="1200" alt="在商品详情页开启大爆炸，框住耳机图片，按住 Shift 向外拖动两个对角将图片放大。在购物袋页添加整组意见，提交后复审放大的商品图和橙色按钮。">
   </picture>
 </p>
 
@@ -124,16 +126,16 @@
 
 ### <img src="assets/readme/marks/04.svg" width="43" align="absmiddle" alt="">视频批注 · 精确到帧
 
-在 **1.6 秒** 暂停，框住标题，写下「晚半秒出现」。再拖到 **4.4 秒**，给底部字幕留一句「向上移一点」。点击时间轴下的标记，就能跳回对应画面。
+在 **1.6 秒** 暂停，框住标题，写下「标题晚半秒出现」。拖到 **4.4 秒**，开启「大爆炸」，用「框组件」选中底部字幕，直接向上拖动 **90 像素**。
 
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/video-zh-still.webp">
-    <img src="assets/readme/video-zh.webp" width="1200" alt="在唱片短片的两个时间点分别框选标题和字幕，点击第一条时间标记跳回开场画面。">
+    <img src="assets/readme/video-zh.webp" width="1200" alt="在 1.6 秒处批注标题的出现时间，在 4.4 秒处用大爆炸把字幕向上拖动 90 像素，再点击第一个时间标记回到标题画面。">
   </picture>
 </p>
 
-每条意见都带有**时间戳、帧截图和批注位置**。只有做过批注或布局调整的帧才会进入反馈，实际剪辑由收到反馈的人或 AI 完成。
+点击时间轴下的标记，就能跳回对应画面。EditHere 只提交有批注或布局调整的帧，附上**时间戳、帧截图和位置数据**。拖动字幕不会改写原视频，实际剪辑由收到反馈的人或 AI 完成。
 
 ### <img src="assets/readme/marks/05.svg" width="43" align="absmiddle" alt="">桌面截图 · 批注与贴图
 
