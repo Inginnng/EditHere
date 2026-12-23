@@ -109,12 +109,14 @@ Drag an edge to resize. Hold <kbd>Ctrl</kbd> / <kbd>⌘</kbd> and click to move 
 
 ### <img src="assets/readme/marks/03.svg" width="43" align="absmiddle" alt="">Review a set of pages
 
-Put the homepage, product details and shopping bag in one image set. Request a larger photo on the product page, then add a **group note** to make every purchase button orange.
+Put the homepage, product details and shopping bag in one image set. On the product page, turn on **Explode** and use the cut tool (框组件) to select the photo. Hold <kbd>Shift</kbd> and drag a corner outward to scale it to **133%** while keeping its proportions.
+
+The resize applies only to the product page. To make the purchase buttons orange on all three pages, add one **group note**.
 
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/image-set-en-still.webp">
-    <img src="assets/readme/image-set-en.webp" width="1200" alt="Mark the photo on the product page, add a group note from the shopping bag, submit once and review the revised pages in order.">
+    <img src="assets/readme/image-set-en.webp" width="1200" alt="Use Explode to select the headphone photo and Shift-drag opposite corners to enlarge it. Add a group note from the shopping bag, then submit and review the larger photo and orange buttons.">
   </picture>
 </p>
 
@@ -122,16 +124,16 @@ An [image set](docs/PROJECT-REVIEW.en.md) holds **up to 64 pages**. Feedback lis
 
 ### <img src="assets/readme/marks/04.svg" width="43" align="absmiddle" alt="">Mark a video frame
 
-Pause at **1.6 seconds**, box the title and ask for a half-second delay. At **4.4 seconds**, mark the caption and ask to move it up. Click either timestamp below the timeline to return to that frame.
+Pause at **1.6 seconds**, box the title and ask for a half-second delay. At **4.4 seconds**, turn on **Explode**, select the caption with the cut tool (框组件) and drag it **90 pixels up**.
 
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/video-en-still.webp">
-    <img src="assets/readme/video-en.webp" width="1200" alt="Add notes to the title and caption at two timestamps in a short music clip, then click the first marker to return to the opening frame.">
+    <img src="assets/readme/video-en.webp" width="1200" alt="Annotate the title at 1.6 seconds, use Explode to drag the caption up 90 pixels at 4.4 seconds, then click the first marker to return to the title.">
   </picture>
 </p>
 
-Each note includes the **timestamp, frame and location**. Feedback contains only frames with notes or layout changes. The person or agent receiving the feedback makes the edits.
+Click either marker below the timeline to return to that frame. EditHere includes only frames with notes or layout changes, along with **timestamps, screenshots and coordinates**. Dragging the caption leaves the source video intact. The person or agent receiving the feedback makes the edits.
 
 ### <img src="assets/readme/marks/05.svg" width="43" align="absmiddle" alt="">Capture and compare
 
