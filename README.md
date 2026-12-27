@@ -27,7 +27,8 @@
 </p>
 
 <p align="center">
-  <a href="#核心功能"><b>演示</b></a> ·
+  <a href="https://inginnng.github.io/EditHere/zh/"><b>在线试用</b></a> ·
+  <a href="#核心功能">演示</a> ·
   <a href="#快速上手">怎么用</a> ·
   <a href="#下载与安装">下载</a> ·
   <a href="#接入-ai">接入 AI</a> ·
@@ -218,7 +219,7 @@
 
 ### 自己截图或导入素材
 
-1. 在[桌面版](https://github.com/Inginnng/EditHere/releases/latest)里截图，或把图片或视频拖进窗口。也可以解压[离线 Web 版](https://github.com/Inginnng/EditHere/releases/latest/download/EditHere-web.zip)，双击 `EditHere.html` 后拖入素材。
+1. 打开[网页版](https://inginnng.github.io/EditHere/editor/)，拖入图片或视频，素材在本机处理。也可以用[桌面版](https://github.com/Inginnng/EditHere/releases/latest)截图，或解压[离线 Web 版](https://github.com/Inginnng/EditHere/releases/latest/download/EditHere-web.zip)，双击 `EditHere.html` 后拖入素材。
 2. 按 <kbd>R</kbd> 框出要改的地方，写下意见并保存。想调整位置就开启「大爆炸」直接拖动。
 3. 桌面版可以复制带批注的图片发给同事或 AI。在离线 Web 版点「导出反馈」，保持「原图嵌入 JSON」未勾选，再点「复制 JSON 与图片」，浏览器会下载反馈包。解压后把原图和 JSON 一起交给 AI。
 

@@ -27,7 +27,8 @@
 </p>
 
 <p align="center">
-  <a href="#features"><b>Demos</b></a> ·
+  <a href="https://inginnng.github.io/EditHere/en/"><b>Try it online</b></a> ·
+  <a href="#features">Demos</a> ·
   <a href="#quick-start">Start</a> ·
   <a href="#download-and-install">Download</a> ·
   <a href="#set-up-with-ai">AI</a> ·
@@ -211,7 +212,7 @@ Mark what you want changed and click **Finish and return to AI**. In the Web Age
 
 ### Capture or import your own material
 
-1. Take a screenshot in the [desktop app](https://github.com/Inginnng/EditHere/releases/latest) or drop in your own image or video. You can also extract the [offline web app](https://github.com/Inginnng/EditHere/releases/latest/download/EditHere-web.zip) and open `EditHere.html` in your browser.
+1. Drop an image or video into the [web editor](https://inginnng.github.io/EditHere/editor/). Files stay on your device. The editor controls are in Chinese. You can also take a screenshot in the [desktop app](https://github.com/Inginnng/EditHere/releases/latest) or extract the [offline web app](https://github.com/Inginnng/EditHere/releases/latest/download/EditHere-web.zip) and open `EditHere.html` in your browser.
 2. Press <kbd>R</kbd> to draw a box, type a note and save it. To show a layout change, enable Explode and drag the component.
 3. On desktop, copy the annotated image into a chat. In the offline editor, click **导出反馈** (Export feedback), leave **原图嵌入 JSON** (Embed image) unchecked, then click **复制 JSON 与图片** (Copy JSON and image). Extract the downloaded ZIP and send both the original image and the JSON to your agent.
 
