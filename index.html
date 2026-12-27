@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en" data-root>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#ffffff">
+<meta name="description" content="Drag a button on a screenshot, mark a region or annotate a video frame. Give Codex or Claude Code the exact positions and notes. Try it in your browser without an account.">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>EditHere · Visual feedback for Codex and Claude Code</title>
+<link rel="canonical" href="https://inginnng.github.io/EditHere/en/">
+<link rel="alternate" hreflang="zh-CN" href="https://inginnng.github.io/EditHere/zh/"><link rel="alternate" hreflang="en" href="https://inginnng.github.io/EditHere/en/"><link rel="alternate" hreflang="x-default" href="https://inginnng.github.io/EditHere/">
+<meta property="og:type" content="website"><meta property="og:site_name" content="EditHere">
+<meta property="og:title" content="EditHere · Visual feedback for Codex and Claude Code"><meta property="og:description" content="Drag a button on a screenshot, mark a region or annotate a video frame. Give Codex or Claude Code the exact positions and notes. Try it in your browser without an account.">
+<meta property="og:url" content="https://inginnng.github.io/EditHere/"><meta property="og:image" content="https://inginnng.github.io/EditHere/assets/share-en.png">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="https://inginnng.github.io/EditHere/assets/share-en.png">
+<link rel="icon" href="./assets/icon.png"><link rel="stylesheet" href="./site.css">
+<script src="./site.js" defer></script>
+</head>
+<body>
+<header class="top"><div class="wrap bar">
+<a href="#try" class="wordmark" aria-label="EditHere"><img src="./assets/brand.svg" width="158" height="28" alt="EditHere"></a>
+<nav><a href="#examples">Demos</a><a href="#connect">Connect your agent</a><a href="https://github.com/Inginnng/EditHere/blob/codex/native/README.en.md">GitHub <svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a></nav>
+<div class="actions"><a class="locale" href="./zh/" lang="zh-CN"><svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h20M12 2c-6 5-6 15 0 20 6-5 6-15 0-20ZM22 12A10 10 0 1 1 2 12a10 10 0 0 1 20 0Z"/></svg>中文</a>
+<a class="button compact" href="./editor/">Web editor <svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a></div>
+</div></header>
+<main>
+<section id="try" class="hero wrap">
+<div class="intro">
+<div class="eyebrow"><i></i>Visual feedback for coding agents</div>
+<h1>Move it here.<br><em>Show AI where.</em></h1>
+<p>Drag a button into place on a screenshot. Codex or Claude Code can use the image, coordinates and notes to edit your code and show you the result.</p>
+<div class="cta"><a class="button" href="./editor/">Open web editor <svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a class="button ghost" href="https://github.com/Inginnng/EditHere/releases/latest"><svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg> Download</a></div>
+<div class="trust"><svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5L12 2Zm-3 9 2 2 4-4"/></svg>Local files · No sign-in · Editor controls in Chinese</div>
+</div>
+<div class="lab" id="demo" data-mode="drag">
+<div class="labline"><strong><i></i>Try it here</strong>
+<div class="tools"><button id="drag" aria-pressed="true"><svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20M2 12h20M8 6l4-4 4 4M8 18l4 4 4-4M6 8l-4 4 4 4m12-8 4 4-4 4"/></svg>Move</button><button id="region" aria-pressed="false"><svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M10 4h4m-4 16h4M4 10v4m16-4v4"/></svg>Box</button></div>
+<button id="reset" class="reset" title="Reset example" aria-label="Reset example"><svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M3.7 9A9 9 0 1 1 4 17"/></svg></button></div>
+<div class="stage" id="stage" role="group" aria-label="Interactive headphone storefront example">
+<div class="shopLogo"><svg viewBox="0 0 36 30" fill="none" stroke="currentColor" stroke-width="4.8" stroke-linecap="round" aria-hidden="true"><path d="M3 14v5m7.5-10v15M18 3v24m7.5-21v15M33 11v5"/></svg>sono</div>
+<div class="shopnav">Overview　　 Sound　　 Design</div>
+<div class="bag"><svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16l1 13H3zM9 10V6a3 3 0 0 1 6 0v4"/></svg></div>
+<div class="product"><span></span>SONO ONE</div><div class="headline">Feel the<br>beat<b>.</b></div>
+<img class="phones" src="./assets/sono.webp" fetchpriority="high" draggable="false" alt="Orange over-ear headphones">
+<div class="swatches"><i></i><i></i><i></i></div>
+<div class="old" hidden></div>
+<svg class="trail" viewBox="0 0 1000 600" aria-hidden="true"><line x1="177" y1="464" x2="177" y2="464"/></svg>
+<button id="shop" class="shop" aria-label="Drag Shop now or use the arrow keys. Click to change its color.">Shop now <svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg><b></b><b></b><b></b><b></b></button>
+<div class="pointer" aria-hidden="true"><svg viewBox="0 0 42 46" fill="#275df3" stroke="white" stroke-width="3.5" stroke-linejoin="round"><path d="M4 3l33 20-15 3-7 14z"/></svg><span>Drag me</span></div>
+<div id="marks"></div><div id="selection" class="mark" hidden></div>
+</div>
+<div class="feedback"><span id="hint" aria-live="polite">Drag the black button, or use Box to add a note.</span><button id="show">See feedback <svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button></div>
+<div class="labfoot"><button id="color" aria-pressed="false"><i></i>Match the button to the headphones</button><button id="preview" aria-pressed="false"><svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12S5 5 12 5s10 7 10 7-3 7-10 7S2 12 2 12Zm13 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/></svg>Preview</button></div>
+</div>
+</section>
+<section class="examples" id="examples"><div class="wrap">
+<div class="subhead"><span>01 / Product demos</span><h2>Point to the exact change.</h2></div>
+<div class="cases">
+<div class="choices"><button class="case" id="case-layout" data-case="layout" aria-pressed="true" aria-controls="film"><strong>Move a button</strong><span>Drag Export next to Overview. EditHere records the original position and the 513 px move to the left.</span></button><button class="case" id="case-video" data-case="video" aria-pressed="false" aria-controls="film"><strong>Reposition a caption</strong><span>Pause at 4.4 seconds and move the caption up 90 px. The agent gets both the timestamp and the displacement.</span></button><button class="case" id="case-image-set" data-case="image-set" aria-pressed="false" aria-controls="film"><strong>Review several screens</strong><span>Switch between the home page, product details and shopping bag. Enlarge the photo and send feedback for all three pages together.</span></button></div>
+<div class="screen"><img id="film" width="1200" height="756" loading="lazy" alt="Drag Export next to Overview. EditHere records the original position and the 513 px move to the left." src="./assets/layout-en-still.webp" data-base="./assets/"><button id="motion">Play demo</button></div>
+</div></div></section>
+<section class="wrap connect" id="connect">
+<div><div class="subhead"><span>02 / Agent setup</span><h2>Try it in your project.</h2></div>
+<p>Open your project in Codex or Claude Code on Windows or macOS. Give your agent the setup prompt and review its requests to run the project, capture screenshots and edit files.</p>
+<a href="https://github.com/Inginnng/EditHere/blob/HEAD/docs/AI-SETUP.en.md">Read the setup guide <svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a></div>
+<div class="prompt"><div><strong>Paste into your coding agent</strong><button id="copy-setup"><svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9h11v12H9zM5 15H3V3h11v2"/></svg>Copy prompt</button></div><p id="setup">Follow https://github.com/Inginnng/EditHere/blob/HEAD/docs/AI-SETUP.en.md to set up EditHere and its skill for this agent. Reuse any existing installation and verify the CLI and skill. Run this project and open a screenshot of the home page in EditHere. Wait for my feedback, then update the code, test the change and show me a new screenshot for review.</p></div>
+</section>
+<div class="wrap details"><p>The interactive example is a local preview. It does not call AI or edit your source code. The full web editor currently uses Chinese controls. Drop in a file, press R to mark a region and use Ctrl / ⌘ + E to open export options.</p>
+<a href="https://github.com/Inginnng/EditHere/issues">Give feedback <svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a></div>
+</main>
+<footer><div class="wrap"><a href="https://github.com/Inginnng/EditHere/blob/codex/native/README.en.md"><img src="./assets/icon.png" width="21" height="21" alt="">EditHere · GitHub</a><a href="https://github.com/Inginnng/EditHere/releases/latest">Downloads</a><a href="./notices/LICENSE.txt">PolyForm Noncommercial</a><a href="https://github.com/Inginnng/EditHere/blob/HEAD/COMMERCIAL-LICENSE.md">Commercial use</a><a href="./notices/NOTICE.txt">Notices</a></div></footer>
+<dialog id="note"><form id="note-form"><div class="dialogtitle"><strong>Leave a note</strong><button type="button" data-close aria-label="Close"><svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div><textarea id="input" maxlength="240" required placeholder="e.g. Change the headline to “Hear every detail.”" aria-label="Your note"></textarea><div class="row"><button type="button" id="remove">Delete note</button><button class="button compact" type="submit">Save note <svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l5 5L20 6"/></svg></button></div></form></dialog>
+<dialog id="result"><div class="dialogtitle"><strong>Feedback for your agent</strong><button data-close aria-label="Close"><svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div><p id="help">This example prepares notes locally. Copy them to your coding agent when ready.</p><pre id="output" tabindex="0"></pre><div class="row"><button data-close>Keep editing</button><button class="button compact" id="copy-output"><svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9h11v12H9zM5 15H3V3h11v2"/></svg>Copy notes</button></div></dialog>
+<noscript>Enable JavaScript for the interactive demo or download the desktop app.</noscript>
+</body></html>

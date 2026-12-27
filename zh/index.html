@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#ffffff">
+<meta name="description" content="在截图里拖动按钮，框选要改的地方，或给视频标上时间点。把位置和意见一起交给 Codex 或 Claude Code。免登录，素材在本机处理。">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>EditHere · 在截图上改布局，让 AI 照着改代码</title>
+<link rel="canonical" href="https://inginnng.github.io/EditHere/zh/">
+<link rel="alternate" hreflang="zh-CN" href="https://inginnng.github.io/EditHere/zh/"><link rel="alternate" hreflang="en" href="https://inginnng.github.io/EditHere/en/"><link rel="alternate" hreflang="x-default" href="https://inginnng.github.io/EditHere/">
+<meta property="og:type" content="website"><meta property="og:site_name" content="EditHere">
+<meta property="og:title" content="EditHere · 在截图上改布局，让 AI 照着改代码"><meta property="og:description" content="在截图里拖动按钮，框选要改的地方，或给视频标上时间点。把位置和意见一起交给 Codex 或 Claude Code。免登录，素材在本机处理。">
+<meta property="og:url" content="https://inginnng.github.io/EditHere/zh/"><meta property="og:image" content="https://inginnng.github.io/EditHere/assets/share-zh.png">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="https://inginnng.github.io/EditHere/assets/share-zh.png">
+<link rel="icon" href="../assets/icon.png"><link rel="stylesheet" href="../site.css">
+<script src="../site.js" defer></script>
+</head>
+<body>
+<header class="top"><div class="wrap bar">
+<a href="#try" class="wordmark" aria-label="EditHere"><img src="../assets/brand.svg" width="158" height="28" alt="EditHere"></a>
+<nav><a href="#examples">操作实录</a><a href="#connect">接入 AI</a><a href="https://github.com/Inginnng/EditHere">GitHub <svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a></nav>
+<div class="actions"><a class="locale" href="../en/" lang="en"><svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h20M12 2c-6 5-6 15 0 20 6-5 6-15 0-20ZM22 12A10 10 0 1 1 2 12a10 10 0 0 1 20 0Z"/></svg>English</a>
+<a class="button compact" href="../editor/">打开网页版 <svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a></div>
+</div></header>
+<main>
+<section id="try" class="hero wrap">
+<div class="intro">
+<div class="eyebrow"><i></i>给 AI 编程助手的可视化反馈</div>
+<h1>在截图上拖一下，<br><em>让 AI 照着改。</em></h1>
+<p>把按钮拖到你想要的位置，或圈出要改的地方。Codex 或 Claude Code 能对照原图、坐标和批注修改代码，再把新截图交给你确认。</p>
+<div class="cta"><a class="button" href="../editor/">用自己的图片试试 <svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a><a class="button ghost" href="https://github.com/Inginnng/EditHere/releases/latest"><svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg> 下载桌面版</a></div>
+<div class="trust"><svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5L12 2Zm-3 9 2 2 4-4"/></svg>免登录，网页版在本机处理素材。</div>
+</div>
+<div class="lab" id="demo" data-mode="drag">
+<div class="labline"><strong><i></i>动手试试</strong>
+<div class="tools"><button id="drag" aria-pressed="true"><svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20M2 12h20M8 6l4-4 4 4M8 18l4 4 4-4M6 8l-4 4 4 4m12-8 4 4-4 4"/></svg>移动</button><button id="region" aria-pressed="false"><svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M10 4h4m-4 16h4M4 10v4m16-4v4"/></svg>框选</button></div>
+<button id="reset" class="reset" title="重置示例" aria-label="重置示例"><svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M3.7 9A9 9 0 1 1 4 17"/></svg></button></div>
+<div class="stage" id="stage" role="group" aria-label="耳机商品页互动示例">
+<div class="shopLogo"><svg viewBox="0 0 36 30" fill="none" stroke="currentColor" stroke-width="4.8" stroke-linecap="round" aria-hidden="true"><path d="M3 14v5m7.5-10v15M18 3v24m7.5-21v15M33 11v5"/></svg>sono</div>
+<div class="shopnav">产品概览　　音质　　设计</div>
+<div class="bag"><svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16l1 13H3zM9 10V6a3 3 0 0 1 6 0v4"/></svg></div>
+<div class="product"><span></span>SONO ONE</div><div class="headline">听见<br>每一拍<b>.</b></div>
+<img class="phones" src="../assets/sono.webp" fetchpriority="high" draggable="false" alt="橙色头戴式耳机">
+<div class="swatches"><i></i><i></i><i></i></div>
+<div class="old" hidden></div>
+<svg class="trail" viewBox="0 0 1000 600" aria-hidden="true"><line x1="177" y1="464" x2="177" y2="464"/></svg>
+<button id="shop" class="shop" aria-label="拖动购买按钮，或按方向键移动。点击可修改按钮颜色。">立即购买 <svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg><b></b><b></b><b></b><b></b></button>
+<div class="pointer" aria-hidden="true"><svg viewBox="0 0 42 46" fill="#275df3" stroke="white" stroke-width="3.5" stroke-linejoin="round"><path d="M4 3l33 20-15 3-7 14z"/></svg><span>拖我试试</span></div>
+<div id="marks"></div><div id="selection" class="mark" hidden></div>
+</div>
+<div class="feedback"><span id="hint" aria-live="polite">拖动黑色按钮，或用「框选」标出要改的地方。</span><button id="show">查看反馈 <svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button></div>
+<div class="labfoot"><button id="color" aria-pressed="false"><i></i>按钮换成耳机同款橙色</button><button id="preview" aria-pressed="false"><svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12S5 5 12 5s10 7 10 7-3 7-10 7S2 12 2 12Zm13 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/></svg>预览效果</button></div>
+</div>
+</section>
+<section class="examples" id="examples"><div class="wrap">
+<div class="subhead"><span>01 / 操作实录</span><h2>让 AI 看清你想改哪里。</h2></div>
+<div class="cases">
+<div class="choices"><button class="case" id="case-layout" data-case="layout" aria-pressed="true" aria-controls="film"><strong>在截图里挪按钮</strong><span>把 Export 拖到 Overview 旁边。EditHere 会记下它向左移动了 513 像素。</span></button><button class="case" id="case-video" data-case="video" aria-pressed="false" aria-controls="film"><strong>在视频里移字幕</strong><span>暂停在 4.4 秒，把字幕往上拖 90 像素。时间点和位移一起交给 AI。</span></button><button class="case" id="case-image-set" data-case="image-set" aria-pressed="false" aria-controls="film"><strong>多页一起审</strong><span>在首页、商品详情和购物袋之间切换，放大商品图，再把几页意见一起提交。</span></button></div>
+<div class="screen"><img id="film" width="1200" height="756" loading="lazy" alt="把 Export 拖到 Overview 旁边。EditHere 会记下它向左移动了 513 像素。" src="../assets/layout-zh-still.webp" data-base="../assets/"><button id="motion">播放实录</button></div>
+</div></div></section>
+<section class="wrap connect" id="connect">
+<div><div class="subhead"><span>02 / 接入 AI</span><h2>用自己的项目试一轮。</h2></div>
+<p>在 Windows 或 macOS 上，用 Codex 或 Claude Code 打开项目，复制配置指令，让助手配置 EditHere 并打开截图。请先确认它可以运行项目、截图和修改源码。</p>
+<a href="https://github.com/Inginnng/EditHere/blob/HEAD/docs/AI-SETUP.md">查看配置指南 <svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a></div>
+<div class="prompt"><div><strong>发给编程助手</strong><button id="copy-setup"><svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9h11v12H9zM5 15H3V3h11v2"/></svg>复制指令</button></div><p id="setup">按文末指南配置 EditHere 和当前工具的 edithere skill，优先复用已有程序，验证 CLI 和技能。运行当前项目，把首页截图交给 EditHere，让我标注。等我提交后，按批注修改代码并验证，再把更新后的截图交给我复审。
+https://github.com/Inginnng/EditHere/blob/HEAD/docs/AI-SETUP.md</p></div>
+</section>
+<div class="wrap details"><p>网页版支持图片、组图和视频批注。上方互动示例只做本地预览，不会调用 AI 或改动你的源码。</p>
+<a href="https://github.com/Inginnng/EditHere/issues">反馈问题 <svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a></div>
+</main>
+<footer><div class="wrap"><a href="https://github.com/Inginnng/EditHere"><img src="../assets/icon.png" width="21" height="21" alt="">EditHere · GitHub</a><a href="https://github.com/Inginnng/EditHere/releases/latest">下载</a><a href="../notices/LICENSE.txt">PolyForm Noncommercial</a><a href="https://github.com/Inginnng/EditHere/blob/HEAD/COMMERCIAL-LICENSE.md">商业授权</a><a href="../notices/NOTICE.txt">版权声明</a></div></footer>
+<dialog id="note"><form id="note-form"><div class="dialogtitle"><strong>写下修改意见</strong><button type="button" data-close aria-label="关闭"><svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div><textarea id="input" maxlength="240" required placeholder="例如，把标题换成「听见每个细节」" aria-label="批注内容"></textarea><div class="row"><button type="button" id="remove">删除批注</button><button class="button compact" type="submit">保存批注 <svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l5 5L20 6"/></svg></button></div></form></dialog>
+<dialog id="result"><div class="dialogtitle"><strong>给 AI 的修改意见</strong><button data-close aria-label="关闭"><svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div><p id="help">以下内容由示例在本机整理。复制后可自行发送给编程助手。</p><pre id="output" tabindex="0"></pre><div class="row"><button data-close>继续调整</button><button class="button compact" id="copy-output"><svg  width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9h11v12H9zM5 15H3V3h11v2"/></svg>复制反馈</button></div></dialog>
+<noscript>请开启 JavaScript 使用交互示例，或下载桌面版。</noscript>
+</body></html>
