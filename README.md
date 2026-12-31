@@ -58,7 +58,8 @@
     <source media="(prefers-reduced-motion: reduce)" srcset="assets/readme/walkthrough-en-still.webp">
     <img src="assets/readme/walkthrough-en.webp" width="1200" alt="Draw a box around Shop now, ask for the orange of the headphones, submit the note and review the orange button on the updated page.">
   </picture>
-  <br><sub>Web Agent · Select → Annotate → Submit → Review</sub>
+  <br><sub>Web Agent · Select → Annotate → Submit → Review<br>
+  The web demos show English translations of the editor’s Chinese controls.</sub>
 </p>
 
 | Explaining UI edits in text | Showing AI with EditHere |
@@ -83,7 +84,7 @@ Open the screenshot in EditHere and wait for me to submit my notes.
 Apply the changes, test them and show me a fresh screenshot for review.
 ```
 
-Mark what you want changed and click **Finish and return to AI**. In the Web Agent browser session shown above, click **反馈** (Submit feedback), then return to the chat and say “Continue.”
+Mark what you want changed and click **Finish and return to AI** on desktop. In Web Agent, click **Submit feedback** (反馈), then return to the chat and say “Continue.”
 
 <details>
 <summary><b>Watch a desktop review</b></summary>
@@ -129,7 +130,7 @@ Leave a **global note** for a request like “Give the whole page more breathing
 
 ### <img src="assets/readme/marks/02.svg" width="43" align="absmiddle" alt="">Rearrange with Explode
 
-Want **Export** next to **Overview**? Turn on **Explode**, select the button and drag it beside the heading.
+Want **Export** next to **Overview**? Turn on **Explode** (大爆炸), choose **Cut** (框组件), draw a box around the button and drag it beside the heading.
 
 <p align="center">
   <picture>
@@ -151,7 +152,7 @@ Drag an edge to resize. Hold <kbd>Ctrl</kbd> / <kbd>⌘</kbd> and click to move 
 
 ### <img src="assets/readme/marks/03.svg" width="43" align="absmiddle" alt="">Review a set of pages
 
-Put the homepage, product details and shopping bag in one image set. On the product page, turn on **Explode** and use the cut tool (框组件) to select the photo. Hold <kbd>Shift</kbd> and drag a corner outward to scale it to **133%** while keeping its proportions.
+Put the homepage, product details and shopping bag in one image set. On the product page, turn on **Explode** and use **Cut** to select the photo. Hold <kbd>Shift</kbd> and drag a corner outward to scale it to **133%** while keeping its proportions.
 
 The resize applies only to the product page. To make the purchase buttons orange on all three pages, add one **group note**.
 
@@ -166,7 +167,7 @@ An [image set](docs/PROJECT-REVIEW.en.md) holds **up to 64 pages**. Feedback lis
 
 ### <img src="assets/readme/marks/04.svg" width="43" align="absmiddle" alt="">Mark a video frame
 
-Pause at **1.6 seconds**, box the title and ask for a half-second delay. At **4.4 seconds**, turn on **Explode**, select the caption with the cut tool (框组件) and drag it **90 pixels up**.
+Pause at **1.6 seconds**, box the title and ask for a half-second delay. At **4.4 seconds**, turn on **Explode**, select the caption with **Cut** and drag it **90 pixels up**.
 
 <p align="center">
   <picture>
