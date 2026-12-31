@@ -2,7 +2,7 @@
 
 **简体中文** · [English](DISTRIBUTION.en.md)
 
-[返回产品介绍](../README.md) · [开发说明](DEVELOPMENT.md) · [许可与第三方材料](../LICENSING.md)
+[返回产品介绍](../README.zh-CN.md) · [开发说明](DEVELOPMENT.md) · [许可与第三方材料](../LICENSING.md)
 
 EditHere 的 Windows、macOS、Linux 版本共用 `app/` 中的 C++20 / Qt 源码，通过平台后端和打包脚本生成不同程序包。`web/` 是网页实现；`connector/`、`skills/`、`trae-plugin/` 是相应的 AI 接入材料。不要为每个平台复制一套源码，也不要将构建缓存当作安装包交付。
 
@@ -89,4 +89,4 @@ Windows ZIP 内直接放程序、DLL 和插件目录，不能再套一层平台�
 
 版本标签触发 `.github/workflows/release.yml`，构建四类原生程序包、两个 Web 包和独立 DSH 包，再以表中的稳定下载名发布。`build-web` 作业分别调用 `--web-only` 和 `--dsh-only`，均加上 `--channel release`。内嵌素材与随包文本的行尾由 `.gitattributes` 固定。正式发布还应核对标签与构建版本、全部平台产物、测试结果、许可及相应源码材料。
 
-Windows 与 macOS 的签名状态、macOS 公证及实机验收、Linux 预览状态仍以当前[产品说明](../README.md)和构建记录为准。Qt、FFmpeg 等许可和对应源码要求见[第三方说明](../packaging/THIRD-PARTY-NOTICES.md)；汇总脚本不代表已完成公开分发验收。
+Windows 与 macOS 的签名状态、macOS 公证及实机验收、Linux 预览状态仍以当前[产品说明](../README.zh-CN.md)和构建记录为准。Qt、FFmpeg 等许可和对应源码要求见[第三方说明](../packaging/THIRD-PARTY-NOTICES.md)；汇总脚本不代表已完成公开分发验收。

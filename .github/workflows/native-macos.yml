@@ -18,6 +18,7 @@ on:
       - "CHANGELOG.md"
       - "README.md"
       - "README.en.md"
+      - "README.zh-CN.md"
       - ".github/workflows/**"
 permissions:
   contents: read
