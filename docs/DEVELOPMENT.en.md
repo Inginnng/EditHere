@@ -2,7 +2,7 @@
 
 [简体中文](DEVELOPMENT.md) · **English**
 
-[Back to the product overview](../README.en.md) · [AI integration and CLI](AGENT-CLI.en.md) · [Changelog (Chinese)](../CHANGELOG.md)
+[Back to the product overview](../README.md) · [AI integration and CLI](AGENT-CLI.en.md) · [Changelog (Chinese)](../CHANGELOG.md)
 
 Run all the commands below from the repository root; file paths are also relative to the repository root.
 
@@ -89,7 +89,7 @@ The script is idempotent against existing releases: it does not recreate them an
 
 Interface text goes through Qt translations; **the repository documentation does not**. It keeps one file per language, with `.en` on the English copy:
 
-- Six user-facing documents have an English version: `AGENT-CLI`, `AI-INSTRUCTIONS`, `AI-SETUP`, `LINUX`, `DEVELOPMENT` and `DISTRIBUTION`. Each pair carries a language switcher under its title pointing at the other half, and `README.en.md` links every English page. All three rules are checked by `check-packaging.py`'s `translated_docs`, so a new page has to be registered in `TRANSLATED_DOCS`.
+- Six user-facing documents have an English version: `AGENT-CLI`, `AI-INSTRUCTIONS`, `AI-SETUP`, `LINUX`, `DEVELOPMENT` and `DISTRIBUTION`. Each pair carries a language switcher under its title pointing at the other half, and `README.md` links every English page. All three rules are checked by `check-packaging.py`'s `translated_docs`, so a new page has to be registered in `TRANSLATED_DOCS`.
 - `CHANGELOG.md` stays Chinese-only: it is the single source of history, and keeping one history twice guarantees drift. What users see for a given version is the release page instead — the bilingual release notes above.
 - `docs/releases/*.md` are release-page body fragments with no title and no switcher line: a relative link inside them resolves against the release URL, so the two languages are joined by release.yml, and `translated_docs` only guarantees that both halves exist.
 - In the English pages, JSON field names, commands, file paths and platform identifiers stay as they are. Chinese text that is genuinely on screen — the subtitles in the demo animation, for instance — stays Chinese too and is not translated.

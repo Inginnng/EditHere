@@ -2,7 +2,7 @@
 
 [简体中文](DISTRIBUTION.md) · **English**
 
-[Product introduction](../README.en.md) · [Development](DEVELOPMENT.en.md) · [Licensing and third-party materials](../LICENSING.md)
+[Product introduction](../README.md) · [Development](DEVELOPMENT.en.md) · [Licensing and third-party materials](../LICENSING.md)
 
 The Windows, macOS and Linux applications share the C++20 / Qt source in `app/`. Platform backends and packaging scripts produce their different packages. `web/` contains the browser implementation; `connector/`, `skills/` and `trae-plugin/` contain the corresponding AI integrations. Keep one source tree rather than copying it for each platform, and do not distribute build caches as installers.
 
@@ -85,4 +85,4 @@ The collection script only prepares local files. It does not create or push tags
 
 The existing `.github/workflows/release.yml` builds and collects the four native package types and the two web ZIPs after a version tag triggers it, then publishes them under the stable names in the table (the web ZIPs come from the `build-web` job running `--web-only --channel release`; the line endings of embedded assets and of the shipped legal texts are pinned in `.gitattributes` so the same source does not produce different bytes per platform). Documentation and the Windows updater depend on these names; this layout does not change them. Before publishing, also verify the tag against the built version, all platform artifacts, tests, licensing and corresponding source materials. A historical failed release, experimental package or matching filename does not replace those checks.
 
-Signing, macOS notarization and physical-device acceptance, and Linux preview status remain as described in the current [product documentation](../README.en.md) and build records. See [Third-party notices](../packaging/THIRD-PARTY-NOTICES.md) for Qt, FFmpeg and corresponding source requirements. Preparing a collection does not claim public distribution acceptance is complete.
+Signing, macOS notarization and physical-device acceptance, and Linux preview status remain as described in the current [product documentation](../README.md) and build records. See [Third-party notices](../packaging/THIRD-PARTY-NOTICES.md) for Qt, FFmpeg and corresponding source requirements. Preparing a collection does not claim public distribution acceptance is complete.
